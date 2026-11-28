@@ -45,7 +45,7 @@
               <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="ChangePassword" Background="Transparent" Padding="5,4" Content="修改密码"/><Button x:Name="Forgot" Background="Transparent" Padding="5,4" Content="忘记密码？"/></StackPanel>
               <CheckBox x:Name="Remember" VerticalAlignment="Center" Content="记住密码" ToolTip="仅在自己的 Windows 账户中记住此区服密码。"/>
             </DockPanel>
-            <StackPanel x:Name="NamePanel" Visibility="Collapsed"><TextBlock Text="角色名（可选，可在游戏内设置）" Style="{StaticResource Field}"/><TextBox x:Name="Nickname" MaxLength="32" AutomationProperties.Name="注册角色名"/></StackPanel>
+            <StackPanel x:Name="NamePanel" Visibility="Collapsed"><TextBlock Text="角色名（选填，留空由区服取名）" Style="{StaticResource Field}"/><TextBox x:Name="Nickname" MaxLength="32" AutomationProperties.Name="注册角色名"/></StackPanel>
             <StackPanel x:Name="CaptchaPanel" Visibility="Collapsed"><TextBlock Text="图片验证码" Style="{StaticResource Field}"/>
               <DockPanel><Image x:Name="CaptchaImage" DockPanel.Dock="Left" Width="114" Height="36" Stretch="Uniform" Margin="0,0,4,0"/><Button x:Name="RefreshCaptcha" DockPanel.Dock="Right" Content="换一张" Margin="5,0,0,0" Padding="7,3"/><TextBox x:Name="Answer" AutomationProperties.Name="验证码答案" MaxLength="12"/></DockPanel>
             </StackPanel>

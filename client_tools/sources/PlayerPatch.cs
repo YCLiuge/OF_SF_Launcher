@@ -150,7 +150,7 @@ namespace OfSfPlayer {
                 C<PasswordBox>("Secret").Clear();
                 if(reg){
                     filling=true;try{C<CheckBox>("Remember").IsChecked=false;}finally{filling=false;}
-                    C<TextBox>("Username").Clear();
+                    C<TextBox>("Username").Clear();C<TextBox>("Nickname").Clear();
                 }else {registering=false;FillAccount(shownRealm,true);}
             }
             registering=reg;

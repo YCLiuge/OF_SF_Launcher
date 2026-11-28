@@ -87,7 +87,7 @@ class LauncherProbe {
             UI<TextBox>("Answer").Text="00000";Click("Primary");Ready();Assert(Status().Contains("新图片"),"reject incorrect answer: "+Status());
             Click("RefreshCaptcha");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
             Assert(Status().Contains("账号可用"),"availability: "+Status());
-            Click("Primary");Ready();Assert(Status().Contains("账号已创建"),"create account using proof: "+Status());
+            Click("Primary");Ready();Assert(Status().Contains("账号已创建")&&Status().Contains("界面测试"),"created name from server receipt: "+Status());
             bool importShown=false;var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
             timer.Tick+=delegate{
                 foreach(Forms.Form w in Forms.Application.OpenForms.Cast<Forms.Form>().ToArray())if(w.GetType().FullName=="OfSfImport.ImportWindow"){
@@ -132,6 +132,11 @@ class LauncherProbe {
                 ((ComboBox)node.FindName("Endpoint")).Text=address;Pump();
                 Assert(((TextBox)node.FindName("Username")).Text=="本地测试OwO"&&((PasswordBox)node.FindName("Secret")).Password=="","restart after opt-out");
             }finally{reopened.Close();}
+            Click("RegisterTab");UI<TextBox>("Username").Text="本地测试OwO";UI<PasswordBox>("Secret").Password=newSecret;
+            UI<TextBox>("Nickname").Text="另一个名字";Click("CheckAccount");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
+            Assert(Status().Contains("账号已注册")&&UI<TextBox>("Nickname").IsVisible,"existing username stays in registration form");
+            Click("Primary");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
+            Assert(Status().Contains("账号已注册")&&!Status().Contains("已创建"),"duplicate registration with different nickname");
             Console.WriteLine("PASS two TLS realms, DPAPI opt-in, saved username only, password rotation and immediate removal");
             Console.WriteLine("PASS actual WPF login/register modes, retained connection, verified TLS, CAPTCHA with wrong answer/refresh, account lookup/proof registration and login, native backup picker");
             return 0;
