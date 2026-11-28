@@ -6,6 +6,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using System.Windows.Input;
 using Forms=System.Windows.Forms;
 
 class LauncherProbe {
@@ -27,6 +28,33 @@ class LauncherProbe {
         while((bool)type.GetField("busy",P).GetValue(page)){Pump();if(DateTime.UtcNow>deadline)throw new TimeoutException("window pending");}
         Pump();
     }
+    static void NavigationKey(Key key){
+        var args=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(page),Environment.TickCount,key){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+        page.RaiseEvent(args);Pump();Assert(args.Handled,"navigation key "+key);
+    }
+    static void VisibleAction(string name){
+        var action=UI<Button>(name);var p=action.TranslatePoint(new Point(0,0),view);
+        Assert(action.IsVisible&&action.ActualWidth>60&&p.X>=0&&p.Y>=0&&p.X+action.ActualWidth<=view.ActualWidth+1&&p.Y+action.ActualHeight<=view.ActualHeight+1,"action fits: "+name);
+    }
+    static void HelpAndLayout(){
+        double width=page.Width,height=page.Height;
+        string endpoint=UI<ComboBox>("Endpoint").Text,source=UI<TextBox>("Source").Text;
+        page.Width=360;page.Height=420;Pump();page.UpdateLayout();
+        Assert(((Grid)view).ColumnDefinitions[0].ActualWidth==0,"compact layout");
+        VisibleAction("Help");VisibleAction("Primary");
+        NavigationKey(Key.F1);VisibleAction("ReturnHelp");Assert(!UI<Button>("Primary").IsVisible&&!UI<Button>("Primary").IsDefault,"help cannot submit login");
+        Assert(UI<Expander>("HelpAccount").IsExpanded,"account guide");
+        NavigationKey(Key.Escape);Assert(UI<ComboBox>("Endpoint").Text==endpoint,"address retained");
+        Click("RegisterTab");UI<TextBox>("Username").Text="temporary.help";UI<PasswordBox>("Secret").Password="temporary-only";UI<TextBox>("Nickname").Text="帮助测试";
+        Click("Help");Click("ReturnHelp");Assert(UI<TextBox>("Nickname").IsVisible&&UI<TextBox>("Nickname").Text=="帮助测试"&&UI<PasswordBox>("Secret").Password=="temporary-only"&&UI<TextBox>("Username").Text=="temporary.help","registration survives help");
+        Click("Options");UI<TextBox>("Source").Text="unfinished local folder";VisibleAction("AcceptSettings");
+        NavigationKey(Key.F1);Assert(UI<Expander>("HelpGame").IsExpanded,"settings guide");Click("Help");
+        Assert(UI<TextBox>("Source").Text=="unfinished local folder"&&UI<Button>("AcceptSettings").IsDefault,"settings draft retained");
+        UI<TextBox>("Source").Text=source;Click("Options");Click("LoginTab");
+        page.Width=width;page.Height=height;Pump();page.UpdateLayout();
+        Assert(((Grid)view).ColumnDefinitions[0].ActualWidth>0&&UI<Button>("Primary").IsDefault,"wide layout and keyboard default restored");
+        Console.WriteLine("PASS help on three forms, F1/Escape, preserved input, compact/wide layout and visible actions");
+    }
     static string Status(){return UI<TextBlock>("Status").Text;}
     [STAThread] static int Main(string[] args){
         var app=new Application();app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
@@ -47,6 +75,7 @@ class LauncherProbe {
                 Console.WriteLine("PASS WPF authenticated and launched prepared original Unity executable");return 0;
             }
             Assert(page.Title=="登陆器","title");
+            HelpAndLayout();
             Assert(UI<ComboBox>("Endpoint").Text.Contains("localhost")&&UI<TextBox>("Source").Text.EndsWith("Original"),"legacy migration");
             var probeDeadline=DateTime.UtcNow.AddSeconds(12);
             while(!UI<TextBlock>("ProbeText").Text.StartsWith("在线") && DateTime.UtcNow<probeDeadline)Pump();
@@ -87,7 +116,7 @@ class LauncherProbe {
             UI<TextBox>("Answer").Text="00000";Click("Primary");Ready();Assert(Status().Contains("新图片"),"reject incorrect answer: "+Status());
             Click("RefreshCaptcha");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
             Assert(Status().Contains("账号可用"),"availability: "+Status());
-            Click("Primary");Ready();Assert(Status().Contains("账号已创建"),"create account using proof: "+Status());
+            Click("Primary");Ready();Assert(Status().Contains("账号已创建")&&Status().Contains("界面测试"),"created name from server receipt: "+Status());
             bool importShown=false;var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
             timer.Tick+=delegate{
                 foreach(Forms.Form w in Forms.Application.OpenForms.Cast<Forms.Form>().ToArray())if(w.GetType().FullName=="OfSfImport.ImportWindow"){
@@ -132,6 +161,11 @@ class LauncherProbe {
                 ((ComboBox)node.FindName("Endpoint")).Text=address;Pump();
                 Assert(((TextBox)node.FindName("Username")).Text=="本地测试OwO"&&((PasswordBox)node.FindName("Secret")).Password=="","restart after opt-out");
             }finally{reopened.Close();}
+            Click("RegisterTab");UI<TextBox>("Username").Text="本地测试OwO";UI<PasswordBox>("Secret").Password=newSecret;
+            UI<TextBox>("Nickname").Text="另一个名字";Click("CheckAccount");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
+            Assert(Status().Contains("账号已注册")&&UI<TextBox>("Nickname").IsVisible,"existing username stays in registration form");
+            Click("Primary");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
+            Assert(Status().Contains("账号已注册")&&!Status().Contains("已创建"),"duplicate registration with different nickname");
             Console.WriteLine("PASS two TLS realms, DPAPI opt-in, saved username only, password rotation and immediate removal");
             Console.WriteLine("PASS actual WPF login/register modes, retained connection, verified TLS, CAPTCHA with wrong answer/refresh, account lookup/proof registration and login, native backup picker");
             return 0;

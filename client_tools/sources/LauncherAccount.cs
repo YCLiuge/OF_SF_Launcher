@@ -19,6 +19,7 @@ namespace OfSfPlayer {
                 case "captcha_required":return "请输入图片验证码。";
                 case "invalid_credentials":return "账号或密码错误。";
                 case "username_taken":return "账号已注册，可切换到登录。";
+                case "invalid_nickname":return "请输入 1–16 个可见字符作为角色名，也可以留空让区服取名。";
                 case "nickname_taken":return "角色名已被使用，请另选一个。";
                 case "registration_closed":return "服主已关闭注册。";
                 case "invalid_username":case "invalid_account":return "账号须为 3–40 位汉字、英文字母、数字、下划线、点或短横线。";
@@ -87,7 +88,7 @@ namespace OfSfPlayer {
         }
         async Task<bool> Auth(string action) {
             bool importing=action=="import";
-            if(session!=null&&C<PasswordBox>("Secret").Password.Length==0&&!registering&&DateTime.UtcNow<(importing?importUntil:playUntil))return true;
+            if(action!="register"&&session!=null&&C<PasswordBox>("Secret").Password.Length==0&&!registering&&DateTime.UtcNow<(importing?importUntil:playUntil))return true;
             bool create=action=="register"||(importing&&registering);
             string type=create?"register":"login";
             var form=new Data{{"username",TextOf("Username")},{"password",C<PasswordBox>("Secret").Password},{"nickname",create?TextOf("Nickname"):""}};
@@ -107,6 +108,11 @@ namespace OfSfPlayer {
                     return false;
                 }
                 ClearChallenge();throw new IOException(Error(receipt));
+            }
+            string requestedName=TextOf("Nickname");
+            if(create && requestedName.Length>0 && requestedName.Normalize()!=Get(receipt,"nickname").Normalize()){
+                ResetIdentity();
+                throw new IOException("区服返回的角色名与填写的不一致。请用这个账号登录，核对角色后再继续。");
             }
             try{RememberSuccess(C<PasswordBox>("Secret").Password);}
             catch(Exception){Status("账号已验证。Windows 无法保存本次账号设置。");}
@@ -207,11 +213,19 @@ namespace OfSfPlayer {
                         if(Get(result,"code")=="captcha_invalid"||Get(result,"code")=="captcha_required"){await NewChallenge("lookup","check");Status("请填写新图片中的验证码。");return;}
                         throw new IOException(Error(result));
                     }
-                    bool exists=Flag(result,"exists");ClearChallenge();SetMode(!exists,true);proof=Get(result,"account_proof");
+                    bool exists=Flag(result,"exists");ClearChallenge();
+                    if(exists&&registering){
+                        proof="";Status("账号已注册。请换一个账号，或点「登录」进入原角色。");return;
+                    }
+                    SetMode(!exists,true);proof=Get(result,"account_proof");
                     Status(exists?"账号已注册，输入密码即可登录。":"账号可用，设置密码后即可注册。");return;
                 }
                 if(!await Auth(action))return;
-                if(action=="register"){Status("账号已创建。可先继承已有存档，或直接进入游戏。");return;}
+                if(action=="register"){
+                    string name=Get(session,"nickname");
+                    Status(name==""?"账号已创建。可继承存档或进入游戏。":"账号已创建，角色名为「"+name+"」。可继承存档或进入游戏。");
+                    return;
+                }
                 if(action=="import"){
                     string token=Get(session,"import_ticket");
                     if(token=="")throw new IOException("所选区服尚不支持存档继承。");

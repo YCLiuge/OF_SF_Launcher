@@ -11,6 +11,7 @@ using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
 using System.Windows.Media;
@@ -25,6 +26,9 @@ namespace OfSfPlayer {
         readonly bool picker, reconnect, demo;
         readonly FrameworkElement view;
         bool busy, registering, inSettings, normalizingEndpoint;
+        bool inHelp;
+        double accountOffset,settingsOffset,helpReturnOffset;
+        IInputElement helpReturnFocus;
         string caOverride="", verifiedInput="", proof="", challenge="", purpose="", pending="";
         Data connection, session;
         readonly RealmAccounts accounts;
@@ -38,7 +42,10 @@ namespace OfSfPlayer {
         internal PlayerWindow(bool selectRealm, bool reconnecting, bool demonstration, string memoryBranch) {
             accounts=new RealmAccounts(memoryBranch);
             picker=selectRealm; reconnect=reconnecting; demo=demonstration;
-            Title="登陆器"; Width=1040; Height=700; MinWidth=780; MinHeight=540;
+            Title="登陆器";
+            var screen=SystemParameters.WorkArea;
+            MinWidth=Math.Min(360,screen.Width); MinHeight=Math.Min(390,screen.Height);
+            Width=Math.Min(1040,screen.Width); Height=Math.Min(700,screen.Height);
             WindowStartupLocation=WindowStartupLocation.CenterScreen;
             var assembly=Assembly.GetExecutingAssembly();
             using(var input=assembly.GetManifestResourceStream("LauncherWindow.xaml"))view=(FrameworkElement)XamlReader.Load(input);
@@ -49,6 +56,9 @@ namespace OfSfPlayer {
                 C<Image>("Artwork").Source=crop;
             }
             Click("LoginTab",()=>{SetPasswordMode(false);SetMode(false,false);}); Click("RegisterTab",()=>{SetPasswordMode(false);SetMode(true,false);});
+            SizeChanged+=delegate{FitLayout();};
+            PreviewKeyDown+=HandleNavigation;
+            Click("Help",()=>ShowHelp(!inHelp)); Click("ReturnHelp",()=>ShowHelp(false));
             Click("Options",()=>ShowSettings(!inSettings)); Click("AcceptSettings",()=>Run("save"));
             Click("InspectSource",()=>Run("inspect")); Click("SourceBrowse",()=>Browse("Source")); Click("BaseBrowse",()=>Browse("Work"));
             Click("SelectCa",SelectCa); Click("Test",()=>Run("test")); Click("Reverify",()=>Run("renew"));
@@ -99,7 +109,56 @@ namespace OfSfPlayer {
             var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
             image.StreamSource=input;image.EndInit();image.Freeze();return image;
         }
-        void Status(string value){C<TextBlock>("Status").Text=value;}
+        void Status(string value){
+            C<TextBlock>("Status").Text=value;
+            C<Border>("Feedback").Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
+        }
+        void FitLayout(){
+            bool compact=ActualWidth<740;
+            var columns=((Grid)view).ColumnDefinitions;
+            columns[0].Width=compact?new GridLength(0):new GridLength(1,GridUnitType.Star);
+            columns[1].Width=compact?new GridLength(1,GridUnitType.Star):new GridLength(452);
+            C<Grid>("Form").Margin=ActualWidth<440?new Thickness(15,12,15,10):new Thickness(24,18,24,14);
+        }
+        void HandleNavigation(object sender,KeyEventArgs e){
+            if(busy)return;
+            if(e.Key==Key.F1){ShowHelp(true);e.Handled=true;}
+            else if(e.Key==Key.Escape&&inHelp){ShowHelp(false);e.Handled=true;}
+        }
+        void UpdatePage(){
+            C<StackPanel>("AccountPanel").Visibility=C<StackPanel>("AccountActions").Visibility=!inSettings&&!inHelp?Visibility.Visible:Visibility.Collapsed;
+            C<StackPanel>("SettingsPanel").Visibility=C<Button>("AcceptSettings").Visibility=inSettings&&!inHelp?Visibility.Visible:Visibility.Collapsed;
+            C<StackPanel>("HelpPanel").Visibility=C<Button>("ReturnHelp").Visibility=inHelp?Visibility.Visible:Visibility.Collapsed;
+            C<Button>("Options").Visibility=inHelp?Visibility.Collapsed:Visibility.Visible;
+            C<Button>("Help").Content=inHelp?"关闭帮助":"使用帮助";
+            C<Button>("Help").ToolTip=inHelp?"返回表单（Esc）":"打开使用帮助（F1）";
+            C<Button>("Options").Content=inSettings?"返回":"设置";
+            C<Button>("ReturnHelp").Content=inSettings?"返回设置":changingPassword?"返回修改密码":registering?"返回注册":"返回登录";
+            C<Button>("Primary").IsDefault=!inSettings&&!inHelp;
+            C<Button>("AcceptSettings").IsDefault=inSettings&&!inHelp;
+            Status(C<TextBlock>("Status").Text);
+        }
+        void ShowHelp(bool show){
+            if(inHelp==show)return;
+            var scroll=C<ScrollViewer>("ContentScroll");
+            if(show){
+                helpReturnFocus=Keyboard.FocusedElement;
+                helpReturnOffset=scroll.VerticalOffset;
+                C<Expander>("HelpAccount").IsExpanded=!inSettings;
+                C<Expander>("HelpGame").IsExpanded=inSettings;
+                foreach(var topic in new[]{"HelpImport","HelpTrust","HelpIssues"})C<Expander>(topic).IsExpanded=false;
+            }
+            inHelp=show;UpdatePage();view.UpdateLayout();
+            if(show){
+                C<Button>("Help").Focus();
+                scroll.ScrollToTop();
+            }else{
+                var previous=helpReturnFocus as UIElement;
+                if(previous==null||!previous.IsVisible||!previous.Focus())C<Button>("Help").Focus();
+                scroll.ScrollToVerticalOffset(helpReturnOffset);
+                helpReturnFocus=null;
+            }
+        }
         void OpenPage(string url){
             try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});}
             catch(System.ComponentModel.Win32Exception){Status("请在浏览器打开："+url);}
@@ -139,9 +198,12 @@ namespace OfSfPlayer {
         string TextOf(string id){return C<TextBox>(id).Text.Trim();}
         string Address { get { return C<ComboBox>("Endpoint").Text.Trim(); } }
         void ShowSettings(bool show){
-            inSettings=show; C<StackPanel>("SettingsPanel").Visibility=show?Visibility.Visible:Visibility.Collapsed;
-            C<StackPanel>("AccountPanel").Visibility=show?Visibility.Collapsed:Visibility.Visible;
-            C<Button>("Options").Content=show?"返回":"设置";
+            var scroll=C<ScrollViewer>("ContentScroll");
+            if(inSettings!=show){
+                if(inSettings)settingsOffset=scroll.VerticalOffset;else accountOffset=scroll.VerticalOffset;
+                inSettings=show;UpdatePage();view.UpdateLayout();
+                scroll.ScrollToVerticalOffset(show?settingsOffset:accountOffset);
+            }
             C<TextBlock>("TrustLabel").Text=Flag(connection,"bundledPublicCa")?"已通过登陆器内置的公有根证书验证。":caOverride!=""?"已选择本地 CA 文件":connection!=null&&Get(connection,"caFile")!=""?"此区服使用已核对的专用证书。":"优先使用系统及已保存的可信证书。";
         }
         void SetMode(bool reg,bool keep){
@@ -150,10 +212,11 @@ namespace OfSfPlayer {
                 C<PasswordBox>("Secret").Clear();
                 if(reg){
                     filling=true;try{C<CheckBox>("Remember").IsChecked=false;}finally{filling=false;}
-                    C<TextBox>("Username").Clear();
+                    C<TextBox>("Username").Clear();C<TextBox>("Nickname").Clear();
                 }else {registering=false;FillAccount(shownRealm,true);}
             }
             registering=reg;
+            C<StackPanel>("PasswordTools").Visibility=reg?Visibility.Collapsed:Visibility.Visible;
             C<StackPanel>("NamePanel").Visibility=reg?Visibility.Visible:Visibility.Collapsed;
             C<TextBlock>("Heading").Text=reg?"创建账号":reconnect?"重新登录":"账号登录";
             foreach(var tab in new[]{"LoginTab","RegisterTab"}){
@@ -287,7 +350,7 @@ namespace OfSfPlayer {
             bitmap.Render(view);var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
             using(var output=File.Create(file))png.Save(output);
         }
-        internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);}
+        internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);else if(mode=="help")ShowHelp(true);}
         internal bool Check(){
             return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&OfSfImport.ImportWindow.CheckLayout();
         }

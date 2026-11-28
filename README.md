@@ -2,7 +2,17 @@
 
 Windows 10/11 x64 原生 WPF 登陆器。使用已安装的 TapTap PC 1.1.12，通过独立账号连接服主的区服。已实测国服 11 月 7 日、11 月 25 日两个批次的资源。
 
-[下载 Windows x64 登陆器（EXE）](https://github.com/YCLiuge/OF_SF_Launcher/releases/latest/download/OF_SF-Launcher-Windows-x64.exe) · [便携 ZIP 和 SHA-256 校验文件](https://github.com/YCLiuge/OF_SF_Launcher/releases/latest)
+[下载兼容预览版（EXE）](https://github.com/YCLiuge/OF_SF_Launcher/releases/download/v1.1.12-r12-compat.1/OF_SF-Launcher-1.1.12-r12-Windows-x64.exe) · [便携 ZIP 与校验文件](https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/v1.1.12-r12-compat.1) · [正式版](https://github.com/YCLiuge/OF_SF_Launcher/releases/latest)
+
+此分支沿用公开 r9 的游戏启动方式。注册会核对区服返回的角色名，并提示已注册的账号。在登录、注册或设置页按 **F1** 查看帮助，按 **Esc** 返回。窄窗口下可直接看到操作按钮。
+
+### 重建本兼容版
+
+在 Windows 安装 Python 3、Git、.NET SDK 9.0.306 和 .NET Framework 4.8 Developer Pack。下载公开 r9 的 Windows ZIP，并克隆一份包含历史提交的 OF_SF。构建器校验 r9 的 SHA-256，复用其中的插画与运行时，读取下列固定版本的源码，输出 EXE、ZIP 和 SHA256SUMS.txt。[r9 Windows ZIP](https://github.com/YCLiuge/OF_SF_Launcher/releases/download/v1.1.12-r9/OF_SF-Launcher-1.1.12-Windows-x64.zip) · [账号回执](https://github.com/YCLiuge/OF_SF/blob/ef48f8b63e92681d1228e4ae2b5a70ab631def6d/client_tools/private_account_api.py) · [存档导入窗口](https://github.com/YCLiuge/OF_SF/blob/9944b3d62fa3f7938d6c34f4cf3e4786c59ae92d/client_tools/sources/ImportWindow.cs)
+
+```powershell
+py -3 tools/build_compat_help.py --r9-zip OF_SF-Launcher-1.1.12-Windows-x64.zip --server-checkout ../OF_SF --output dist
+```
 
 输入服务器地址后，登陆器会在停顿 0.8 秒后验证区服并显示响应时间（含 TLS 握手）。手动「设置 → 连接与证书 → 测试区服连接」还能检查统一协议目录。旧版区服仍可登录。[OF_Contracts](https://github.com/YCLiuge/OF_Contracts)
 
