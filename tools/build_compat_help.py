@@ -1,4 +1,4 @@
-"""Rebuild the r12 compatibility launcher from the public r9 Windows ZIP on Windows."""
+"""Rebuild the r13 compatibility launcher from the public r9 Windows ZIP on Windows."""
 import argparse
 import hashlib
 import json
@@ -14,10 +14,10 @@ from package_player_patch import compiler_arguments
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ROOT / "client_tools/sources"
 TITLE = "OF_SF 登陆器.exe"
-RELEASE_NAME = "OF_SF-Launcher-1.1.12-r12-Windows-x64"
+RELEASE_NAME = "OF_SF-Launcher-1.1.12-r13-Windows-x64"
 R9_SHA256 = "f170d7e495721df9942946ab51c655fa8b70eb1bff93379483ba93d51d54a720"
 ART_SHA256 = "8dafb3280119a0d4e4613f360c6f3ab86f8fc43e89470d2c19e5dcbb6e25a4b0"
-ACCOUNT_COMMIT = "ef48f8b63e92681d1228e4ae2b5a70ab631def6d"
+SERVER_COMMIT = "469a215270f6960d4104d337fa40e18c57982d56"
 IMPORT_COMMIT = "9944b3d62fa3f7938d6c34f4cf3e4786c59ae92d"
 
 
@@ -61,9 +61,16 @@ def build(seed, server, output):
             "/out:" + str(inner), str(SOURCES / "PlayerPatch.cs"), str(SOURCES / "RealmAccounts.cs"),
             str(SOURCES / "LauncherAccount.cs"), str(import_window),
         ], check=True)
-        api = "client_tools/private_account_api.py"
+        modules = [
+            "client_tools/private_account_api.py",
+            "OverField-Server/app/player_birthday.py",
+            "OverField-Server/app/remote_realm.py",
+            "OverField-Server/app/social_game_fields.py",
+            "OverField-Server/app/save_import_data.py",
+        ]
         changes = {
-            TITLE: inner.read_bytes(), api: git_file(server, ACCOUNT_COMMIT, api),
+            TITLE: inner.read_bytes(),
+            **{name: git_file(server, SERVER_COMMIT, name) for name in modules},
             "玩家说明.md": (ROOT / "client_tools/PLAYER_PATCH.md").read_bytes(),
         }
         manifest = json.loads(original.read("player-files.json"))
@@ -74,6 +81,9 @@ def build(seed, server, output):
             for entry in original.infolist():
                 data = changes.get(entry.filename)
                 archive.writestr(entry, original.read(entry) if data is None else data)
+            for name in sorted(set(changes) - set(original.namelist())):
+                entry = zipfile.ZipInfo(name, date_time=(2026, 11, 29, 0, 0, 0))
+                archive.writestr(entry, changes[name], compress_type=zipfile.ZIP_DEFLATED)
         subprocess.run(compiler + [
             "/out:" + str(portable), "/resource:" + str(package) + ",OF_SF.zip", str(SOURCES / "PortableEntry.cs"),
         ], check=True)
