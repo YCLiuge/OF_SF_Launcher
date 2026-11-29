@@ -36,6 +36,36 @@ class LauncherProbe {
         var action=UI<Button>(name);var p=action.TranslatePoint(new Point(0,0),view);
         Assert(action.IsVisible&&action.ActualWidth>60&&p.X>=0&&p.Y>=0&&p.X+action.ActualWidth<=view.ActualWidth+1&&p.Y+action.ActualHeight<=view.ActualHeight+1,"action fits: "+name);
     }
+    static T ProfileControl<T>(DependencyObject root,string name) where T:FrameworkElement{
+        var match=root as T;
+        if(match!=null && match.Name==name)return match;
+        foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>()){
+            var found=ProfileControl<T>(child,name);
+            if(found!=null)return found;
+        }
+        return null;
+    }
+    static int profilesSeen;
+    static DispatcherTimer FillFirstProfile(){
+        var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(25)};
+        timer.Tick+=delegate{
+            var form=Application.Current.Windows.Cast<Window>().FirstOrDefault(w=>w.Title=="首次角色资料");
+            if(form==null)return;
+            timer.Stop();
+            profilesSeen++;
+            var name=ProfileControl<TextBox>(form,"ProfileName");
+            var month=ProfileControl<ComboBox>(form,"ProfileMonth");
+            var day=ProfileControl<ComboBox>(form,"ProfileDay");
+            var save=ProfileControl<Button>(form,"SaveProfile");
+            Assert(!String.IsNullOrWhiteSpace(name.Text)&&month.SelectedIndex==-1&&!save.IsEnabled,"first profile starts with suggested name, birthday unset");
+            month.SelectedItem=1;day.SelectedItem=31;month.SelectedItem=2;
+            Assert(day.Items.Count==29&&day.SelectedIndex==-1&&!save.IsEnabled,"shorter month clears invalid day");
+            day.SelectedItem=29;Assert(save.IsEnabled,"February 29 available");
+            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        };
+        timer.Start();
+        return timer;
+    }
     static void HelpAndLayout(){
         double width=page.Width,height=page.Height;
         string endpoint=UI<ComboBox>("Endpoint").Text,source=UI<TextBox>("Source").Text;
@@ -116,7 +146,8 @@ class LauncherProbe {
             UI<TextBox>("Answer").Text="00000";Click("Primary");Ready();Assert(Status().Contains("新图片"),"reject incorrect answer: "+Status());
             Click("RefreshCaptcha");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
             Assert(Status().Contains("账号可用"),"availability: "+Status());
-            Click("Primary");Ready();Assert(Status().Contains("账号已创建")&&Status().Contains("界面测试"),"created name from server receipt: "+Status());
+            var profileTimer=FillFirstProfile();Click("Primary");Ready();profileTimer.Stop();
+            Assert(Status().Contains("账号已创建")&&Status().Contains("界面测试"),"created name from server receipt: "+Status());
             bool importShown=false;var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
             timer.Tick+=delegate{
                 foreach(Forms.Form w in Forms.Application.OpenForms.Cast<Forms.Form>().ToArray())if(w.GetType().FullName=="OfSfImport.ImportWindow"){
@@ -132,8 +163,9 @@ class LauncherProbe {
             UI<ComboBox>("Endpoint").Text=alternate;Pump();
             Assert(UI<TextBox>("Username").Text==""&&UI<PasswordBox>("Secret").Password==""&&UI<CheckBox>("Remember").IsChecked!=true,"realm isolation");
             Click("RegisterTab");UI<TextBox>("Username").Text="另一区服账号";UI<PasswordBox>("Secret").Password="different-test-password";
-            Click("Primary");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
+            Click("Primary");Ready();UI<TextBox>("Answer").Text="23456";profileTimer=FillFirstProfile();Click("Primary");Ready();profileTimer.Stop();
             Assert(Status().Contains("账号已创建"),"second realm registration: "+Status());
+            if(Environment.GetEnvironmentVariable("OF_TEST_FIRST_PROFILE")=="1")Assert(profilesSeen==2,"only two newly registered roles see first profile");
             UI<ComboBox>("Endpoint").Text=address;Pump();
             Assert(UI<TextBox>("Username").Text=="本地测试OwO"&&UI<PasswordBox>("Secret").Password=="window-test-password","first realm recover");
             using(var k=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(memoryKey)){

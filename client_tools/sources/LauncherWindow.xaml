@@ -94,7 +94,7 @@
           </StackPanel>
           <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
             <TextBlock Text="使用帮助" FontSize="28" FontWeight="SemiBold" Margin="0,3,0,14"/>
-            <Expander x:Name="HelpAccount" Header="如何连接区服和注册？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="填写服主提供的域名或 IP，可附端口，默认 18443。看到「在线」后，已有账号选「登录」，首次使用选「注册」。&#10;&#10;区服账号单独注册。账号为 3–40 位汉字、字母、数字或 _ . -，密码为 8–128 个字符。角色名须在本区服内唯一，留空由新版区服取名，以后可在游戏内修改。"/></Expander>
+            <Expander x:Name="HelpAccount" Header="如何连接区服和注册？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="填写服主提供的域名或 IP，可附端口，默认 18443。看到「在线」后，已有账号选「登录」，首次使用选「注册」。&#10;&#10;区服账号单独注册。账号为 3–40 位汉字、字母、数字或 _ . -，密码为 8–128 个字符。角色名须在本区服内唯一，留空由新版区服取名，以后可在游戏内修改。新版区服在首次入场前请你确认角色名、选择生日。"/></Expander>
             <Expander x:Name="HelpGame" Header="应该选择哪个游戏目录？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="打开「设置 → 原游戏目录」，选已安装的 Windows 游戏目录，点「检查客户端版本」。首次准备会在本机创建区服专用副本。&#10;&#10;游戏和登陆器在同一个盘时可将工作目录留空。要回官服，退出游戏并使用原渠道启动器。"/></Expander>
             <Expander x:Name="HelpImport" Header="怎样继承已有存档？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="先注册区服账号。在首次进入游戏前点「继承已有存档」，选择全进度备份工具生成的 ZIP、snapshot.json 或结果目录。&#10;&#10;在预览中核对角色名、UID 和进度，再确认导入。保留原备份，方便重试。"/></Expander>
             <Expander x:Name="HelpTrust" Header="证书提示怎么处理？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="先核对区服域名。使用可信公有证书的区服会自动验证。遇到私有证书时，通过另一个可信渠道向服主核对完整 SHA-256 指纹，再按提示确认。也可以在「设置 → 连接与证书」选择服主提供的 CA。"/></Expander>

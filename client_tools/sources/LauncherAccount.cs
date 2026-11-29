@@ -86,6 +86,64 @@ namespace OfSfPlayer {
             challenge=Get(doc,"challenge_id");purpose=type;pending=next;C<TextBox>("Answer").Clear();C<StackPanel>("CaptchaPanel").Visibility=Visibility.Visible;
             Caption();Status("请填写图片中的验证码后继续。");
         }
+        internal static Window FirstProfileWindow(string suggested,Func<string,string,Task<string>> save) {
+            var dialog=new Window {
+                Title="首次角色资料", Width=380, SizeToContent=SizeToContent.Height,
+                ResizeMode=ResizeMode.NoResize, WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                FontFamily=new FontFamily("Microsoft YaHei UI"), Background=Brush("#FBFCF9")
+            };
+            var panel=new StackPanel { Margin=new Thickness(24) };
+            dialog.Content=panel;
+            panel.Children.Add(new TextBlock {Text="设置队长资料",FontSize=24,FontWeight=FontWeights.SemiBold});
+            panel.Children.Add(new TextBlock {Text="角色名",Margin=new Thickness(0,18,0,5)});
+            var name=new TextBox {Name="ProfileName",Text=suggested,MaxLength=32,Padding=new Thickness(7)};
+            panel.Children.Add(name);
+            panel.Children.Add(new TextBlock {Text="生日",Margin=new Thickness(0,13,0,5)});
+            var row=new StackPanel {Orientation=Orientation.Horizontal};
+            var month=new ComboBox {Name="ProfileMonth",ItemsSource=Enumerable.Range(1,12),Width=75};
+            var day=new ComboBox {Name="ProfileDay",IsEnabled=false,Width=75};
+            row.Children.Add(month);
+            row.Children.Add(new TextBlock {Text="月",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,16,0)});
+            row.Children.Add(day);
+            row.Children.Add(new TextBlock {Text="日",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,0,0)});
+            panel.Children.Add(row);
+            var feedback=new TextBlock {Name="ProfileFeedback",TextWrapping=TextWrapping.Wrap,Foreground=Brush("#9B3127"),Margin=new Thickness(0,8,0,0)};
+            panel.Children.Add(feedback);
+            var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
+            var later=new Button {Content="稍后填写",IsCancel=true,Padding=new Thickness(12,6,12,6)};
+            var confirm=new Button {Name="SaveProfile",Content="保存资料",IsDefault=true,IsEnabled=false,
+                Background=Brush("#146B56"),Foreground=Brush("#FFFFFF"),Padding=new Thickness(12,6,12,6),Margin=new Thickness(8,0,0,0)};
+            actions.Children.Add(later);actions.Children.Add(confirm);panel.Children.Add(actions);
+            Action validate=delegate {
+                confirm.IsEnabled=!String.IsNullOrWhiteSpace(name.Text) && month.SelectedItem!=null && day.SelectedItem!=null;
+            };
+            month.SelectionChanged+=delegate {
+                var savedDay=day.SelectedItem;
+                int days=month.SelectedItem==null?0:DateTime.DaysInMonth(2000,(int)month.SelectedItem);
+                day.ItemsSource=Enumerable.Range(1,days);
+                day.IsEnabled=days>0;
+                if(savedDay!=null && (int)savedDay<=days)day.SelectedItem=savedDay;
+                validate();
+            };
+            day.SelectionChanged+=delegate {validate();};
+            name.TextChanged+=delegate {validate();};
+            bool saving=false;
+            dialog.Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs args){if(saving)args.Cancel=true;};
+            confirm.Click+=async delegate {
+                if(saving || !confirm.IsEnabled)return;
+                saving=true;panel.IsEnabled=false;
+                try {
+                    var birthday=new DateTime(2000,(int)month.SelectedItem,(int)day.SelectedItem);
+                    feedback.Text=await save(name.Text.Trim(),birthday.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture));
+                    if(String.IsNullOrEmpty(feedback.Text)) {saving=false;dialog.DialogResult=true;}
+                } catch(OperationCanceledException) {saving=false;dialog.DialogResult=false;}
+                catch(Exception error) {feedback.Text=error.Message;}
+                finally {saving=false;panel.IsEnabled=true;}
+            };
+            dialog.Loaded+=delegate {name.Focus();name.SelectAll();};
+            return dialog;
+        }
+
         async Task<bool> Auth(string action) {
             bool importing=action=="import";
             if(action!="register"&&session!=null&&C<PasswordBox>("Secret").Password.Length==0&&!registering&&DateTime.UtcNow<(importing?importUntil:playUntil))return true;
@@ -113,6 +171,33 @@ namespace OfSfPlayer {
             if(create && requestedName.Length>0 && requestedName.Normalize()!=Get(receipt,"nickname").Normalize()){
                 ResetIdentity();
                 throw new IOException("区服返回的角色名与填写的不一致。请用这个账号登录，核对角色后再继续。");
+            }
+            if(Flag(receipt,"first_profile_required")){
+                string slot=Get(receipt,"slot");
+                string retry="角色资料尚未保存。下次登录可继续填写。";
+                var profile=FirstProfileWindow(Get(receipt,"nickname"),async (name,birthday)=>{
+                    var reply=await Api("login",new Data {
+                        {"username",TextOf("Username")},{"password",C<PasswordBox>("Secret").Password},
+                        {"first_profile",new Data {{"nickname",name},{"birthday",birthday}}}
+                    });
+                    if(!Flag(reply,"ok")){
+                        string code=Get(reply,"code");
+                        if(code=="nickname_taken")return "角色名已被使用，请另选一个。";
+                        if(code=="invalid_nickname")return "角色名需为 1–16 个可见字符。";
+                        if(code=="invalid_birthday")return "请选择有效的月和日。";
+                        if(code=="first_profile_closed" || code=="captcha_required" || code=="captcha_invalid"){
+                            retry="请重新登录，区服将核对当前角色资料。";
+                            throw new OperationCanceledException();
+                        }
+                        return Error(reply);
+                    }
+                    if(Get(reply,"slot")!=slot || Get(reply,"nickname").Normalize()!=name.Normalize() || Flag(reply,"first_profile_required"))
+                        return "区服未确认本次资料，请重试。";
+                    receipt=reply;
+                    return "";
+                });
+                profile.Owner=this;
+                if(profile.ShowDialog()!=true){ResetIdentity();SetMode(false,true);Status(retry);return false;}
             }
             try{RememberSuccess(C<PasswordBox>("Secret").Password);}
             catch(Exception){Status("账号已验证。Windows 无法保存本次账号设置。");}
