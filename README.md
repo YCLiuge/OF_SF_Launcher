@@ -1,6 +1,6 @@
 # OF_SF 登陆器
 
-面向《开放空间》PC 1.1.12 的 Windows 10/11 x64 原生 WPF 登陆器，配合 [OF_SF](https://github.com/YCLiuge/OF_SF) 服务端使用。
+面向 OF PC 1.1.12 的 Windows 10/11 x64 原生 WPF 登陆器，配合 [OF_SF](https://github.com/YCLiuge/OF_SF) 服务端使用。
 
 [最新正式版](https://github.com/YCLiuge/OF_SF_Launcher/releases/latest) · [玩家使用说明](client_tools/PLAYER_PATCH.md) · [统一协议 OF_Contracts](https://github.com/YCLiuge/OF_Contracts)
 
