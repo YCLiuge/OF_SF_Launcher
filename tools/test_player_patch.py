@@ -414,6 +414,14 @@ def inside(root, temp):
             assert private("register",nickname="测试玩家",**who)["ok"]
             logged=private("login",**who)
             assert logged["ok"] and logged["nickname"]=="测试玩家"
+            nick_taken=accounts.handle({"server":config,"action":"check-nickname","nickname":"测试玩家"})
+            assert nick_taken["ok"] and nick_taken["available"] is False and nick_taken["code"]=="nickname_taken"
+            nick_self=accounts.handle({"server":config,"action":"check-nickname","direct":True,"nickname":"测试玩家","slot":logged["slot"]})
+            assert nick_self["ok"] and nick_self["available"] is True
+            nick_free=accounts.handle({"server":config,"action":"check-nickname","direct":True,"nickname":"全新队长名"})
+            assert nick_free["ok"] and nick_free["available"] is True
+            nick_bad=accounts.handle({"server":config,"action":"check-nickname","direct":True,"nickname":"x"*20})
+            assert nick_bad["ok"] and nick_bad["available"] is False and nick_bad["code"]=="invalid_nickname"
             assert private("gifts")["ok"]
             assert accounts.request(config,"GET","/private/plaza")[0]==200
             local=LocalIdentity(temp/"player.sqlite")

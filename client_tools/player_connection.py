@@ -145,7 +145,8 @@ def probe(root, form):
         elapsed = max(1, round((time.perf_counter() - start) * 1000))
         if status != 200 or region.get("realm") != PRIVATE_REALM:
             return {"ok": False, "code": "wrong_realm"}
-        return {"ok": True, "latencyMs": elapsed}
+        features = region.get("account_features") or []
+        return {"ok": True, "latencyMs": elapsed, "publicTls": address, "caFile": anchor, "nicknameCheck": "nickname_check_v1" in features}
     try:
         return read(ca)
     except ssl.SSLCertVerificationError as error:
@@ -209,7 +210,7 @@ def connect(root, form):
         count = inspect_catalog(address, ca)
         if count is not None:
             detail["catalogItems"] = count
-    return {"ok":True, **detail, **config, "bundledPublicCa":configured_public_root(ca), "lookup":"captcha_lookup_v1" in features, "passwordChange":"password_change_v1" in features}
+    return {"ok":True, **detail, **config, "bundledPublicCa":configured_public_root(ca), "lookup":"captcha_lookup_v1" in features, "passwordChange":"password_change_v1" in features, "nicknameCheck":"nickname_check_v1" in features}
 
 
 def main():

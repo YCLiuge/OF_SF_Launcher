@@ -62,7 +62,7 @@ def choose_home(root, source, base):
     root = Path(root).resolve()
     source = Path(source).resolve()
     if not source.is_dir() or not (source/"launcher.exe").is_file():
-        raise ValueError("请选择已通过验证的《开放空间》国服 1.1.12 安装目录。")
+        raise ValueError("请选择已通过验证的 OF PC 1.1.12 安装目录。")
     data_dir = source/"launcher_Data"
     if base:
         base = Path(base).resolve()

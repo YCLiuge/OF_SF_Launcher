@@ -200,7 +200,15 @@ class LauncherProbe {
                 Assert(((TextBox)node.FindName("Username")).Text=="本地测试OwO"&&((PasswordBox)node.FindName("Secret")).Password=="","restart after opt-out");
             }finally{reopened.Close();}
             Click("RegisterTab");UI<TextBox>("Username").Text="本地测试OwO";UI<PasswordBox>("Secret").Password=newSecret;
-            UI<TextBox>("Nickname").Text="另一个名字";Click("CheckAccount");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
+            UI<TextBox>("Nickname").Text="界面测试";
+            var nickDeadline=DateTime.UtcNow.AddSeconds(12);
+            while(!UI<TextBlock>("NicknameStatus").Text.Contains("已被使用") && DateTime.UtcNow<nickDeadline)Pump();
+            Assert(UI<TextBlock>("NicknameStatus").Text.Contains("已被使用"),"live taken nickname check: "+UI<TextBlock>("NicknameStatus").Text);
+            UI<TextBox>("Nickname").Text="另一个名字";
+            nickDeadline=DateTime.UtcNow.AddSeconds(12);
+            while(!UI<TextBlock>("NicknameStatus").Text.Contains("可用") && DateTime.UtcNow<nickDeadline)Pump();
+            Assert(UI<TextBlock>("NicknameStatus").Text.Contains("可用"),"live available nickname check: "+UI<TextBlock>("NicknameStatus").Text);
+            Click("CheckAccount");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
             Assert(Status().Contains("账号已注册")&&UI<TextBox>("Nickname").IsVisible,"existing username stays in registration form");
             Click("Primary");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
             Assert(Status().Contains("账号已注册")&&!Status().Contains("已创建"),"duplicate registration with different nickname");

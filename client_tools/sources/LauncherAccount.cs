@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -88,35 +89,42 @@ namespace OfSfPlayer {
             Caption();Status("请填写图片中的验证码后继续。");
         }
         internal static Window FirstProfileWindow(string suggested,Func<string,string,Task<string>> save) {
+            return FirstProfileWindow(suggested,save,null);
+        }
+        internal static Window FirstProfileWindow(string suggested,Func<string,string,Task<string>> save,Func<string,CancellationToken,Task<Data>> checkNickname) {
             var dialog=new Window {
-                Title="首次角色资料", Width=380, SizeToContent=SizeToContent.Height,
+                Title="首次角色资料", Width=396, SizeToContent=SizeToContent.Height,
                 ResizeMode=ResizeMode.NoResize, WindowStartupLocation=WindowStartupLocation.CenterOwner,
-                FontFamily=new FontFamily("Microsoft YaHei UI"), Background=Brush("#FBFCF9")
+                FontFamily=new FontFamily("Microsoft YaHei UI"), Background=Brush("#F7FAF7")
             };
             var panel=new StackPanel { Margin=new Thickness(24) };
             dialog.Content=panel;
-            panel.Children.Add(new TextBlock {Text="设置队长资料",FontSize=24,FontWeight=FontWeights.SemiBold});
-            panel.Children.Add(new TextBlock {Text="角色名",Margin=new Thickness(0,18,0,5)});
-            var name=new TextBox {Name="ProfileName",Text=suggested,MaxLength=32,Padding=new Thickness(7)};
+            panel.Children.Add(new TextBlock {Text="设置队长资料",FontSize=23,FontWeight=FontWeights.SemiBold,Foreground=Brush("#162A24")});
+            panel.Children.Add(new TextBlock {Text="角色名（全服不可重名）",Margin=new Thickness(0,16,0,5),FontSize=12.5,FontWeight=FontWeights.SemiBold,Foreground=Brush("#3D544A")});
+            var name=new TextBox {Name="ProfileName",Text=suggested,MaxLength=32,Padding=new Thickness(8,6,8,6),MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,FontSize=13.5};
             panel.Children.Add(name);
-            panel.Children.Add(new TextBlock {Text="生日",Margin=new Thickness(0,13,0,5)});
+            var nameStatus=new TextBlock {Name="ProfileNameStatus",Text=checkNickname==null?"":"修改后会自动检查角色名是否重名",FontSize=11.5,Foreground=Brush("#6A7C73"),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(2,4,0,0),Visibility=checkNickname==null?Visibility.Collapsed:Visibility.Visible};
+            panel.Children.Add(nameStatus);
+            panel.Children.Add(new TextBlock {Text="生日",Margin=new Thickness(0,12,0,5),FontSize=12.5,FontWeight=FontWeights.SemiBold,Foreground=Brush("#3D544A")});
             var row=new StackPanel {Orientation=Orientation.Horizontal};
-            var month=new ComboBox {Name="ProfileMonth",ItemsSource=Enumerable.Range(1,12),Width=75};
-            var day=new ComboBox {Name="ProfileDay",IsEnabled=false,Width=75};
+            var month=new ComboBox {Name="ProfileMonth",ItemsSource=Enumerable.Range(1,12),Width=78,MinHeight=32};
+            var day=new ComboBox {Name="ProfileDay",IsEnabled=false,Width=78,MinHeight=32};
             row.Children.Add(month);
             row.Children.Add(new TextBlock {Text="月",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,16,0)});
             row.Children.Add(day);
             row.Children.Add(new TextBlock {Text="日",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(6,0,0,0)});
             panel.Children.Add(row);
-            var feedback=new TextBlock {Name="ProfileFeedback",TextWrapping=TextWrapping.Wrap,Foreground=Brush("#9B3127"),Margin=new Thickness(0,8,0,0)};
+            var feedback=new TextBlock {Name="ProfileFeedback",TextWrapping=TextWrapping.Wrap,Foreground=Brush("#A1362E"),Margin=new Thickness(0,8,0,0)};
             panel.Children.Add(feedback);
-            var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
-            var later=new Button {Content="稍后填写",IsCancel=true,Padding=new Thickness(12,6,12,6)};
+            var actions=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};
+            var later=new Button {Content="稍后填写",IsCancel=true,Padding=new Thickness(14,7,14,7)};
             var confirm=new Button {Name="SaveProfile",Content="保存资料",IsDefault=true,IsEnabled=false,
-                Background=Brush("#146B56"),Foreground=Brush("#FFFFFF"),Padding=new Thickness(12,6,12,6),Margin=new Thickness(8,0,0,0)};
+                Background=Brush("#126B57"),Foreground=Brush("#FFFFFF"),Padding=new Thickness(14,7,14,7),Margin=new Thickness(8,0,0,0)};
             actions.Children.Add(later);actions.Children.Add(confirm);panel.Children.Add(actions);
+            bool nameBlocked=false;
+            CancellationTokenSource pendingCheck=null;
             Action validate=delegate {
-                confirm.IsEnabled=!String.IsNullOrWhiteSpace(name.Text) && month.SelectedItem!=null && day.SelectedItem!=null;
+                confirm.IsEnabled=!nameBlocked && !String.IsNullOrWhiteSpace(name.Text) && month.SelectedItem!=null && day.SelectedItem!=null;
             };
             month.SelectionChanged+=delegate {
                 var savedDay=day.SelectedItem;
@@ -127,9 +135,42 @@ namespace OfSfPlayer {
                 validate();
             };
             day.SelectionChanged+=delegate {validate();};
-            name.TextChanged+=delegate {validate();};
+            name.TextChanged+=async delegate {
+                if(pendingCheck!=null){pendingCheck.Cancel();pendingCheck=null;}
+                nameBlocked=false;
+                string value=name.Text.Trim();
+                if(checkNickname==null){validate();return;}
+                if(value==""){nameStatus.Text="请输入角色名";nameStatus.Foreground=Brush("#A1362E");validate();return;}
+                if(!ValidNicknameFormat(value)){nameBlocked=true;nameStatus.Text="✕ 角色名须为 1–16 个可见字符";nameStatus.Foreground=Brush("#B3362B");validate();return;}
+                validate();
+                var cts=new CancellationTokenSource();pendingCheck=cts;
+                try{
+                    nameStatus.Text="正在检查角色名是否可用…";nameStatus.Foreground=Brush("#9C6B21");
+                    await Task.Delay(550,cts.Token);
+                    cts.CancelAfter(9000);
+                    var reply=await checkNickname(value,cts.Token);
+                    if(pendingCheck!=cts||name.Text.Trim()!=value)return;
+                    if(Flag(reply,"ok")){
+                        if(Flag(reply,"available")){nameBlocked=false;nameStatus.Text="✓ 该角色名可用";nameStatus.Foreground=Brush("#177A5C");}
+                        else if(Get(reply,"code")=="nickname_taken"){nameBlocked=true;nameStatus.Text="✕ 角色名已被使用，请换一个";nameStatus.Foreground=Brush("#B3362B");}
+                        else{nameBlocked=true;nameStatus.Text="✕ 角色名须为 1–16 个可见字符";nameStatus.Foreground=Brush("#B3362B");}
+                    }else{
+                        string code=Get(reply,"code");
+                        nameStatus.Text=code=="unsupported_nickname_check"?"保存时由区服校验是否重名":code=="rate_limited"?"检查较频繁，请稍后再试":"暂时无法检查，保存时由区服校验";
+                        nameStatus.Foreground=Brush("#6A7C73");
+                    }
+                    validate();
+                }catch(OperationCanceledException){
+                }catch(Exception){
+                    if(pendingCheck==cts){nameStatus.Text="暂时无法检查，保存时由区服校验";nameStatus.Foreground=Brush("#6A7C73");}
+                }finally{
+                    if(pendingCheck==cts)pendingCheck=null;
+                    cts.Dispose();
+                }
+            };
             bool saving=false;
             dialog.Closing+=delegate(object sender,System.ComponentModel.CancelEventArgs args){if(saving)args.Cancel=true;};
+            dialog.Closed+=delegate{if(pendingCheck!=null){pendingCheck.Cancel();pendingCheck=null;}};
             confirm.Click+=async delegate {
                 if(saving || !confirm.IsEnabled)return;
                 saving=true;panel.IsEnabled=false;
@@ -151,6 +192,7 @@ namespace OfSfPlayer {
             bool create=action=="register"||(importing&&registering);
             string type=create?"register":"login";
             var form=new Data{{"username",TextOf("Username")},{"password",C<PasswordBox>("Secret").Password},{"nickname",create?TextOf("Nickname"):""}};
+            if(create && nicknameBlocked && TextOf("Nickname")!="")throw new IOException("当前填写的角色名已被使用或格式无效，请修改后再注册。");
             if(Get(form,"password")=="")throw new IOException("请输入本区服的密码。");
             if(proof!="")form["account_proof"]=proof;
             if(challenge!=""&&purpose==type){
@@ -196,7 +238,7 @@ namespace OfSfPlayer {
                         return "区服未确认本次资料，请重试。";
                     receipt=reply;
                     return "";
-                });
+                },(candidate,token)=>CheckNicknameOnServer(candidate,slot,token));
                 profile.Owner=this;
                 if(profile.ShowDialog()!=true){ResetIdentity();SetMode(false,true);Status(retry);return false;}
             }
