@@ -4,7 +4,7 @@ Windows 10/11 x64 原生 WPF 登陆器。使用已安装的 TapTap PC 1.1.12，�
 
 [稳定版下载](https://github.com/YCLiuge/OF_SF_Launcher/releases/latest) · [r13 兼容版（预发行）](https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/v1.1.12-r13-compat.1)
 
-选择服主指定的玩家包。两个发行页都提供 Windows x64 单文件 EXE、便携 ZIP 和 `SHA256SUMS.txt`。配套 r13 区服支持新玩家在教程前设置队长名称和生日。
+选择服主指定的玩家包。两个发行页都提供 Windows x64 单文件 EXE、便携 ZIP 和 `SHA256SUMS.txt`。配套 r13 区服支持新玩家在教程前设置队长名称和生日：登陆器在首次进游戏前弹出「首次角色资料」，可点「稍后填写」，下次登录继续。注册会核对区服返回的角色名，并提示已注册的账号。
 
 输入服务器地址后，登陆器会在停顿 0.8 秒后验证区服并显示响应时间（含 TLS 握手）。手动「设置 → 连接与证书 → 测试区服连接」还能检查统一协议目录。旧版区服仍可登录。[OF_Contracts](https://github.com/YCLiuge/OF_Contracts)
 
@@ -30,7 +30,7 @@ Windows 10/11 x64 原生 WPF 登陆器。使用已安装的 TapTap PC 1.1.12，�
 
 需要 Windows x64、Python 3.11+、.NET SDK **9.0.306**、.NET Framework 4.8 Developer Pack，以及配套服务端仓库中的运行时和国服资源。使用本地提供的 `poster112_绿荫小憩.png`，构建脚本会核验原画摘要。服务端资源和依赖的导入步骤见 [OF_SF 构建文档](https://github.com/YCLiuge/OF_SF/blob/main/tools/BUILD.md)。
 
-此处命令用于 main 的完整构建，原构建记录使用 [OF_SF 965d5be](https://github.com/YCLiuge/OF_SF/commit/965d5be0140cc630fa952df58953e29aa40d60d8)。复现公开的 r13 兼容包请使用其标签下的[兼容版构建脚本](https://github.com/YCLiuge/OF_SF_Launcher/blob/v1.1.12-r13-compat.1/tools/build_compat_help.py)，该脚本校验 r9 输入包并固定服务端提交。
+此处命令用于 main 的完整构建，原构建记录使用 [OF_SF 965d5be](https://github.com/YCLiuge/OF_SF/commit/965d5be0140cc630fa952df58953e29aa40d60d8)。r13 兼容玩家包的构建器见下文[兼容版玩家包](#兼容版玩家包)。
 
 ```powershell
 py -3 tools/package_player_patch.py --server-checkout ../OF_SF --artwork "素材目录/poster112_绿荫小憩.png" --output dist/OF_SF-Launcher-1.1.12-Windows-x64.zip
@@ -39,6 +39,22 @@ py -3 tools/test_player_patch.py --server-checkout ../OF_SF --archive dist/OF_SF
 ```
 
 输出包括单文件 EXE、可移植 ZIP 和各自的 SHA-256。回归需要 `openssl` 可执行文件，使用临时区服、测试账号和合成备份，覆盖证书、注册登录、WPF 控件、存档导入以及原生玩法协议。
+
+### 兼容版玩家包
+
+兼容版沿用公开 r9 的游戏启动方式，不含三渠道直接进图。两个构建器都需要包含历史提交的本仓库和 OF_SF 克隆，并校验输入包的 SHA-256，输出 EXE、ZIP 和 `SHA256SUMS.txt`。
+
+**r13-compat.1。** 下载公开 r9 的 Windows ZIP。构建器复用其中的插画与运行时，登陆器源码和玩家说明取自本仓库标签 `v1.1.12-r13-compat.1`（`5eca387`），服务端模块取自下列固定提交，因此不受 main 后续改动影响。[r9 Windows ZIP](https://github.com/YCLiuge/OF_SF_Launcher/releases/download/v1.1.12-r9/OF_SF-Launcher-1.1.12-Windows-x64.zip) · [账号回执](https://github.com/YCLiuge/OF_SF/blob/469a215270f6960d4104d337fa40e18c57982d56/client_tools/private_account_api.py) · [存档导入窗口](https://github.com/YCLiuge/OF_SF/blob/9944b3d62fa3f7938d6c34f4cf3e4786c59ae92d/client_tools/sources/ImportWindow.cs)
+
+```powershell
+py -3 tools/build_compat_help.py --r9-zip OF_SF-Launcher-1.1.12-Windows-x64.zip --server-checkout ../OF_SF --output dist
+```
+
+**r13-compat.3（兑换码，可选）。** 玩家在原版游戏「设置 → 兑换码」输入服主提供的区服兑换码，私有礼包通过游戏内邮件发放，升级沿用原工作目录和 `Client`。构建器读取已验收的 r13-compat.2 ZIP 和 OF_SF 提交 `9c223a1b`，只替换玩家网关的兑换码处理和玩家说明。
+
+```powershell
+py -3 tools/build_compat_gateway.py --base-zip OF_SF-Launcher-1.1.12-r13-compat.2-Windows-x64.zip --server-checkout ../OF_SF --output dist/compat.3
+```
 
 本仓库维护 WPF 玩家界面、连接设置、游戏副本准备和玩家包构建。配套的 [OF_SF](https://github.com/YCLiuge/OF_SF) 提供区服应用、游戏数据和运行时。
 
