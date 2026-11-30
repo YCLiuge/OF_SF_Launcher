@@ -217,14 +217,18 @@ def channel_login_ready(home):
 
 
 def launch(home, prefs, account, relaunch=False):
-    home,drive=ascii_home(home)
+    if not prefs.get("channelLogin"):
+        from channel_login import remove_default as remove_channel_login
+        remove_channel_login(home/"Client")
+    melon_loaded=(home/"Client/version.dll").is_file()
+    home,drive=ascii_home(home) if melon_loaded else (Path(home).absolute(),None)
     ports=endpoints(home)
     url="http://127.0.0.1:"+str(ports["http"])
     python=home/"OverField-Server/runtime-win64/python.exe"
     command=[str(python),"-B",str(home/"client_tools/native_launch.py"),"relaunch" if relaunch else "launch",
              "--home",str(home),"--source",prefs["source"],"--endpoint",url,"--public-tls",prefs["publicTls"],
              "--compact-only","--account-stdin","--display",prefs.get("display","game")]
-    private_channel=bool(prefs.get("channelLogin",True) and channel_login_ready(home))
+    private_channel=bool(prefs.get("channelLogin",False) and channel_login_ready(home))
     if private_channel:
         command.append("--private-channel-login")
     if prefs["caFile"]:
@@ -346,6 +350,8 @@ def main():
     display = data.get("display",prefs.get("display","game"))
     display_arguments(display)
     record={"source":str(source),"base":str(data.get("base","")),"home":str(home),"publicTls":address,"caFile":ca_file,"display":display}
+    if data.get("channelLogin") is True or ("channelLogin" not in data and prefs.get("channelLogin") is True):
+        record["channelLogin"]=True
     rows=[row for row in prefs.get("servers",[]) if row.get("publicTls")!=address]
     record["servers"]=[{"publicTls":address,"caFile":ca_file},*rows[:23]]
     if args.action=="save":
@@ -366,12 +372,16 @@ def main():
                 return
             port=endpoints(home)["http"]
             result=prepare(source,home,"http://127.0.0.1:"+str(port),compact_only=True)
-        try:
-            from channel_login import ensure as ensure_channel_login
-            ensure_channel_login(home/"Client")
-            print("渠道登录模块已准备。")
-        except (OSError,ValueError,KeyError,TypeError) as error:
-            print("渠道登录模块安装失败，将使用官方渠道登录："+str(error),file=sys.stderr)
+            if record.get("channelLogin"):
+                try:
+                    from channel_login import ensure as ensure_channel_login
+                    ensure_channel_login(home/"Client")
+                    print("渠道登录模块已准备。")
+                except (OSError,ValueError,KeyError,TypeError) as error:
+                    print("渠道登录模块安装失败，将使用官方渠道登录："+str(error),file=sys.stderr)
+            else:
+                from channel_login import remove_default as remove_channel_login
+                remove_channel_login(home/"Client")
         print("文件已就绪，硬链接复用 %.2f GiB，副本独占 %.2f GiB。" %
               (result["sharedBytes"]/2**30,result["privateBytes"]/2**30))
     else:

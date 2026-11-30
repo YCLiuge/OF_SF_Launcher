@@ -14,6 +14,7 @@ MOD = HERE / "channel_login" / "OFChannelLogin.dll"
 BUNDLED = HERE / "channel_login" / "MelonLoader.x64.zip"
 MELONLOADER_URL = "https://github.com/LavaGang/MelonLoader/releases/download/v0.7.3/MelonLoader.x64.zip"
 MELONLOADER_SHA256 = "5b2b2f3d1cd42b59ec886c5bdc2663edae87a0097a4f4a8f58c0965a99dda416"
+VERSION_DLL_SHA256 = "0ce7a4e530c7f83f172a2c44aed45eedb3bdcf06b83760f143a0fba6885fa929"
 MOD_SHA256 = "7366d7a4b3804602c3ebadcc4422c26561df5cfd6c2c6ffd0d65c19adb7c7669"
 MOD_VERSION = "0.7.3"
 
@@ -106,6 +107,44 @@ def ensure(client, local_zip=None, *, offline=False):
             encoding="utf-8",
         )
     return {"ok": True, "installed": installed, "version": MOD_VERSION}
+
+
+def _has_files(folder):
+    return folder.is_dir() and any(item.is_file() for item in folder.rglob("*"))
+
+
+def remove_default(client):
+    """Remove auto-installed OFChannelLogin and unused MelonLoader when mod-free mode is active."""
+    client = Path(client).absolute()
+    if not client.is_dir():
+        return False
+    removed = False
+    mod = client / "Mods" / "OFChannelLogin.dll"
+    if mod.is_file() and digest(mod) == MOD_SHA256:
+        mod.unlink(missing_ok=True)
+        removed = True
+    mods_dir = client / "Mods"
+    if mods_dir.is_dir() and not any(mods_dir.iterdir()):
+        mods_dir.rmdir()
+    if any(_has_files(client / name) for name in ("Mods", "Plugins", "UserLibs")):
+        return removed
+    version = client / "version.dll"
+    if version.is_file() and digest(version) == VERSION_DLL_SHA256:
+        version.unlink(missing_ok=True)
+        removed = True
+    melon_dir = client / "MelonLoader"
+    if melon_dir.is_dir() and not melon_dir.is_symlink():
+        shutil.rmtree(melon_dir, ignore_errors=True)
+        removed = True
+    userdata = client / "UserData"
+    if userdata.is_dir():
+        for cfg in ("Loader.cfg", "MelonPreferences.cfg"):
+            (userdata / cfg).unlink(missing_ok=True)
+    for empty_name in ("Mods", "Plugins", "UserLibs", "UserData"):
+        folder = client / empty_name
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+    return removed
 
 
 if __name__ == "__main__":

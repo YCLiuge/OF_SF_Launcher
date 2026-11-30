@@ -154,6 +154,101 @@ def inside(root, temp):
     assert display_arguments("game")==["-window-mode","borderless"]
     assert display_arguments("borderless")==["-window-mode","borderless","-screen-fullscreen","1"]
     assert display_arguments("window")==["-screen-fullscreen","0","-screen-width","1280","-screen-height","720"]
+    import base64
+    import struct
+    from native_endpoint import BLOCK, ROW, _align, _emit_blocks, templates
+    for tpl in templates():
+        if tpl.get("skip_table") and tpl.get("cdn_at",-1) < 0:
+            continue
+        table, payload, _ = _emit_blocks(tpl, "http://127.0.0.1:53082")
+        starts, cur = [], 0
+        for n, _, _ in table:
+            starts.append(cur)
+            cur += n
+        raw_Check = {int(k): bytearray(base64.b64decode(v)) for k, v in tpl["raw_blocks"].items()}
+        # Re-run on decoded blocks to verify exact Unity InitConfigAsset binary layout.
+        _, _, new_meta = _emit_blocks(tpl, "http://127.0.0.1:53082")
+        # Extract decompressed block containing InitConfigAsset from payload or raw:
+        abs_off = tpl["file_base"] + tpl["config_file_offset"]
+        bi = next(i for i in payload if starts[i] <= abs_off < starts[i] + 131072)
+        # Verify using _emit_blocks directly on a synthetic uncompressed copy:
+        uncompressed_tpl = dict(tpl)
+        meta_raw = bytearray(base64.b64decode(tpl["metadata"]))
+        cnt, = struct.unpack_from(">I", meta_raw, 16)
+        for idx in range(cnt):
+            n, p, fl = BLOCK.unpack_from(meta_raw, 20 + idx * BLOCK.size)
+            BLOCK.pack_into(meta_raw, 20 + idx * BLOCK.size, n, p, fl & ~63)
+        uncompressed_tpl["metadata"] = base64.b64encode(meta_raw).decode("ascii")
+        _, u_payload, _ = _emit_blocks(uncompressed_tpl, "http://127.0.0.1:53082")
+        buf = u_payload[bi]
+        rel_off = abs_off - starts[bi]
+        if tpl.get("skip_table"):
+            expected_len = len(base64.b64decode(tpl["object_bytes"]))
+        else:
+            # Read updated pid=2813 length from uncompressed blocks
+            def read_region(start, size):
+                out = bytearray()
+                for k, bdata in u_payload.items():
+                    l, r = max(start, starts[k]), min(start + size, starts[k] + len(bdata))
+                    if l < r:
+                        out.extend(bdata[l - starts[k]:r - starts[k]])
+                return bytes(out)
+            expected_len = None
+            for idx in range(tpl["records"]):
+                pid, _, length, _ = ROW.unpack(read_region(tpl["table_at"] + idx * ROW.size, ROW.size))
+                if pid == 2813:
+                    expected_len = length
+                    break
+            assert expected_len is not None
+        obj_bytes = buf[rel_off:rel_off + expected_len]
+        # Walk Unity serialized fields of InitConfigAsset (m_Name + Debug ConfigProperty + Release ConfigProperty)
+        pos = 28  # ScriptableObject header before m_Name
+        def read_u_str(b, p):
+            ln, = struct.unpack_from("<I", b, p)
+            s = b[p + 4:p + 4 + ln].decode("ascii")
+            return s, p + 4 + _align(ln, 4)
+        m_name, pos = read_u_str(obj_bytes, pos)
+        assert m_name == "InitConfigAsset"
+        def read_config_prop(b, p):
+            p += 4  # int/bool
+            _, p = read_u_str(b, p)
+            p += 4  # port
+            _, p = read_u_str(b, p)
+            p += 4  # flag
+            login_srv, p = read_u_str(b, p)
+            _, p = read_u_str(b, p)
+            p += 4  # 10000
+            _, p = read_u_str(b, p)
+            p += 60  # 15 int32/bool fields before YooAssetMode
+            yoo_mode, = struct.unpack_from("<I", b, p)
+            p += 4
+            cdn_addr, p = read_u_str(b, p)
+            _, p = read_u_str(b, p)  # FallBackCDNAddress
+            p += 16  # 4 bool/int flags
+            prog_ver, p = read_u_str(b, p)
+            p += 8  # IsVerifyProgramVersion + AccountType
+            return (login_srv, yoo_mode, cdn_addr, prog_ver), p
+        _, pos = read_config_prop(obj_bytes, pos)
+        (login_srv, yoo_mode, cdn_addr, prog_ver), pos = read_config_prop(obj_bytes, pos)
+        assert pos == expected_len, (pos, expected_len)
+        assert login_srv == "http://127.0.0.1:53082"
+        assert yoo_mode == 2, yoo_mode
+        assert cdn_addr == "http://127.0.0.1:53082/Resources"
+        assert prog_ver.startswith("2026-10-21-")
+    from channel_login import ensure as ensure_channel_login, remove_default as remove_channel_login
+    mod_clean_dir = temp / "mod-clean-check"
+    mod_clean_dir.mkdir()
+    (mod_clean_dir / "launcher.exe").write_bytes(b"exe")
+    (mod_clean_dir / "GameAssembly.dll").write_bytes(b"asm")
+    ensure_channel_login(mod_clean_dir)
+    assert (mod_clean_dir / "version.dll").is_file() and (mod_clean_dir / "Mods/OFChannelLogin.dll").is_file()
+    assert remove_channel_login(mod_clean_dir) is True
+    assert not (mod_clean_dir / "version.dll").exists() and not (mod_clean_dir / "MelonLoader").exists() and not (mod_clean_dir / "Mods").exists()
+    ensure_channel_login(mod_clean_dir)
+    (mod_clean_dir / "Mods/mod.dll").write_bytes(b"user-mod")
+    remove_channel_login(mod_clean_dir)
+    assert not (mod_clean_dir / "Mods/OFChannelLogin.dll").exists()
+    assert (mod_clean_dir / "version.dll").is_file() and (mod_clean_dir / "Mods/mod.dll").is_file()
     import player_patch as patch
     import private_account_api as accounts
     from player_tls_channels import player_address, PlayerTlsChannels
