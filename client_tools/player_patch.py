@@ -172,15 +172,31 @@ def remove_subst(drive):
         pass
 
 
+def _is_subst_drive(drive):
+    if os.name!="nt":
+        return False
+    import ctypes
+    buf=ctypes.create_unicode_buffer(1024)
+    if not ctypes.windll.kernel32.QueryDosDeviceW(drive,buf,len(buf)):
+        return False
+    return buf.value.startswith("\\??\\")
+
+
 def ascii_home(home):
     """MelonLoader's native host cannot open UnityPlayer.dll under a non-ASCII path."""
     home=Path(home).absolute()
     if str(home).isascii():
         return home,None
+    resolved=home.resolve()
     for letter in "ZYXWVUTSRQPONMLKJIHGFEDC":
         drive=letter+":"
         root=Path(drive+"/")
         if root.exists():
+            try:
+                if _is_subst_drive(drive) and root.resolve()==resolved and (root/"Client/launcher.exe").is_file():
+                    return root,drive
+            except OSError:
+                pass
             continue
         try:
             subprocess.run(["subst",drive,str(home)],check=True,
@@ -217,11 +233,17 @@ def launch(home, prefs, account, relaunch=False):
     env.update(OF_SF_REALM_URL=prefs["publicTls"], OF_SF_REALM_CA=prefs.get("caFile",""))
     try:
         result=subprocess.run(command,input=json.dumps(account).encode(),env=env,cwd=home,check=False,
-                              creationflags=subprocess.CREATE_NO_WINDOW)
+                              stderr=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW)
         if result.returncode:
-            raise ValueError("启动未完成，请查看上方提示。")
+            detail=(result.stderr or b"").decode("utf-8",errors="replace").strip()
+            raise ValueError(detail or "启动未完成，请查看上方提示。")
     finally:
-        if is_running(home):
+        running=False
+        try:
+            running=is_running(home)
+        except OSError:
+            pass
+        if running:
             pid=(home/".launcher.pid").read_text().strip()
             watch=[str(python),"-B",str(home/"client_tools/player_patch.py"),"watch","--pid",pid]
             if drive:
@@ -230,9 +252,13 @@ def launch(home, prefs, account, relaunch=False):
                              stderr=subprocess.DEVNULL,close_fds=True,
                              creationflags=subprocess.CREATE_NO_WINDOW)
         else:
-            with changing(home):
-                stop_gateway(home)
-            remove_subst(drive)
+            try:
+                with changing(home):
+                    stop_gateway(home)
+            except (ValueError,OSError,subprocess.SubprocessError):
+                pass
+            finally:
+                remove_subst(drive)
 
 
 def remove_workspace_tree(dest):

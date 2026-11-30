@@ -288,6 +288,91 @@ def inside(root, temp):
             print("Checking private backup preview, apply and undo",flush=True)
             over_tls(accounts,private,config,archive,who,state)
             assert accounts.request(config,"GET","/private/maintenance")[0]==200
+            print("Checking OFChannelLogin remote publicTls prepare, entry and same-role reconnect",flush=True)
+            from unittest.mock import patch as mock_patch
+            from native_launch import local_start, remote_pending_ticket, stop_owned
+            from prepare_client import BUILD, MANIFEST_DIR
+            front_home=temp/"中文路径启动器"
+            front_client=front_home/"Client"
+            (front_client/MANIFEST_DIR).mkdir(parents=True)
+            (front_client/"version").write_text(BUILD,encoding="ascii")
+            (front_client/"launcher.exe").write_bytes(b"launcher")
+            (front_client/"GameAssembly.dll").write_bytes(b"assembly")
+            (front_client/"launcher_Data").mkdir(exist_ok=True)
+            (front_client/"launcher_Data/data.unity3d").write_bytes(b"data")
+            (front_client/".of-private-client.json").write_text('{"instance":"'+'2'*32+'"}',encoding="utf-8")
+            front_http,front_game,_=three_ports()
+            front_url="http://127.0.0.1:"+str(front_http)
+            real_popen=subprocess.Popen
+            def popen_no_bundles(args_list,**kw):
+                if kw.get("env") is not None:
+                    child_env=dict(kw["env"])
+                    child_env.pop("OF_CLIENT_ROOT",None)
+                    kw["env"]=child_env
+                return real_popen(args_list,**kw)
+            with mock_patch("native_launch.LAUNCHER",hashlib.sha256(b"launcher").hexdigest()), \
+                 mock_patch("native_launch.ASSEMBLY",hashlib.sha256(b"assembly").hexdigest()), \
+                 mock_patch("native_launch.subprocess.Popen",side_effect=popen_no_bundles), \
+                 mock_patch.dict(os.environ,{"OF_LOCAL_GAME_PORT":str(front_game)}):
+                local_start(front_home,server,front_client,front_url,config,account_native=True,private_channel=True)
+                try:
+                    ch_login=private("login",**who)
+                    assert ch_login["ok"]
+                    pending=remote_pending_ticket(front_url,{"slot":ch_login["slot"],"ticket":ch_login["ticket"]})
+                    assert pending.startswith("ofh_")
+                    with socket.create_connection(("127.0.0.1",front_game),timeout=8) as gs:
+                        gs.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid=ch_login["slot"],login_token=pending).SerializeToString(),1))
+                        vh,vb=receive(gs)
+                        assert vh.msg_id==MsgId.VerifyLoginTokenRsp and pb.VerifyLoginTokenRsp.FromString(vb).status==pb.StatusCode_OK
+                        gs.sendall(encode(MsgId.PlayerLoginReq,b"",2))
+                        lh,lb=receive(gs)
+                        assert lh.msg_id==MsgId.PlayerLoginRsp and pb.PlayerLoginRsp.FromString(lb).status==pb.StatusCode_OK
+                        gs.sendall(encode(MsgId.PlayerMainDataReq,b"",3))
+                        got_main=got_scene=False
+                        for _ in range(128):
+                            mh,mb=receive(gs)
+                            if mh.msg_id==MsgId.PlayerMainDataRsp:got_main=True
+                            elif mh.msg_id==MsgId.SceneDataNotice:got_scene=True
+                            if got_main and got_scene:break
+                        assert got_main and got_scene
+                    # Simulate brief network drop: same (slot, pending) reconnects via rotated resume token.
+                    time.sleep(0.25)
+                    with socket.create_connection(("127.0.0.1",front_game),timeout=8) as gs2:
+                        gs2.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid=ch_login["slot"],login_token=pending).SerializeToString(),1))
+                        vh2,vb2=receive(gs2)
+                        assert vh2.msg_id==MsgId.VerifyLoginTokenRsp and pb.VerifyLoginTokenRsp.FromString(vb2).status==pb.StatusCode_OK
+                        gs2.sendall(encode(MsgId.PlayerLoginReq,pb.PlayerLoginReq(is_reconnect=True).SerializeToString(),2))
+                        lh2,lb2=receive(gs2)
+                        re_rsp=pb.PlayerLoginRsp.FromString(lb2)
+                        assert lh2.msg_id==MsgId.PlayerLoginRsp and re_rsp.status==pb.StatusCode_OK and re_rsp.reconnect_success
+                        for _ in range(64):
+                            rh,_=receive(gs2)
+                            if rh.msg_id==MsgId.SceneDataNotice:break
+                        gs2.sendall(encode(MsgId.PlayerOfflineReq,b"",3))
+                        for _ in range(256):
+                            oh,_=receive(gs2)
+                            if oh.msg_id==MsgId.PlayerOfflineRsp:break
+                        else:
+                            raise AssertionError("missing PlayerOfflineRsp")
+                    # After explicit logout, the pending token cannot reconnect again.
+                    with socket.create_connection(("127.0.0.1",front_game),timeout=8) as gs3:
+                        gs3.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid=ch_login["slot"],login_token=pending).SerializeToString(),1))
+                        vh3,vb3=receive(gs3)
+                        assert pb.VerifyLoginTokenRsp.FromString(vb3).status==pb.StatusCode_FAIL
+                finally:
+                    marker=front_home/"State/frontend.json"
+                    if marker.is_file():
+                        drive=None
+                        state_dir=front_home/"State"
+                        if os.name=="nt":
+                            from player_patch import ascii_home, remove_subst
+                            mapped,drive=ascii_home(front_home)
+                            state_dir=mapped/"State"
+                        try:
+                            stop_owned(server,state_dir,marker,json.loads(marker.read_bytes()))
+                        finally:
+                            if drive:
+                                remove_subst(drive)
         finally:
             gate.terminate();gate.wait(10)
     finally:

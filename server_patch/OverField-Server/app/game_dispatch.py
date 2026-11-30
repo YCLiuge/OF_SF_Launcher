@@ -281,7 +281,7 @@ class Assets:
 
 
 class GameDispatch:
-    def __init__(self, dispatch_url, game_host, game_port, *, client_root=None, region_name="本地区服"):
+    def __init__(self, dispatch_url, game_host, game_port, *, client_root=None, region_name="本地区服", stock_release=None):
         self.origin = _origin(dispatch_url)
         if not isinstance(game_host,str) or not game_host or any(c.isspace() or c in "/\\?#@" for c in game_host):
             raise ValueError("Supply a private server gameplay hostname or IP")
@@ -291,7 +291,11 @@ class GameDispatch:
             raise ValueError("Invalid region name")
         self.game_host, self.game_port = game_host, game_port
         self.region_name = region_name
-        self.assets = None if client_root is None else Assets(client_root)
+        if stock_release is not None:
+            from release_mirror import ReleaseMirror
+            self.assets = ReleaseMirror(client_root, stock_release)
+        else:
+            self.assets = None if client_root is None else Assets(client_root)
         self.picker = LocalPicker.configured(client_root,self.origin)
         self.maintenance = None
 
