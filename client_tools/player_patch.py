@@ -59,20 +59,25 @@ def digest(path):
 
 
 def choose_home(root, source, base):
+    root = Path(root).resolve()
+    source = Path(source).resolve()
     if not source.is_dir() or not (source/"launcher.exe").is_file():
         raise ValueError("请选择已通过验证的《开放空间》国服 1.1.12 安装目录。")
+    data_dir = source/"launcher_Data"
     if base:
         base = Path(base).resolve()
         if not base.is_dir():
             raise ValueError("请选择已存在的工作目录。")
         home = base/RUN_NAME
-        if base == root and root.stat().st_dev == source.stat().st_dev:
+        if (base == root and root.stat().st_dev == source.stat().st_dev
+                and root != source and not source.is_relative_to(root)):
             home = root
+    elif root == source or source.is_relative_to(root):
+        home = root/RUN_NAME
     else:
         home = root
-    if (root.is_relative_to(source) or source.is_relative_to(root) or
-            home.is_relative_to(source) or source.is_relative_to(home)):
-        raise ValueError("私服工作目录必须与官服原安装分开。")
+    if home == source or source.is_relative_to(home) or home.is_relative_to(data_dir):
+        raise ValueError("工作目录不能选在原游戏的 launcher_Data 内，也不能直接包含原游戏目录。")
     if home.parent.stat().st_dev != source.stat().st_dev:
         raise ValueError("请在「工作位置」选择和原游戏同一磁盘的文件夹，以硬链接复用游戏资源。")
     regular_root(home)
@@ -328,7 +333,10 @@ def main():
     if args.action=="uninstall":
         home=Path(prefs.get("home",str(ROOT))).resolve()
         # Accept only a work home made by this patch and matching the explicit source/working folder.
-        if home!=ROOT and home != (Path(prefs["base"]).resolve()/RUN_NAME):
+        allowed={ROOT.resolve(), (ROOT/RUN_NAME).resolve()}
+        if prefs.get("base"):
+            allowed.add((Path(prefs["base"]).resolve()/RUN_NAME).resolve())
+        if home not in allowed:
             raise ValueError("工作位置与已保存设置不符。")
         if home.exists() and (home/STAMP).is_file():
             uninstall(home)

@@ -72,7 +72,7 @@
 
             <Expander Header="工作目录（可选）" Margin="0,10,0,0"><StackPanel>
             <DockPanel Margin="0,6,0,0"><Button x:Name="BaseBrowse" DockPanel.Dock="Right" Content="浏览" Margin="5,0,0,0"/><TextBox x:Name="Work" AutomationProperties.Name="工作目录"/></DockPanel>
-            <TextBlock Text="游戏与登陆器同盘时可留空。分盘时请选择游戏所在盘。" TextWrapping="Wrap" Margin="0,4" Foreground="#53665B" FontSize="11"/>
+            <TextBlock Text="与原游戏同目录或同盘时可留空；分盘时请选择原游戏所在盘目录。" TextWrapping="Wrap" Margin="0,4" Foreground="#53665B" FontSize="11"/>
             </StackPanel></Expander>
             <TextBlock Text="游戏显示模式" Style="{StaticResource Field}"/>
             <ComboBox x:Name="DisplayMode" SelectedIndex="0" AutomationProperties.Name="游戏显示模式" Padding="5,3">

@@ -285,6 +285,15 @@ namespace OfSfPlayer {
                 string current=DisplayAddress(Get(saved,"publicTls"));
                 if(current!=""){if(!box.Items.Contains(current))box.Items.Add(current);box.Text=current;caOverride=Get(saved,"caFile");}
             }catch(Exception){Status("无法读取原连接设置，请重新选择区服。");}
+            if(TextOf("Source")==""){
+                string selfDir=root.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+                var parentDir=Directory.GetParent(selfDir);
+                foreach(var candidate in new[]{selfDir,parentDir==null?"":parentDir.FullName}){
+                    if(candidate!=""&&File.Exists(Path.Combine(candidate,"launcher.exe"))&&File.Exists(Path.Combine(candidate,"GameAssembly.dll"))&&!File.Exists(Path.Combine(candidate,".of-private-client.json"))){
+                        C<TextBox>("Source").Text=candidate;break;
+                    }
+                }
+            }
             if(TextOf("Source")=="")foreach(var drive in DriveInfo.GetDrives()){
                 if(drive.DriveType!=DriveType.Fixed)continue;
                 var src=Path.Combine(drive.Name,@"TapTap\PC Games\176228");

@@ -293,6 +293,33 @@ def inside(root, temp):
     unrelated=home/"personal.txt";unrelated.write_text("keep")
     patch.uninstall(home)
     assert not client.exists() and unrelated.read_text()=="keep" and fixture.read_bytes()==original and not is_running(home)
+    # Same-directory support: launcher placed inside source, extracted directly into source, or base == source.
+    in_game_launcher = source / "OF_SF 登陆器"
+    in_game_launcher.mkdir()
+    assert patch.choose_home(in_game_launcher, source, "") == in_game_launcher.resolve()
+    assert patch.choose_home(source, source, "") == (source / patch.RUN_NAME).resolve()
+    assert patch.choose_home(root, source, str(source)) == (source / patch.RUN_NAME).resolve()
+    bad_data_dir = source / "launcher_Data" / "sub"
+    bad_data_dir.mkdir(parents=True)
+    try:
+        patch.choose_home(bad_data_dir, source, "")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted launcher_Data subdir as home")
+    same_dir_home = patch.choose_home(root, source, str(source))
+    patch.stage(root, same_dir_home)
+    patch.own_work(same_dir_home, True)
+    (same_dir_home / "Client").mkdir()
+    os.link(fixture, same_dir_home / "Client/static.bundle")
+    same_stamp = {"instance": "3" * 32, "source": str(source)}
+    patch.save(same_dir_home / "Client/.of-private-client.json", same_stamp)
+    patch.save(same_dir_home / "client-config.json", same_stamp)
+    patch.uninstall(same_dir_home)
+    assert not (same_dir_home / "Client").exists() and (source / "launcher.exe").is_file() and fixture.read_bytes() == original
+    shutil.rmtree(same_dir_home)
+    shutil.rmtree(source / "launcher_Data")
+    in_game_launcher.rmdir()
     # A fresh ZIP extracted over unrelated files must not claim or remove them.
     (home/"State").mkdir()
     try:patch.uninstall(home)
