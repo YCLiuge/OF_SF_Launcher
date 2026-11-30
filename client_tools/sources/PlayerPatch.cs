@@ -279,6 +279,14 @@ namespace OfSfPlayer {
                 C<TextBox>("Source").Text=Get(saved,"source");C<TextBox>("Work").Text=Get(saved,"base");
                 foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
                     if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
+                bool channelLogin=Flag(saved,"channelLogin");
+                if(!saved.ContainsKey("channelLogin")){
+                    string home=Get(saved,"home");if(home=="")home=root;
+                    channelLogin=File.Exists(Path.Combine(home,"Client","version.dll"))&&
+                                 File.Exists(Path.Combine(home,"Client","MelonLoader","net6","MelonLoader.dll"))&&
+                                 File.Exists(Path.Combine(home,"Client","Mods","OFChannelLogin.dll"));
+                }
+                C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
                 object history;var box=C<ComboBox>("Endpoint");
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)
                     foreach(object obj in (IEnumerable)history){var address=DisplayAddress(Get(obj as Data,"publicTls"));if(address!=""&&!box.Items.Contains(address))box.Items.Add(address);}
@@ -361,7 +369,7 @@ namespace OfSfPlayer {
         }
         internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);else if(mode=="help")ShowHelp(true);}
         internal bool Check(){
-            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&OfSfImport.ImportWindow.CheckLayout();
+            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<CheckBox>("ChannelLogin")!=null&&OfSfImport.ImportWindow.CheckLayout();
         }
     }
 

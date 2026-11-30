@@ -82,6 +82,11 @@
             </ComboBox>
             </StackPanel></Border>
             <Border Background="White" CornerRadius="10" BorderThickness="1" BorderBrush="#D8E1D8" Padding="14" Margin="0,9,0,0"><StackPanel>
+              <TextBlock Text="启动方式" FontSize="15" FontWeight="SemiBold"/>
+              <CheckBox x:Name="ChannelLogin" Content="三渠道免官服登录（OFChannelLogin）" Margin="0,7,0,0" AutomationProperties.Name="使用三渠道免官服登录"/>
+              <TextBlock Text="启用后会在此私服副本安装 MelonLoader 与 OFChannelLogin，用区服票据直接进入；关闭时使用原版客户端和官方渠道登录。仅支持已验证的 TapTap / B站 / Steam 版本。" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="#53665B" FontSize="11" LineHeight="17"/>
+            </StackPanel></Border>
+            <Border Background="White" CornerRadius="10" BorderThickness="1" BorderBrush="#D8E1D8" Padding="14" Margin="0,9,0,0"><StackPanel>
               <DockPanel><Button x:Name="ModProject" DockPanel.Dock="Right" Content="上游项目 ↗" Background="Transparent" Padding="5,2" FontSize="11"/><TextBlock Text="Mod 扩展" FontSize="15" FontWeight="SemiBold"/></DockPanel>
               <TextBlock Text="overfiled-mod · 区服内容目录" Margin="0,4,0,9" FontSize="12" Foreground="#53665B"/>
               <WrapPanel><Button x:Name="InstallMod" Content="安装扩展" Margin="0,0,6,0"/><Button x:Name="LocalMod" Content="选择本地安装包"/></WrapPanel>

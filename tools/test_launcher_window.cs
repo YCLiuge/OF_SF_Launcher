@@ -116,6 +116,12 @@ class LauncherProbe {
             endpoint.Text=savedEndpoint;
             Click("Options");Assert(UI<StackPanel>("SettingsPanel").IsVisible,"settings");
             Assert(UI<Button>("InstallMod").IsVisible&&UI<Button>("LocalMod").IsVisible,"online and local mod installation");
+            var channelLogin=UI<CheckBox>("ChannelLogin");
+            Assert(channelLogin!=null&&channelLogin.IsChecked!=true,"channel login opt-in default");
+            channelLogin.IsChecked=true;
+            var channelConfig=(System.Collections.IDictionary)page.GetType().GetMethod("Config",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(page,null);
+            Assert(channelConfig["channelLogin"] is bool&&(bool)channelConfig["channelLogin"],"channel login setting passed to launcher");
+            channelLogin.IsChecked=false;
             var display=UI<ComboBox>("DisplayMode");
             Assert(display.Items.Count==3&&((ComboBoxItem)display.SelectedItem).Tag.ToString()=="game","legacy display default");
             display.SelectedIndex=2;

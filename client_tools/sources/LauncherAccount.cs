@@ -73,7 +73,8 @@ namespace OfSfPlayer {
         Data Config(){
             var mode=(ComboBoxItem)C<ComboBox>("DisplayMode").SelectedItem;
             return new Data{{"source",TextOf("Source")},{"base",TextOf("Work")},{"publicTls",Get(connection,"publicTls")},
-                            {"caFile",Get(connection,"caFile")},{"display",(string)mode.Tag}};
+                            {"caFile",Get(connection,"caFile")},{"display",(string)mode.Tag},
+                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true}};
         }
         async Task<Data> Api(string action,Data data){
             data["server"]=Config();data["action"]=action;
