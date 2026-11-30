@@ -34,8 +34,10 @@ namespace OfSfPlayer {
         readonly RealmAccounts accounts;
         bool filling, changingPassword;
         string shownRealm="",filledUser="";
+        string probedEndpoint="",probedCa="";
+        bool probedNicknameCheck,nicknameBlocked;
         DateTime playUntil, importUntil;
-        CancellationTokenSource pendingProbe;
+        CancellationTokenSource pendingProbe, pendingNicknameCheck;
 
         internal PlayerWindow(bool selectRealm, bool reconnecting, bool demonstration)
             : this(selectRealm,reconnecting,demonstration,@"Software\OF_SF\RealmAccounts") {}
@@ -69,6 +71,8 @@ namespace OfSfPlayer {
             Click("Primary",()=>Run(changingPassword?"change-password":pending!=""?pending:registering?"register":"play"));
             Click("Forgot",()=>Status("请联系管理员修改密码"));
             Click("ChangePassword",()=>{SetMode(false,true);SetPasswordMode(!changingPassword);});
+            C<CheckBox>("ChannelLogin").Checked+=delegate{UpdateChannelHint();};
+            C<CheckBox>("ChannelLogin").Unchecked+=delegate{UpdateChannelHint();};
             C<CheckBox>("Remember").Unchecked+=delegate{
                 if(!filling){
                     try{
@@ -87,6 +91,7 @@ namespace OfSfPlayer {
                     finally{filling=false;}
                 }
             };
+            C<TextBox>("Nickname").TextChanged+=delegate{QueueNicknameCheck();};
             C<ComboBox>("Endpoint").AddHandler(TextBox.TextChangedEvent,new TextChangedEventHandler(delegate(object sender,TextChangedEventArgs args){
                 if(!normalizingEndpoint){
                     caOverride="";InvalidateConnection();
@@ -96,7 +101,7 @@ namespace OfSfPlayer {
                 }
             }));
             Closing+=delegate(object s,System.ComponentModel.CancelEventArgs e){if(busy)e.Cancel=true;};
-            Closed+=delegate{if(pendingProbe!=null)pendingProbe.Cancel();};
+            Closed+=delegate{if(pendingProbe!=null)pendingProbe.Cancel();if(pendingNicknameCheck!=null)pendingNicknameCheck.Cancel();};
             Loaded+=delegate{QueueProbe(Address);};
             SetMode(false,true); if(!demo){Restore();FillAccount(RealmAccounts.Endpoint(Address));}
             if(reconnect) Status("登录已过期或连接已中断。请重新登录当前区服以返回游戏。");
@@ -109,16 +114,119 @@ namespace OfSfPlayer {
             var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
             image.StreamSource=input;image.EndInit();image.Freeze();return image;
         }
-        void Status(string value){
-            C<TextBlock>("Status").Text=value;
-            C<Border>("Feedback").Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
+        void Status(string value,bool isError=false){
+            var box=C<Border>("Feedback");var text=C<TextBlock>("Status");
+            text.Text=value;
+            box.Background=Brush(isError?"#FDEEEC":"#EAF3EE");
+            box.BorderBrush=Brush(isError?"#ECC6C2":"#CBE0D5");
+            text.Foreground=Brush(isError?"#9A2F26":"#284B3E");
+            box.Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
+        }
+        void UpdateChannelHint(){
+            bool on=C<CheckBox>("ChannelLogin").IsChecked==true;
+            C<Border>("ChannelBadge").Background=Brush(on?"#FDF3E1":"#E6F3EC");
+            C<TextBlock>("ChannelBadgeText").Text=on?"加载器直连":"纯净无 Mod";
+            C<TextBlock>("ChannelBadgeText").Foreground=Brush(on?"#9C5E14":"#176953");
+            C<TextBlock>("ChannelLoginHint").Text=on
+                ?"本质区别：向隔离副本安装 MelonLoader 与直连模块，完全跳过 TapTap / B 站 / Steam 官服渠道验证，直接用区服账号进图；首次启动需约 1–3 分钟初始化环境。"
+                :"本质区别：不注入任何 Mod 或加载器，以原版客户端连入当前区服，但进图前仍需通过官服渠道完成一次登录验证；若验证受阻或被弹窗卡住，可开启此项。";
+        }
+        void SetNicknameStatus(string text,string color){
+            var label=C<TextBlock>("NicknameStatus");
+            label.Text=text;
+            label.Foreground=Brush(color);
+        }
+        static bool ValidNicknameFormat(string value){
+            string norm=value.Trim().Normalize(NormalizationForm.FormC);
+            if(norm.Length<1||norm.Length>16)return false;
+            bool hasVisible=false;
+            foreach(char ch in norm){
+                var cat=Char.GetUnicodeCategory(ch);
+                if((cat==System.Globalization.UnicodeCategory.Control||cat==System.Globalization.UnicodeCategory.Format||cat==System.Globalization.UnicodeCategory.LineSeparator||cat==System.Globalization.UnicodeCategory.ParagraphSeparator||cat==System.Globalization.UnicodeCategory.SpaceSeparator)&&ch!=' ')
+                    return false;
+                if((cat<=System.Globalization.UnicodeCategory.OtherNumber||cat>=System.Globalization.UnicodeCategory.ConnectorPunctuation&&cat<=System.Globalization.UnicodeCategory.OtherSymbol)
+                    &&ch!='\u115f'&&ch!='\u1160'&&ch!='\u2800'&&ch!='\u3164'&&ch!='\uffa0')
+                    hasVisible=true;
+            }
+            return hasVisible;
+        }
+        internal async Task<Data> CheckNicknameOnServer(string nickname,string slot,CancellationToken token){
+            string targetUrl="",targetCa="";
+            if(connection!=null&&verifiedInput==Address){
+                targetUrl=Get(connection,"publicTls");targetCa=Get(connection,"caFile");
+            }else if(probedEndpoint!=""){
+                targetUrl=probedEndpoint;targetCa=probedCa;
+            }else{
+                return new Data{{"ok",false},{"code","not_connected"}};
+            }
+            var payload=new Data{{"action","check-nickname"},{"direct",true},{"nickname",nickname},
+                                 {"server",new Data{{"publicTls",targetUrl},{"caFile",targetCa}}}};
+            if(!String.IsNullOrEmpty(slot))payload["slot"]=slot;
+            string raw=await Execute("private_account_api.py","",payload,true,token);
+            token.ThrowIfCancellationRequested();
+            return new JavaScriptSerializer().Deserialize<Data>(raw);
+        }
+        async void QueueNicknameCheck(){
+            var previous=pendingNicknameCheck;pendingNicknameCheck=null;
+            if(previous!=null)previous.Cancel();
+            nicknameBlocked=false;
+            if(demo||!IsLoaded||!registering)return;
+            string name=TextOf("Nickname");
+            if(name==""){
+                SetNicknameStatus("留空由区服自动分配；填写时会自动连服检查是否重名","#6A7C73");
+                return;
+            }
+            if(!ValidNicknameFormat(name)){
+                nicknameBlocked=true;
+                SetNicknameStatus("✕ 角色名须为 1–16 个可见字符","#B3362B");
+                return;
+            }
+            var cts=new CancellationTokenSource();
+            pendingNicknameCheck=cts;
+            try{
+                SetNicknameStatus("正在检查角色名是否可用…","#9C6B21");
+                await Task.Delay(550,cts.Token);
+                cts.CancelAfter(9000);
+                if(connection!=null&&verifiedInput==Address&&!Flag(connection,"nicknameCheck")){
+                    SetNicknameStatus("该版本区服将在提交注册时校验重名","#6A7C73");return;
+                }
+                if(connection==null&&probedEndpoint!=""&&!probedNicknameCheck){
+                    SetNicknameStatus("该版本区服将在提交注册时校验重名","#6A7C73");return;
+                }
+                var result=await CheckNicknameOnServer(name,"",cts.Token);
+                if(pendingNicknameCheck!=cts||!registering||TextOf("Nickname")!=name)return;
+                if(Flag(result,"ok")){
+                    if(Flag(result,"available")){
+                        nicknameBlocked=false;
+                        SetNicknameStatus("✓ 该角色名可用","#177A5C");
+                    }else if(Get(result,"code")=="nickname_taken"){
+                        nicknameBlocked=true;
+                        SetNicknameStatus("✕ 角色名已被使用，请换一个","#B3362B");
+                    }else{
+                        nicknameBlocked=true;
+                        SetNicknameStatus("✕ 角色名须为 1–16 个可见字符","#B3362B");
+                    }
+                }else{
+                    string code=Get(result,"code");
+                    if(code=="not_connected")SetNicknameStatus("连上区服后将自动检查角色名是否重名","#6A7C73");
+                    else if(code=="unsupported_nickname_check")SetNicknameStatus("该版本区服将在提交注册时校验重名","#6A7C73");
+                    else if(code=="rate_limited")SetNicknameStatus("检查过于频繁，请稍后再试","#9C6B21");
+                    else SetNicknameStatus("暂时无法检查角色名，提交时将由区服校验","#6A7C73");
+                }
+            }catch(OperationCanceledException){
+            }catch(Exception){
+                if(pendingNicknameCheck==cts&&IsLoaded)SetNicknameStatus("暂时无法检查角色名，提交时将由区服校验","#6A7C73");
+            }finally{
+                if(pendingNicknameCheck==cts)pendingNicknameCheck=null;
+                cts.Dispose();
+            }
         }
         void FitLayout(){
             bool compact=ActualWidth<740;
             var columns=((Grid)view).ColumnDefinitions;
             columns[0].Width=compact?new GridLength(0):new GridLength(1,GridUnitType.Star);
             columns[1].Width=compact?new GridLength(1,GridUnitType.Star):new GridLength(452);
-            C<Grid>("Form").Margin=ActualWidth<440?new Thickness(15,12,15,10):new Thickness(24,18,24,14);
+            C<Grid>("Form").Margin=ActualWidth<440?new Thickness(14,12,12,12):new Thickness(24,16,20,16);
         }
         void HandleNavigation(object sender,KeyEventArgs e){
             if(busy)return;
@@ -146,7 +254,7 @@ namespace OfSfPlayer {
                 helpReturnOffset=scroll.VerticalOffset;
                 C<Expander>("HelpAccount").IsExpanded=!inSettings;
                 C<Expander>("HelpGame").IsExpanded=inSettings;
-                foreach(var topic in new[]{"HelpImport","HelpTrust","HelpIssues"})C<Expander>(topic).IsExpanded=false;
+                foreach(var topic in new[]{"HelpLaunch","HelpImport","HelpTrust","HelpIssues"})C<Expander>(topic).IsExpanded=false;
             }
             inHelp=show;UpdatePage();view.UpdateLayout();
             if(show){
@@ -170,6 +278,7 @@ namespace OfSfPlayer {
         async void QueueProbe(string address){
             var previous=pendingProbe;pendingProbe=null;
             if(previous!=null)previous.Cancel();
+            probedEndpoint="";probedCa="";probedNicknameCheck=false;
             if(demo||!IsLoaded||RealmAccounts.Endpoint(address)==""){
                 ProbeStatus(address==""?"等待输入地址":"请输入有效的区服地址","#A5B3AB");return;
             }
@@ -184,7 +293,11 @@ namespace OfSfPlayer {
                 var raw=await Execute("player_connection.py","",payload,true,probe.Token);
                 probe.Token.ThrowIfCancellationRequested();
                 var result=new JavaScriptSerializer().Deserialize<Data>(raw);
-                if(Flag(result,"ok"))ProbeStatus("在线  ·  "+Get(result,"latencyMs")+" ms","#178766");
+                if(Flag(result,"ok")){
+                    probedEndpoint=Get(result,"publicTls");probedCa=Get(result,"caFile");probedNicknameCheck=Flag(result,"nicknameCheck");
+                    ProbeStatus("在线  ·  "+Get(result,"latencyMs")+" ms","#178766");
+                    if(registering&&TextOf("Nickname")!="")QueueNicknameCheck();
+                }
                 else if(Get(result,"code")=="untrusted")ProbeStatus("区服证书待核对","#AF7026");
                 else if(Get(result,"code")=="wrong_realm")ProbeStatus("此地址未提供 OF_SF 玩家服务","#B05E49");
                 else ProbeStatus("暂时无法连接","#B05E49");
@@ -204,6 +317,7 @@ namespace OfSfPlayer {
                 inSettings=show;UpdatePage();view.UpdateLayout();
                 scroll.ScrollToVerticalOffset(show?settingsOffset:accountOffset);
             }
+            UpdateChannelHint();
             C<TextBlock>("TrustLabel").Text=Flag(connection,"bundledPublicCa")?"已通过登陆器内置的公有根证书验证。":caOverride!=""?"已选择本地 CA 文件":connection!=null&&Get(connection,"caFile")!=""?"此区服使用已核对的专用证书。":"优先使用系统及已保存的可信证书。";
         }
         void SetMode(bool reg,bool keep){
@@ -221,8 +335,12 @@ namespace OfSfPlayer {
             C<TextBlock>("Heading").Text=reg?"创建账号":reconnect?"重新登录":"账号登录";
             foreach(var tab in new[]{"LoginTab","RegisterTab"}){
                 bool selected=(tab=="RegisterTab")==reg;
-                var button=C<Button>(tab);button.Background=Brush(selected?"#D0E6D9":"#EDF2ED");button.Foreground=Brush(selected?"#174B3A":"#526359");
+                var button=C<Button>(tab);
+                button.Background=Brush(selected?"#FFFFFF":"Transparent");
+                button.Foreground=Brush(selected?"#126B57":"#54685E");
             }
+            if(reg)QueueNicknameCheck();
+            else{if(pendingNicknameCheck!=null){pendingNicknameCheck.Cancel();pendingNicknameCheck=null;}nicknameBlocked=false;}
             Caption();
         }
         void FillAccount(string realm,bool reload=false){
@@ -265,7 +383,7 @@ namespace OfSfPlayer {
             C<Image>("CaptchaImage").Source=null;C<StackPanel>("CaptchaPanel").Visibility=Visibility.Collapsed;Caption();
         }
         void ResetIdentity(){session=null;proof="";ClearChallenge();}
-        void InvalidateConnection(){connection=null;verifiedInput="";ResetIdentity();}
+        void InvalidateConnection(){connection=null;verifiedInput="";probedEndpoint="";probedCa="";probedNicknameCheck=false;ResetIdentity();}
         static string DisplayAddress(string uri){
             Uri value;
             if(!Uri.TryCreate(uri,UriKind.Absolute,out value)||value.Scheme!="https")return "";
@@ -279,6 +397,15 @@ namespace OfSfPlayer {
                 C<TextBox>("Source").Text=Get(saved,"source");C<TextBox>("Work").Text=Get(saved,"base");
                 foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
                     if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
+                bool channelLogin=Flag(saved,"channelLogin");
+                if(!saved.ContainsKey("channelLogin")){
+                    string home=Get(saved,"home");if(home=="")home=root;
+                    channelLogin=File.Exists(Path.Combine(home,"Client","version.dll"))&&
+                                 File.Exists(Path.Combine(home,"Client","MelonLoader","net6","MelonLoader.dll"))&&
+                                 File.Exists(Path.Combine(home,"Client","Mods","OFChannelLogin.dll"));
+                }
+                C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
+                UpdateChannelHint();
                 object history;var box=C<ComboBox>("Endpoint");
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)
                     foreach(object obj in (IEnumerable)history){var address=DisplayAddress(Get(obj as Data,"publicTls"));if(address!=""&&!box.Items.Contains(address))box.Items.Add(address);}
@@ -361,7 +488,7 @@ namespace OfSfPlayer {
         }
         internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);else if(mode=="help")ShowHelp(true);}
         internal bool Check(){
-            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&OfSfImport.ImportWindow.CheckLayout();
+            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<CheckBox>("ChannelLogin")!=null&&OfSfImport.ImportWindow.CheckLayout();
         }
     }
 

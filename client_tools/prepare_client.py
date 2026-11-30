@@ -215,7 +215,7 @@ def installed_source(selected, *, required=True):
     if errors:
         raise ValueError(errors[0])
     if required:
-        raise ValueError("没有找到兼容的《开放空间》PC 安装。请选择游戏实体目录、渠道启动器目录或游戏库。")
+        raise ValueError("没有找到兼容的 OF PC 安装。请选择游戏实体目录、渠道启动器目录或游戏库。")
     return None
 
 
@@ -230,6 +230,17 @@ def save(path, data):
         os.replace(tmp,path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def sync_owner_layout(dest, meta):
+    """Keep an upgraded copy's ownership marker in step with client-config.json."""
+    stamp=dest/".of-private-client.json"
+    if not stamp.is_file():
+        return
+    owner=json.loads(stamp.read_bytes())
+    if owner.get("layout")!=meta.get("layout"):
+        owner["layout"]=meta.get("layout")
+        save(stamp,owner)
 
 def channel_runtime_state(relative):
     parts=Path(relative).as_posix().lower().split("/")
@@ -368,6 +379,7 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
                 old = updated
             if not baseline.is_file() and original.is_file():
                 settings_source()
+            sync_owner_layout(dest,old)
             return old
         if checksum!=old.get("sha256"):
             raise ValueError("私服副本的配置已由其他程序修改。")
@@ -397,6 +409,7 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
                     os.replace(item,reserved/name)
             old["freshSdkCache"]=True
             save(meta_path,old)
+        sync_owner_layout(dest,old)
         return old
     if src==dest:
         raise ValueError("请先选择原版安装目录。")

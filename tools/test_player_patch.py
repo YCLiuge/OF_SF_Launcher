@@ -250,6 +250,42 @@ def inside(root, temp):
     assert not (mod_clean_dir / "Mods/OFChannelLogin.dll").exists()
     assert (mod_clean_dir / "version.dll").is_file() and (mod_clean_dir / "Mods/mod.dll").is_file()
     import player_patch as patch
+    legacy_home=temp/"legacy-channel"
+    for rel in ("Client/version.dll","Client/MelonLoader/net6/MelonLoader.dll","Client/Mods/OFChannelLogin.dll"):
+        item=legacy_home/rel;item.parent.mkdir(parents=True,exist_ok=True);item.write_bytes(b"x")
+    fresh_home=temp/"fresh-channel";fresh_home.mkdir()
+    assert patch.channel_login_enabled({}, {}, legacy_home) is True
+    assert patch.channel_login_enabled({"channelLogin":False}, {}, legacy_home) is False
+    assert patch.channel_login_enabled({}, {"channelLogin":True}, fresh_home) is True
+    assert patch.channel_login_enabled({"channelLogin":True}, {"channelLogin":False}, fresh_home) is True
+    assert patch.channel_login_enabled({}, {}, fresh_home) is False
+    from unittest.mock import patch as mock_patch
+    launch_home=temp/"launch-channel"
+    for rel in ("Client/version.dll","Client/MelonLoader/net6/MelonLoader.dll","Client/Mods/OFChannelLogin.dll"):
+        item=launch_home/rel;item.parent.mkdir(parents=True,exist_ok=True);item.write_bytes(b"x")
+    launch_prefs={"source":str(temp/"Original"),"publicTls":"https://localhost:443","caFile":"","display":"game","channelLogin":True}
+    seen=[]
+    def fake_run(command,**kwargs):
+        seen.append(command)
+        return subprocess.CompletedProcess(command,0)
+    with mock_patch.object(patch,"endpoints",return_value={"http":18881,"game":18882}), \
+         mock_patch.object(patch,"is_running",return_value=False), \
+         mock_patch.object(patch.subprocess,"run",side_effect=fake_run):
+        patch.launch(launch_home,launch_prefs,{"slot":"ofp_"+"a"*32,"ticket":"oft_"+"a"*43})
+    assert any("--private-channel-login" in row for row in seen)
+    seen.clear()
+    with mock_patch.object(patch,"endpoints",return_value={"http":18881,"game":18882}), \
+         mock_patch.object(patch,"is_running",return_value=False), \
+         mock_patch.object(patch.subprocess,"run",side_effect=fake_run):
+        patch.launch(launch_home,{**launch_prefs,"channelLogin":False},{"slot":"ofp_"+"a"*32,"ticket":"oft_"+"a"*43})
+    assert not any("--private-channel-login" in row for row in seen)
+    empty_home=temp/"launch-empty";(empty_home/"Client").mkdir(parents=True)
+    try:
+        patch.launch(empty_home,launch_prefs,{"slot":"ofp_"+"a"*32,"ticket":"oft_"+"a"*43})
+    except ValueError as error:
+        assert "渠道登录模块未就绪" in str(error)
+    else:
+        raise AssertionError("enabled channel login without a module was accepted")
     import private_account_api as accounts
     from player_tls_channels import player_address, PlayerTlsChannels
     from local_game_wire import encode, receive
@@ -378,6 +414,14 @@ def inside(root, temp):
             assert private("register",nickname="测试玩家",**who)["ok"]
             logged=private("login",**who)
             assert logged["ok"] and logged["nickname"]=="测试玩家"
+            nick_taken=accounts.handle({"server":config,"action":"check-nickname","nickname":"测试玩家"})
+            assert nick_taken["ok"] and nick_taken["available"] is False and nick_taken["code"]=="nickname_taken"
+            nick_self=accounts.handle({"server":config,"action":"check-nickname","direct":True,"nickname":"测试玩家","slot":logged["slot"]})
+            assert nick_self["ok"] and nick_self["available"] is True
+            nick_free=accounts.handle({"server":config,"action":"check-nickname","direct":True,"nickname":"全新队长名"})
+            assert nick_free["ok"] and nick_free["available"] is True
+            nick_bad=accounts.handle({"server":config,"action":"check-nickname","direct":True,"nickname":"x"*20})
+            assert nick_bad["ok"] and nick_bad["available"] is False and nick_bad["code"]=="invalid_nickname"
             assert private("gifts")["ok"]
             assert accounts.request(config,"GET","/private/plaza")[0]==200
             local=LocalIdentity(temp/"player.sqlite")

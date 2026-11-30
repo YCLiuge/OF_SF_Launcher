@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT / "client_tools"))
 sys.path.insert(0,str(ROOT / "OverField-Server/app"))
 from player_tls_channels import player_address
-from prepare_client import MANIFEST_DIR, RecognizedChannelError, installed_source, short_text, save
+from prepare_client import MANIFEST_DIR, RecognizedChannelError, installed_source, record_for_build, short_text, save
 from native_launch import changing, display_arguments, is_running, stop_owned
 
 STAMP = ".of-player-patch.json"
@@ -62,7 +62,7 @@ def choose_home(root, source, base):
     root = Path(root).resolve()
     source = Path(source).resolve()
     if not source.is_dir() or not (source/"launcher.exe").is_file():
-        raise ValueError("请选择已通过验证的《开放空间》国服 1.1.12 安装目录。")
+        raise ValueError("请选择已通过验证的 OF PC 1.1.12 安装目录。")
     data_dir = source/"launcher_Data"
     if base:
         base = Path(base).resolve()
@@ -221,10 +221,25 @@ def channel_login_ready(home):
             (client/"Mods/OFChannelLogin.dll").is_file())
 
 
+def channel_login_enabled(data, prefs, home):
+    """Honor the explicit switch, then migrate copies made before the switch existed."""
+    value=data.get("channelLogin")
+    if isinstance(value,bool):
+        return value
+    value=prefs.get("channelLogin")
+    if isinstance(value,bool):
+        return value
+    return channel_login_ready(home)
+
+
 def launch(home, prefs, account, relaunch=False):
-    if not prefs.get("channelLogin"):
+    enabled=bool(prefs.get("channelLogin"))
+    if not enabled:
         from channel_login import remove_default as remove_channel_login
         remove_channel_login(home/"Client")
+    private_channel=bool(enabled and channel_login_ready(home))
+    if enabled and not private_channel:
+        raise ValueError("渠道登录模块未就绪，请在「设置 → 渠道登录方式」重新保存启用，或取消勾选以纯净模式启动。")
     melon_loaded=(home/"Client/version.dll").is_file()
     home,drive=ascii_home(home) if melon_loaded else (Path(home).absolute(),None)
     ports=endpoints(home)
@@ -233,7 +248,6 @@ def launch(home, prefs, account, relaunch=False):
     command=[str(python),"-B",str(home/"client_tools/native_launch.py"),"relaunch" if relaunch else "launch",
              "--home",str(home),"--source",prefs["source"],"--endpoint",url,"--public-tls",prefs["publicTls"],
              "--compact-only","--account-stdin","--display",prefs.get("display","game")]
-    private_channel=bool(prefs.get("channelLogin",False) and channel_login_ready(home))
     if private_channel:
         command.append("--private-channel-login")
     if prefs["caFile"]:
@@ -327,7 +341,10 @@ def main():
             print(str(recognized))
             return
         patch=short_text(source/MANIFEST_DIR/"PackageManifest_DefaultPackage.version")
-        print(f"已验证 TapTap 国服 PC 1.1.12，资源版本 {patch}，可进入所选区服。")
+        record=record_for_build(short_text(source/"version"))
+        label=(f"{record['channel']} {record.get('publisher_version') or record['build']}"
+               if record else "TapTap 国服 PC 1.1.12")
+        print(f"已验证 {label}，资源版本 {patch}，可进入所选区服。")
         return
     prefs=read(ROOT/PREFS,{})
     if args.action=="uninstall":
@@ -357,9 +374,8 @@ def main():
         raise ValueError("要迁移已准备好的工作目录，请先用「清除本机游戏副本」回收旧副本。")
     display = data.get("display",prefs.get("display","game"))
     display_arguments(display)
-    record={"source":str(source),"base":str(data.get("base","")),"home":str(home),"publicTls":address,"caFile":ca_file,"display":display}
-    if data.get("channelLogin") is True or ("channelLogin" not in data and prefs.get("channelLogin") is True):
-        record["channelLogin"]=True
+    record={"source":str(source),"base":str(data.get("base","")),"home":str(home),"publicTls":address,"caFile":ca_file,"display":display,
+            "channelLogin":channel_login_enabled(data,prefs,home)}
     rows=[row for row in prefs.get("servers",[]) if row.get("publicTls")!=address]
     record["servers"]=[{"publicTls":address,"caFile":ca_file},*rows[:23]]
     if args.action=="save":
@@ -386,7 +402,7 @@ def main():
                     ensure_channel_login(home/"Client")
                     print("渠道登录模块已准备。")
                 except (OSError,ValueError,KeyError,TypeError) as error:
-                    print("渠道登录模块安装失败，将使用官方渠道登录："+str(error),file=sys.stderr)
+                    raise ValueError("直连模块安装失败，请在「设置 → 渠道登录方式」取消勾选后重试，或检查 MelonLoader 安装包："+str(error)) from error
             else:
                 from channel_login import remove_default as remove_channel_login
                 remove_channel_login(home/"Client")

@@ -1,116 +1,340 @@
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#102A27" TextElement.FontFamily="Microsoft YaHei UI" TextElement.Foreground="#202F2C">
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="#102A27" TextElement.FontFamily="Microsoft YaHei UI" TextElement.Foreground="#1D2F2A">
   <Grid.Resources>
     <Style TargetType="Button">
-      <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="12,7"/><Setter Property="Foreground" Value="#205A50"/>
-      <Setter Property="Background" Value="#ECF3F0"/><Setter Property="BorderBrush" Value="#CEDCD5"/><Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="Skin" CornerRadius="6" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" /></Border><ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Skin" Property="Opacity" Value=".82"/></Trigger>
-        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Skin" Property="BorderBrush" Value="#10766B"/><Setter TargetName="Skin" Property="BorderThickness" Value="2"/></Trigger>
-        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Skin" Property="Opacity" Value=".50"/></Trigger>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="12,7"/><Setter Property="Foreground" Value="#1E564B"/>
+      <Setter Property="Background" Value="#EAF2EE"/><Setter Property="BorderBrush" Value="#D0DFD7"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="Skin" CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/></Border><ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Skin" Property="Opacity" Value=".86"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Skin" Property="Opacity" Value=".74"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Skin" Property="BorderBrush" Value="#126B57"/><Setter TargetName="Skin" Property="BorderThickness" Value="1.5"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Skin" Property="Opacity" Value=".48"/></Trigger>
       </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
     </Style>
-    <Style TargetType="TextBox"><Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#B5C6BE"/><Setter Property="Foreground" Value="#1D302A"/><Setter Property="Padding" Value="10,6"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="MinHeight" Value="34"/><Setter Property="FontSize" Value="14"/></Style>
-    <Style TargetType="PasswordBox"><Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#B5C6BE"/><Setter Property="Padding" Value="10,6"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="MinHeight" Value="34"/><Setter Property="FontSize" Value="14"/></Style>
-    <Style x:Key="Field" TargetType="TextBlock"><Setter Property="Margin" Value="0,10,0,5"/><Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#41564D"/></Style>
-    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="Background" Value="#126B57"/><Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="15"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="MinHeight" Value="40"/></Style>
-    <Style x:Key="HelpTopic" TargetType="Expander">
-      <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#D7E1D9"/>
-      <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,10"/>
-      <Setter Property="FontSize" Value="14"/><Setter Property="Margin" Value="0,0,0,7"/>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#126B57"/><Setter Property="BorderBrush" Value="#126B57"/><Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="15"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="MinHeight" Value="42"/>
+    </Style>
+    <Style x:Key="Secondary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#C8D8CF"/><Setter Property="Foreground" Value="#2A584C"/>
+      <Setter Property="FontSize" Value="13"/><Setter Property="MinHeight" Value="34"/>
+    </Style>
+    <Style x:Key="Ghost" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Foreground" Value="#2D6256"/><Setter Property="Padding" Value="6,4"/><Setter Property="FontSize" Value="12"/>
+    </Style>
+    <Style x:Key="Danger" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#FDF2F1"/><Setter Property="BorderBrush" Value="#E8C7C4"/><Setter Property="Foreground" Value="#A1362E"/><Setter Property="Padding" Value="12,6"/><Setter Property="FontSize" Value="12"/>
+    </Style>
+    <Style x:Key="TabButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="10,7"/><Setter Property="FontSize" Value="13"/><Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style TargetType="TextBox">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#C2D2C9"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="#182B25"/><Setter Property="CaretBrush" Value="#126B57"/><Setter Property="SelectionBrush" Value="#B9DDD1"/>
+      <Setter Property="Padding" Value="10,0"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="MinHeight" Value="38"/><Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+        <Border x:Name="Box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" SnapsToDevicePixels="True">
+          <Grid>
+            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+            <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Margin="12,0,10,0" VerticalAlignment="Center" Foreground="#92A49B" FontSize="12.5" IsHitTestVisible="False" Visibility="Collapsed" TextTrimming="CharacterEllipsis"/>
+          </Grid>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="Text" Value=""><Setter TargetName="Hint" Property="Visibility" Value="Visible"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#8EAAA0"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#126B57"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".55"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#C2D2C9"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="#182B25"/><Setter Property="CaretBrush" Value="#126B57"/><Setter Property="SelectionBrush" Value="#B9DDD1"/>
+      <Setter Property="Padding" Value="10,0"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="MinHeight" Value="38"/><Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="PasswordBox">
+        <Border x:Name="Box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" SnapsToDevicePixels="True">
+          <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#8EAAA0"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#126B57"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".55"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#C2D2C9"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="#182B25"/><Setter Property="MinHeight" Value="38"/><Setter Property="FontSize" Value="13.5"/><Setter Property="SnapsToDevicePixels" Value="True"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+        <Grid>
+          <Border x:Name="Box" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7" MinHeight="{TemplateBinding MinHeight}">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+              <ToggleButton Grid.ColumnSpan="2" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
+              </ToggleButton>
+              <ContentPresenter x:Name="ContentSite" Grid.Column="0" IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" Margin="11,0,6,0" VerticalAlignment="Center" HorizontalAlignment="Left"/>
+              <TextBox x:Name="PART_EditableTextBox" Grid.Column="0" Visibility="Hidden" Background="Transparent" BorderThickness="0" Padding="10,0,2,0" Margin="0" MinHeight="34" Tag="{TemplateBinding Tag}" VerticalAlignment="Center" VerticalContentAlignment="Center" Focusable="True" IsReadOnly="{TemplateBinding IsReadOnly}">
+                <TextBox.Template><ControlTemplate TargetType="TextBox">
+                  <Grid MinHeight="34">
+                    <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+                    <TextBlock x:Name="Hint" Text="{TemplateBinding Tag}" Margin="12,0,4,0" VerticalAlignment="Center" Foreground="#92A49B" FontSize="12.5" IsHitTestVisible="False" Visibility="Collapsed" TextTrimming="CharacterEllipsis"/>
+                  </Grid>
+                  <ControlTemplate.Triggers><Trigger Property="Text" Value=""><Setter TargetName="Hint" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
+                </ControlTemplate></TextBox.Template>
+              </TextBox>
+              <ToggleButton Grid.Column="1" Focusable="False" FocusVisualStyle="{x:Null}" Cursor="Hand" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                  <Border Background="Transparent"><Path Data="M 0 0 L 4.5 4.5 L 9 0" Stroke="#4F6B5E" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+                </ControlTemplate></ToggleButton.Template>
+              </ToggleButton>
+            </Grid>
+          </Border>
+          <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+            <Border MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}" Margin="0,4,0,0" Background="#FFFFFF" BorderBrush="#C2D2C9" BorderThickness="1" CornerRadius="7" Padding="3">
+              <ScrollViewer SnapsToDevicePixels="True"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+            </Border>
+          </Popup>
+        </Grid>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsEditable" Value="True">
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+            <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden"/>
+          </Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#8EAAA0"/></Trigger>
+          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#126B57"/></Trigger>
+          <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="#126B57"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Padding" Value="9,6"/><Setter Property="Cursor" Value="Hand"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+        <Border x:Name="Bg" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bg" Property="Background" Value="#EAF3EE"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bg" Property="Background" Value="#DCECE4"/><Setter Property="Foreground" Value="#125948"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#1F342E"/><Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Border x:Name="CheckBorder" Width="16" Height="16" CornerRadius="4" Background="#FFFFFF" BorderBrush="#A5BBB0" BorderThickness="1.4" Margin="0,0,7,0" VerticalAlignment="Center">
+            <Path x:Name="CheckMark" Data="M 2.5 7.2 L 5.6 10.3 L 11.2 3.6" Stroke="White" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
+          </Border>
+          <ContentPresenter VerticalAlignment="Center"/>
+        </StackPanel>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsChecked" Value="True">
+            <Setter TargetName="CheckBorder" Property="Background" Value="#126B57"/>
+            <Setter TargetName="CheckBorder" Property="BorderBrush" Value="#126B57"/>
+            <Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CheckBorder" Property="BorderBrush" Value="#126B57"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="Expander">
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Foreground" Value="#213731"/><Setter Property="FontSize" Value="13"/><Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
+        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+          <StackPanel>
+            <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" FocusVisualStyle="{x:Null}" Cursor="Hand" Focusable="True">
+              <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+                <DockPanel Background="Transparent" LastChildFill="True">
+                  <Path x:Name="Arrow" DockPanel.Dock="Right" Data="M 0 0 L 4.5 4.5 L 9 0" Stroke="#4D685C" StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center" Margin="8,0,2,0" RenderTransformOrigin="0.5,0.5">
+                    <Path.RenderTransform><RotateTransform Angle="0"/></Path.RenderTransform>
+                  </Path>
+                  <ContentPresenter VerticalAlignment="Center" TextElement.FontWeight="SemiBold"/>
+                </DockPanel>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="Arrow" Property="RenderTransform"><Setter.Value><RotateTransform Angle="180"/></Setter.Value></Setter>
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate></ToggleButton.Template>
+              <ContentPresenter ContentSource="Header"/>
+            </ToggleButton>
+            <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Border>
+        <ControlTemplate.Triggers><Trigger Property="IsExpanded" Value="True"><Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="7"/><Setter Property="MinWidth" Value="7"/><Setter Property="Background" Value="Transparent"/><Setter Property="Margin" Value="2,0,0,0"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+        <Track x:Name="PART_Track" IsDirectionReversed="True">
+          <Track.Thumb><Thumb Cursor="Hand"><Thumb.Template><ControlTemplate TargetType="Thumb">
+            <Border x:Name="ThumbBar" Background="#C2D2C9" CornerRadius="3.5" Margin="1,2"/>
+            <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ThumbBar" Property="Background" Value="#8DA89A"/></Trigger></ControlTemplate.Triggers>
+          </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+        </Track>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Field" TargetType="TextBlock"><Setter Property="Margin" Value="0,11,0,5"/><Setter Property="FontSize" Value="12.5"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#3D544A"/></Style>
+    <Style x:Key="Card" TargetType="Border"><Setter Property="Background" Value="#FFFFFF"/><Setter Property="CornerRadius" Value="10"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#DCE5DF"/><Setter Property="Padding" Value="14,12"/></Style>
+    <Style x:Key="CardTitle" TargetType="TextBlock"><Setter Property="FontSize" Value="14"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#19332A"/></Style>
+    <Style x:Key="Note" TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="11.5"/><Setter Property="Foreground" Value="#5A6E64"/><Setter Property="LineHeight" Value="17"/></Style>
+    <Style x:Key="HelpTopic" TargetType="Expander" BasedOn="{StaticResource {x:Type Expander}}">
+      <Setter Property="Background" Value="#FFFFFF"/><Setter Property="BorderBrush" Value="#DCE5DF"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="13,10"/>
+      <Setter Property="FontSize" Value="13.5"/><Setter Property="Margin" Value="0,0,0,8"/>
     </Style>
     <Style x:Key="HelpBody" TargetType="TextBlock">
-      <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="13"/>
-      <Setter Property="Foreground" Value="#3F564B"/><Setter Property="LineHeight" Value="21"/>
-      <Setter Property="Margin" Value="3,8,3,2"/>
+      <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="Foreground" Value="#42584E"/><Setter Property="LineHeight" Value="20"/>
+      <Setter Property="Margin" Value="1,8,1,2"/>
     </Style>
   </Grid.Resources>
-  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="452"/></Grid.ColumnDefinitions>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="460"/></Grid.ColumnDefinitions>
   <Image x:Name="Artwork" Grid.Column="0" Stretch="UniformToFill" IsHitTestVisible="False" AutomationProperties.Name="绿荫小憩"/>
-  <Grid IsHitTestVisible="False"><Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2807110F" Offset="0"/><GradientStop Color="#0007110F" Offset=".23"/><GradientStop Color="#0007110F" Offset=".73"/><GradientStop Color="#A914261C" Offset="1"/></LinearGradientBrush></Grid.Background>
-    <StackPanel Margin="36,20,0,34" VerticalAlignment="Bottom" HorizontalAlignment="Left"><TextBlock Text="开放空间" FontSize="36" Foreground="White" FontWeight="SemiBold"/><TextBlock Text="OF_SF" Foreground="#F0F4E8" FontFamily="Segoe UI" FontSize="16" FontWeight="SemiBold"/></StackPanel>
+  <Grid IsHitTestVisible="False"><Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2207110F" Offset="0"/><GradientStop Color="#0007110F" Offset=".24"/><GradientStop Color="#0007110F" Offset=".70"/><GradientStop Color="#B812241A" Offset="1"/></LinearGradientBrush></Grid.Background>
+    <StackPanel Margin="34,20,0,32" VerticalAlignment="Bottom" HorizontalAlignment="Left">
+      <Border Background="#55122B22" CornerRadius="10" Padding="9,3" HorizontalAlignment="Left" Margin="0,0,0,8"><TextBlock Text="独立区服客户端 · 1.1.12" Foreground="#E9F3EC" FontSize="11.5" FontWeight="SemiBold"/></Border>
+      <TextBlock Text="OF_SF" FontSize="36" FontFamily="Segoe UI" Foreground="White" FontWeight="Bold"/>
+    </StackPanel>
   </Grid>
-  <Border Grid.Column="1" Background="#F7F9F5" BorderBrush="#CCD9CF" BorderThickness="1,0,0,0">
-    <Grid x:Name="Form" VerticalAlignment="Top" MaxWidth="540" Margin="24,18,24,14"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,8">
-        <TextBlock Text="OF_SF  /  登陆器" FontSize="13" FontWeight="SemiBold" Foreground="#446254" VerticalAlignment="Center"/>
+  <Border Grid.Column="1" Background="#F6F9F6" BorderBrush="#CFDCD3" BorderThickness="1,0,0,0">
+    <Grid x:Name="Form" VerticalAlignment="Stretch" MaxWidth="540" Margin="24,16,20,16"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,4,10">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Text="OF_SF" FontSize="13.5" FontWeight="Bold" Foreground="#185949" VerticalAlignment="Center"/>
+          <TextBlock Text="登陆器" FontSize="13" Foreground="#5B7066" Margin="6,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
         <Button x:Name="Help" DockPanel.Dock="Right" Content="使用帮助" ToolTip="打开使用帮助（F1）" Padding="10,5" FontSize="12" AutomationProperties.HelpText="按 F1 打开使用帮助"/>
-        <Button x:Name="Options" Margin="0,0,5,0" DockPanel.Dock="Right" Content="设置" Padding="10,4" FontSize="12" AutomationProperties.Name="游戏和连接设置"/>
+        <Button x:Name="Options" Margin="0,0,6,0" DockPanel.Dock="Right" Content="设置" Padding="11,5" FontSize="12" AutomationProperties.Name="游戏和连接设置"/>
       </DockPanel>
       <ScrollViewer x:Name="ContentScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
-        <Grid Margin="0,2,2,5">
+        <Grid Margin="0,2,6,8">
           <StackPanel x:Name="AccountPanel">
-            <TextBlock x:Name="Heading" Text="账号登录" FontSize="28" FontWeight="SemiBold" Margin="0,3,0,10"/>
-            <UniformGrid Rows="1" Background="#E6EEE8" Margin="0,0,0,6"><Button x:Name="LoginTab" Content="登录" FontWeight="SemiBold"/><Button x:Name="RegisterTab" Content="注册" FontWeight="SemiBold"/></UniformGrid>
-            <TextBlock Text="服务器地址" Style="{StaticResource Field}"/>
-            <ComboBox x:Name="Endpoint" IsEditable="True" IsTextSearchEnabled="False" FontSize="14" Height="35" VerticalContentAlignment="Center" Padding="8,4" AutomationProperties.Name="服务器 IP 或域名"/>
-            <DockPanel Margin="0,6,0,2"><TextBlock DockPanel.Dock="Right" Text="默认端口 18443" FontSize="11" Foreground="#627168"/><StackPanel Orientation="Horizontal" ToolTip="延迟为当前电脑完成一次区服状态请求的时间，包含 TLS 握手。"><Ellipse x:Name="ProbeDot" Width="7" Height="7" Fill="#A5B3AB" Margin="1,0,6,0"/><TextBlock x:Name="ProbeText" Text="等待输入地址" Foreground="#405A4C" FontSize="12" AutomationProperties.LiveSetting="Polite"/></StackPanel></DockPanel>
-            <TextBlock Text="账号" Style="{StaticResource Field}"/>
+            <TextBlock x:Name="Heading" Text="账号登录" FontSize="26" FontWeight="SemiBold" Foreground="#162A24" Margin="0,0,0,12"/>
+            <Border Background="#E4ECE7" CornerRadius="9" Padding="3" Margin="0,0,0,6">
+              <UniformGrid Rows="1"><Button x:Name="LoginTab" Content="登录" Style="{StaticResource TabButton}"/><Button x:Name="RegisterTab" Content="注册" Style="{StaticResource TabButton}"/></UniformGrid>
+            </Border>
+            <DockPanel Margin="0,10,0,5"><TextBlock DockPanel.Dock="Right" Text="默认端口 18443" FontSize="11" Foreground="#6A7C73" VerticalAlignment="Bottom"/><TextBlock Text="服务器地址" FontSize="12.5" FontWeight="SemiBold" Foreground="#3D544A"/></DockPanel>
+            <ComboBox x:Name="Endpoint" IsEditable="True" IsTextSearchEnabled="False" Tag="输入服主提供的域名或 IP，例如 game.example.com" AutomationProperties.Name="服务器 IP 或域名"/>
+            <StackPanel Orientation="Horizontal" Margin="2,6,0,2" ToolTip="延迟为当前电脑完成一次区服状态探测的时间（含 TLS 握手）。">
+              <Ellipse x:Name="ProbeDot" Width="7" Height="7" Fill="#A5B3AB" Margin="0,0,6,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ProbeText" Text="等待输入地址" Foreground="#4A6357" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+            <TextBlock Text="区服账号" Style="{StaticResource Field}"/>
             <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <TextBox x:Name="Username" MaxLength="64" AutomationProperties.Name="区服账号"/>
-              <Button Grid.Column="1" x:Name="CheckAccount" Margin="6,0,0,0" Content="检查账号" Padding="9,4"/>
+              <TextBox x:Name="Username" MaxLength="64" Tag="独立区服账号（非官服账号）" AutomationProperties.Name="区服账号"/>
+              <Button Grid.Column="1" x:Name="CheckAccount" Margin="6,0,0,0" Content="检查账号" ToolTip="查询该账号是否已在此区服注册" Padding="10,6" FontSize="12.5"/>
             </Grid>
             <TextBlock x:Name="PasswordLabel" Text="密码" Style="{StaticResource Field}"/>
             <PasswordBox x:Name="Secret" MaxLength="256" AutomationProperties.Name="区服密码"/>
             <StackPanel x:Name="NewPasswordPanel" Visibility="Collapsed">
-              <TextBlock Text="新密码" Style="{StaticResource Field}"/><PasswordBox x:Name="NewPassword" MaxLength="256" AutomationProperties.Name="新密码"/>
-              <TextBlock Text="再次输入新密码" Style="{StaticResource Field}"/><PasswordBox x:Name="ConfirmPassword" MaxLength="256" AutomationProperties.Name="再次输入新密码"/>
+              <TextBlock Text="新密码（8–128 位）" Style="{StaticResource Field}"/><PasswordBox x:Name="NewPassword" MaxLength="256" AutomationProperties.Name="新密码"/>
+              <TextBlock Text="确认新密码" Style="{StaticResource Field}"/><PasswordBox x:Name="ConfirmPassword" MaxLength="256" AutomationProperties.Name="再次输入新密码"/>
             </StackPanel>
-            <DockPanel Margin="0,7,0,0">
-              <StackPanel x:Name="PasswordTools" DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="ChangePassword" Background="Transparent" Padding="5,4" Content="修改密码"/><Button x:Name="Forgot" Background="Transparent" Padding="5,4" Content="忘记密码？"/></StackPanel>
-              <CheckBox x:Name="Remember" VerticalAlignment="Center" Content="记住密码" ToolTip="仅在自己的 Windows 账户中记住此区服密码。"/>
+            <DockPanel Margin="0,9,0,0">
+              <StackPanel x:Name="PasswordTools" DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="ChangePassword" Style="{StaticResource Ghost}" Content="修改密码"/>
+                <Button x:Name="Forgot" Style="{StaticResource Ghost}" Content="忘记密码？"/>
+              </StackPanel>
+              <CheckBox x:Name="Remember" VerticalAlignment="Center" Content="记住密码" ToolTip="仅在当前 Windows 账户中加密记住此区服密码。"/>
             </DockPanel>
-            <StackPanel x:Name="NamePanel" Visibility="Collapsed"><TextBlock Text="角色名（选填，留空由区服取名）" Style="{StaticResource Field}"/><TextBox x:Name="Nickname" MaxLength="32" AutomationProperties.Name="注册角色名"/></StackPanel>
-            <StackPanel x:Name="CaptchaPanel" Visibility="Collapsed"><TextBlock Text="图片验证码" Style="{StaticResource Field}"/>
-              <DockPanel><Image x:Name="CaptchaImage" DockPanel.Dock="Left" Width="114" Height="36" Stretch="Uniform" Margin="0,0,4,0"/><Button x:Name="RefreshCaptcha" DockPanel.Dock="Right" Content="换一张" Margin="5,0,0,0" Padding="7,3"/><TextBox x:Name="Answer" AutomationProperties.Name="验证码答案" MaxLength="12"/></DockPanel>
+            <StackPanel x:Name="NamePanel" Visibility="Collapsed">
+              <TextBlock Text="角色名（选填，全服不可重名）" Style="{StaticResource Field}"/>
+              <TextBox x:Name="Nickname" MaxLength="32" Tag="留空由区服自动分配，输入后自动查重" AutomationProperties.Name="注册角色名"/>
+              <TextBlock x:Name="NicknameStatus" Text="留空由区服自动分配；填写时会自动连服检查是否重名" Margin="2,5,0,0" FontSize="11.5" Foreground="#6A7C73" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+            <StackPanel x:Name="CaptchaPanel" Visibility="Collapsed">
+              <TextBlock Text="图片验证码" Style="{StaticResource Field}"/>
+              <DockPanel>
+                <Border DockPanel.Dock="Left" Background="White" BorderBrush="#C2D2C9" BorderThickness="1" CornerRadius="7" Padding="2" Margin="0,0,6,0"><Image x:Name="CaptchaImage" Width="110" Height="32" Stretch="Uniform"/></Border>
+                <Button x:Name="RefreshCaptcha" DockPanel.Dock="Right" Content="换一张" Margin="6,0,0,0" Padding="9,6" FontSize="12.5"/>
+                <TextBox x:Name="Answer" Tag="输入图片字符" AutomationProperties.Name="验证码答案" MaxLength="12"/>
+              </DockPanel>
             </StackPanel>
           </StackPanel>
           <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
-            <TextBlock Text="登陆器设置" FontSize="28" FontWeight="SemiBold" Margin="0,3,0,12"/>
-            <Border Background="White" CornerRadius="10" BorderThickness="1" BorderBrush="#D8E1D8" Padding="14,7,14,14"><StackPanel>
-            <TextBlock Text="原游戏目录" Style="{StaticResource Field}"/><DockPanel><Button x:Name="SourceBrowse" DockPanel.Dock="Right" Content="浏览" Margin="5,0,0,0"/><TextBox x:Name="Source" AutomationProperties.Name="Windows 游戏目录"/></DockPanel>
-            <Button x:Name="InspectSource" Content="检查客户端版本" HorizontalAlignment="Left" Margin="0,5,0,0" Padding="8,4"/>
-
-            <Expander Header="工作目录（可选）" Margin="0,10,0,0"><StackPanel>
-            <DockPanel Margin="0,6,0,0"><Button x:Name="BaseBrowse" DockPanel.Dock="Right" Content="浏览" Margin="5,0,0,0"/><TextBox x:Name="Work" AutomationProperties.Name="工作目录"/></DockPanel>
-            <TextBlock Text="与原游戏同目录或同盘时可留空；分盘时请选择原游戏所在盘目录。" TextWrapping="Wrap" Margin="0,4" Foreground="#53665B" FontSize="11"/>
-            </StackPanel></Expander>
-            <TextBlock Text="游戏显示模式" Style="{StaticResource Field}"/>
-            <ComboBox x:Name="DisplayMode" SelectedIndex="0" AutomationProperties.Name="游戏显示模式" Padding="5,3">
-              <ComboBoxItem Tag="game">跟随游戏设置</ComboBoxItem>
-              <ComboBoxItem Tag="borderless">无边框全屏</ComboBoxItem>
-              <ComboBoxItem Tag="window">窗口（1280 × 720，黑屏恢复）</ComboBoxItem>
-            </ComboBox>
+            <TextBlock Text="登陆器设置" FontSize="26" FontWeight="SemiBold" Foreground="#162A24" Margin="0,0,0,10"/>
+            <Border Style="{StaticResource Card}"><StackPanel>
+              <TextBlock Text="游戏客户端" Style="{StaticResource CardTitle}"/>
+              <TextBlock Text="原游戏目录" Style="{StaticResource Field}"/>
+              <DockPanel><Button x:Name="SourceBrowse" DockPanel.Dock="Right" Content="浏览" Margin="6,0,0,0" Padding="12,6"/><TextBox x:Name="Source" Tag="选择 TapTap / B 站 / Steam 原版游戏目录" AutomationProperties.Name="Windows 游戏目录"/></DockPanel>
+              <DockPanel Margin="0,7,0,0">
+                <Button x:Name="InspectSource" DockPanel.Dock="Left" Content="检查客户端版本" Padding="10,5" FontSize="12"/>
+                <TextBlock Text="只读复用原版资源，不改动官服文件" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="#667A70" FontSize="11"/>
+              </DockPanel>
+              <Expander Header="副本存放位置（可选）" Margin="0,11,0,0" Padding="0,4,0,0"><StackPanel>
+                <DockPanel Margin="0,4,0,0"><Button x:Name="BaseBrowse" DockPanel.Dock="Right" Content="浏览" Margin="6,0,0,0" Padding="12,6"/><TextBox x:Name="Work" Tag="同盘时留空即可" AutomationProperties.Name="工作目录"/></DockPanel>
+                <TextBlock Style="{StaticResource Note}" Margin="0,5,0,0" Text="默认在启动器目录内建立隔离副本（支持直接放在原游戏目录中）。仅当启动器与原游戏不在同一硬盘分区时，才需选择原游戏所在分区的文件夹。"/>
+              </StackPanel></Expander>
+              <TextBlock Text="游戏显示模式" Style="{StaticResource Field}"/>
+              <ComboBox x:Name="DisplayMode" SelectedIndex="0" AutomationProperties.Name="游戏显示模式">
+                <ComboBoxItem Tag="game">跟随游戏内设置</ComboBoxItem>
+                <ComboBoxItem Tag="borderless">无边框全屏</ComboBoxItem>
+                <ComboBoxItem Tag="window">窗口模式（1280 × 720，黑屏排查用）</ComboBoxItem>
+              </ComboBox>
             </StackPanel></Border>
-            <Border Background="White" CornerRadius="10" BorderThickness="1" BorderBrush="#D8E1D8" Padding="14" Margin="0,9,0,0"><StackPanel>
-              <DockPanel><Button x:Name="ModProject" DockPanel.Dock="Right" Content="上游项目 ↗" Background="Transparent" Padding="5,2" FontSize="11"/><TextBlock Text="Mod 扩展" FontSize="15" FontWeight="SemiBold"/></DockPanel>
-              <TextBlock Text="overfiled-mod · 区服内容目录" Margin="0,4,0,9" FontSize="12" Foreground="#53665B"/>
-              <WrapPanel><Button x:Name="InstallMod" Content="安装扩展" Margin="0,0,6,0"/><Button x:Name="LocalMod" Content="选择本地安装包"/></WrapPanel>
+            <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
+              <DockPanel>
+                <Border x:Name="ChannelBadge" DockPanel.Dock="Right" Background="#E6F3EC" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
+                  <TextBlock x:Name="ChannelBadgeText" Text="纯净无 Mod" FontSize="11" FontWeight="SemiBold" Foreground="#176953"/>
+                </Border>
+                <TextBlock Text="渠道登录方式" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
+              </DockPanel>
+              <CheckBox x:Name="ChannelLogin" Content="跳过官服渠道验证，用区服账号直连" Margin="0,9,0,0" AutomationProperties.Name="跳过官服渠道验证直接进入区服"/>
+              <TextBlock x:Name="ChannelLoginHint" Style="{StaticResource Note}" Margin="0,6,0,0" Text="本质区别：不注入任何 Mod 或加载器，以原版客户端连入当前区服，但进图前仍需通过官服渠道完成一次登录验证；若验证受阻或被弹窗卡住，可开启此项。"/>
             </StackPanel></Border>
-            <Border Background="White" CornerRadius="10" BorderThickness="1" BorderBrush="#D8E1D8" Padding="12" Margin="0,9,0,0"><Expander Header="连接与证书"><StackPanel Margin="0,8,0,0"><TextBlock x:Name="TrustLabel" Foreground="#40594B" TextWrapping="Wrap" Margin="0,2,0,6"/>
-            <WrapPanel><Button x:Name="SelectCa" Content="选择 CA 文件" Margin="0,0,5,4"/><Button x:Name="Reverify" Content="重新核对证书" Margin="0,0,0,4"/></WrapPanel>
-            <Button x:Name="Test" Content="测试区服连接" Margin="0,9,0,4"/>
-            </StackPanel></Expander></Border>
-            <Expander Header="本机副本管理" Margin="1,9,0,3"><Button x:Name="ClearWork" Content="清除本机游戏副本" HorizontalAlignment="Left" Background="Transparent" Foreground="#854B43" Padding="8,7"/></Expander>
+            <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
+              <DockPanel>
+                <Button x:Name="ModProject" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="上游项目 ↗" Padding="4,1" FontSize="11.5"/>
+                <TextBlock Text="游戏内扩展（可选）" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBlock Style="{StaticResource Note}" Margin="0,5,0,9" Text="安装区服指南与小游戏目录（overfiled-mod），进图后按 Alt+9 输入 ofcatalog 即可查看。"/>
+              <WrapPanel><Button x:Name="InstallMod" Content="在线安装" Margin="0,0,8,0" Padding="12,6" FontSize="12.5"/><Button x:Name="LocalMod" Style="{StaticResource Secondary}" Content="本地 ZIP 安装" Padding="12,6" FontSize="12.5" MinHeight="30"/></WrapPanel>
+            </StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
+              <Expander Header="连接与证书"><StackPanel Margin="0,6,0,0">
+                <TextBlock x:Name="TrustLabel" Style="{StaticResource Note}" Margin="0,0,0,8"/>
+                <WrapPanel>
+                  <Button x:Name="SelectCa" Content="选择 CA 证书" Margin="0,0,6,6" Padding="10,5" FontSize="12"/>
+                  <Button x:Name="Reverify" Content="重新核对证书" Margin="0,0,6,6" Padding="10,5" FontSize="12"/>
+                  <Button x:Name="Test" Style="{StaticResource Secondary}" Content="测试区服连接" Margin="0,0,0,6" Padding="10,5" FontSize="12" MinHeight="28"/>
+                </WrapPanel>
+              </StackPanel></Expander>
+              <Border Height="1" Background="#E6EEE9" Margin="0,10"/>
+              <Expander Header="本机副本管理"><StackPanel Margin="0,6,0,0">
+                <TextBlock Style="{StaticResource Note}" Margin="0,0,0,8" Text="仅清除本机创建的隔离副本与连接设置，不改动原版游戏，也不影响服务器上的角色存档。"/>
+                <Button x:Name="ClearWork" Style="{StaticResource Danger}" Content="清除本机游戏副本" HorizontalAlignment="Left"/>
+              </StackPanel></Expander>
+            </StackPanel></Border>
           </StackPanel>
           <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
-            <TextBlock Text="使用帮助" FontSize="28" FontWeight="SemiBold" Margin="0,3,0,14"/>
-            <Expander x:Name="HelpAccount" Header="如何连接区服和注册？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="填写服主提供的域名或 IP，可附端口，默认 18443。看到「在线」后，已有账号选「登录」，首次使用选「注册」。&#10;&#10;区服账号单独注册。账号为 3–40 位汉字、字母、数字或 _ . -，密码为 8–128 个字符。角色名须在本区服内唯一，留空由新版区服取名，以后可在游戏内修改。新版区服在首次入场前请你确认角色名、选择生日。"/></Expander>
-            <Expander x:Name="HelpGame" Header="应该选择哪个游戏目录？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="打开「设置 → 原游戏目录」，选已安装的 Windows 游戏目录，点「检查客户端版本」。首次准备会在本机创建区服专用副本。&#10;&#10;游戏和登陆器在同一个盘时可将工作目录留空。要回官服，退出游戏并使用原渠道启动器。"/></Expander>
-            <Expander x:Name="HelpImport" Header="怎样继承已有存档？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="先注册区服账号。在首次进入游戏前点「继承已有存档」，选择全进度备份工具生成的 ZIP、snapshot.json 或结果目录。&#10;&#10;在预览中核对角色名、UID 和进度，再确认导入。保留原备份，方便重试。"/></Expander>
-            <Expander x:Name="HelpTrust" Header="证书提示怎么处理？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="先核对区服域名。使用可信公有证书的区服会自动验证。遇到私有证书时，通过另一个可信渠道向服主核对完整 SHA-256 指纹，再按提示确认。也可以在「设置 → 连接与证书」选择服主提供的 CA。"/></Expander>
-            <Expander x:Name="HelpIssues" Header="连不上、忘记密码或黑屏怎么办？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="暂时无法连接时，核对域名和端口，在「设置 → 连接与证书」测试连接，并向服主确认区服已开放。验证码过期时点「换一张」。&#10;&#10;在登录页点「修改密码」可用当前密码改密。忘记密码请联系管理员。画面黑屏时退出游戏，在「设置 → 游戏显示模式」选择窗口模式，保存后重开。"/></Expander>
+            <TextBlock Text="使用帮助" FontSize="26" FontWeight="SemiBold" Foreground="#162A24" Margin="0,0,0,12"/>
+            <Expander x:Name="HelpAccount" Header="如何连接区服和注册？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="填写服主提供的域名或 IP（可附端口，默认 18443）。状态变为绿色「在线」后，已有账号直接登录，首次游玩切换到「注册」。&#10;&#10;区服账号与官服账号完全独立：账号为 3–40 位汉字、字母、数字或 _ . -，密码为 8–128 个字符；角色名全服唯一（输入后自动连服查重，留空由区服自动分配）。新角色首次进图前可确认角色名并设置生日。"/></Expander>
+            <Expander x:Name="HelpGame" Header="原游戏目录和副本位置怎么选？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="支持将单文件启动器直接放入原游戏目录运行（自动识别目录），也可放在其他位置后在「设置 → 游戏客户端」选择 TapTap / B 站 / Steam 安装目录，并点「检查客户端版本」。&#10;&#10;启动器会用硬链接在独立子目录创建隔离副本，绝不修改官服原文件。与原游戏在同一磁盘分区时，「副本存放位置」留空即可；想玩官服直接从原渠道启动。"/></Expander>
+            <Expander x:Name="HelpLaunch" Header="「跳过官服渠道验证」开启与关闭的本质区别？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="两种方式连入的都是当前所选区服，本质区别在于「是否注入加载器」与「是否需要走一次官服渠道验证」：&#10;&#10;• 关闭（默认，纯净无 Mod）：不安装任何 Mod 或加载器，启动原版客户端，但进图前仍会触发原渠道的官服登录验证；任何渠道（含 TapTap）若在验证环节卡住或无法通过，均可改为开启。&#10;• 开启（加载器直连）：向隔离副本安装 MelonLoader 与直连模块，完全绕过 TapTap / B 站 / Steam 官服验证，直接凭区服账号进图；首次开启需等待约 1–3 分钟生成运行环境。"/></Expander>
+            <Expander x:Name="HelpImport" Header="怎样继承已有存档？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="仅限新账号首次进图前使用。先注册并登录区服账号，点击「继承已有存档」，选择全进度备份工具导出的 ZIP、snapshot.json 或备份目录。&#10;&#10;在预览界面核对 UID、角色名与物品进度后再确认导入；首次进图前可随时在同一窗口撤销。建议保留原备份文件。"/></Expander>
+            <Expander x:Name="HelpTrust" Header="出现证书提示怎么处理？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="使用受信任公有证书的区服会自动通过验证。若区服使用私有证书，请通过其他可信渠道向服主核对完整 SHA-256 指纹，输入末 8 位确认；也可以在「设置 → 连接与证书」导入服主提供的 CA 文件。"/></Expander>
+            <Expander x:Name="HelpIssues" Header="连不上、忘记密码或黑屏怎么办？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="连不上时请核对域名与端口，在「设置 → 连接与证书」测试连接并向服主确认区服已开放；图形验证码过期请点「换一张」。&#10;&#10;记得当前密码可在登录页点「修改密码」，忘记密码请联系管理员重置。进图若出现黑屏，退出游戏后在「设置 → 游戏显示模式」切换为窗口模式，保存后重试。"/></Expander>
           </StackPanel>
         </Grid>
       </ScrollViewer>
-      <Grid Grid.Row="2" Margin="0,6,0,2">
+      <Grid Grid.Row="2" Margin="0,8,4,0">
         <StackPanel x:Name="AccountActions">
-            <Button x:Name="Primary" Content="登录并进入游戏" Style="{StaticResource Primary}" Margin="0,2,0,0" IsDefault="True"/>
-            <Button x:Name="ImportSave" Content="继承已有存档" Margin="0,6,0,1" MinHeight="32"/>
+          <Button x:Name="Primary" Content="登录并进入游戏" Style="{StaticResource Primary}" IsDefault="True"/>
+          <Button x:Name="ImportSave" Content="继承已有存档" Style="{StaticResource Secondary}" ToolTip="仅限新账号首次进图前，从全进度备份导入角色存档" Margin="0,7,0,0"/>
         </StackPanel>
         <Button x:Name="AcceptSettings" Content="保存并返回" Visibility="Collapsed" Style="{StaticResource Primary}"/>
         <Button x:Name="ReturnHelp" Content="返回登录" Visibility="Collapsed" Style="{StaticResource Primary}"/>
       </Grid>
-      <Border x:Name="Feedback" Grid.Row="3" Visibility="Collapsed" BorderThickness="0,1,0,0" BorderBrush="#D5DED5" Padding="0,6,0,0" Margin="0,5,0,0"><TextBlock x:Name="Status" Text="" TextWrapping="Wrap" Foreground="#4F6458" FontSize="12" AutomationProperties.LiveSetting="Polite"/></Border>
+      <Border x:Name="Feedback" Grid.Row="3" Visibility="Collapsed" Background="#EAF3EE" BorderBrush="#CBE0D5" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,8,4,0"><TextBlock x:Name="Status" Text="" TextWrapping="Wrap" Foreground="#284B3E" FontSize="12" LineHeight="17" AutomationProperties.LiveSetting="Polite"/></Border>
     </Grid>
   </Border>
 </Grid>

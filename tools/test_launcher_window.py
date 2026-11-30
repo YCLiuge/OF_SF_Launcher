@@ -35,7 +35,7 @@ def trust_cases(root, temp, address, certificate):
         assert result["ok"] and Path(result["caFile"]).name=="of-leaf-"+fingerprint+".pem"
         before = (scratch/"player-settings.json").read_bytes()
         observed = probe(scratch, {"address":address})
-        assert observed["ok"] and observed["latencyMs"] > 0
+        assert observed["ok"] and observed["latencyMs"] > 0 and observed["nicknameCheck"] is True
         with patch("private_account_api.request",return_value=(200, {"realm":"another-service"})) as check:
             assert probe(scratch, {"address":address}) == {"ok":False, "code":"wrong_realm"}
             params, method, route = check.call_args.args
@@ -99,7 +99,7 @@ def exercise_window(root,temp,cert,key):
             self.send_response(status);self.send_header("Content-Type","application/json")
             self.send_header("Content-Length",str(len(blob)));self.end_headers();self.wfile.write(blob)
         def do_GET(self):
-            self.reply(200,{"realm":"overfield-local-v1","account_features":["captcha_lookup_v1","password_change_v1"]})
+            self.reply(200,{"realm":"overfield-local-v1","account_features":["captcha_lookup_v1","password_change_v1","nickname_check_v1"]})
         def do_POST(self):
             body=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             try:

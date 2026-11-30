@@ -116,6 +116,12 @@ class LauncherProbe {
             endpoint.Text=savedEndpoint;
             Click("Options");Assert(UI<StackPanel>("SettingsPanel").IsVisible,"settings");
             Assert(UI<Button>("InstallMod").IsVisible&&UI<Button>("LocalMod").IsVisible,"online and local mod installation");
+            var channelLogin=UI<CheckBox>("ChannelLogin");
+            Assert(channelLogin!=null&&channelLogin.IsChecked!=true,"channel login opt-in default");
+            channelLogin.IsChecked=true;
+            var channelConfig=(System.Collections.IDictionary)page.GetType().GetMethod("Config",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(page,null);
+            Assert(channelConfig["channelLogin"] is bool&&(bool)channelConfig["channelLogin"],"channel login setting passed to launcher");
+            channelLogin.IsChecked=false;
             var display=UI<ComboBox>("DisplayMode");
             Assert(display.Items.Count==3&&((ComboBoxItem)display.SelectedItem).Tag.ToString()=="game","legacy display default");
             display.SelectedIndex=2;
@@ -194,7 +200,15 @@ class LauncherProbe {
                 Assert(((TextBox)node.FindName("Username")).Text=="本地测试OwO"&&((PasswordBox)node.FindName("Secret")).Password=="","restart after opt-out");
             }finally{reopened.Close();}
             Click("RegisterTab");UI<TextBox>("Username").Text="本地测试OwO";UI<PasswordBox>("Secret").Password=newSecret;
-            UI<TextBox>("Nickname").Text="另一个名字";Click("CheckAccount");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
+            UI<TextBox>("Nickname").Text="界面测试";
+            var nickDeadline=DateTime.UtcNow.AddSeconds(12);
+            while(!UI<TextBlock>("NicknameStatus").Text.Contains("已被使用") && DateTime.UtcNow<nickDeadline)Pump();
+            Assert(UI<TextBlock>("NicknameStatus").Text.Contains("已被使用"),"live taken nickname check: "+UI<TextBlock>("NicknameStatus").Text);
+            UI<TextBox>("Nickname").Text="另一个名字";
+            nickDeadline=DateTime.UtcNow.AddSeconds(12);
+            while(!UI<TextBlock>("NicknameStatus").Text.Contains("可用") && DateTime.UtcNow<nickDeadline)Pump();
+            Assert(UI<TextBlock>("NicknameStatus").Text.Contains("可用"),"live available nickname check: "+UI<TextBlock>("NicknameStatus").Text);
+            Click("CheckAccount");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
             Assert(Status().Contains("账号已注册")&&UI<TextBox>("Nickname").IsVisible,"existing username stays in registration form");
             Click("Primary");Ready();UI<TextBox>("Answer").Text="23456";Click("Primary");Ready();
             Assert(Status().Contains("账号已注册")&&!Status().Contains("已创建"),"duplicate registration with different nickname");
