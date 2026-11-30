@@ -93,7 +93,7 @@ class Assets:
             raise ValueError("Unexpected client build")
         self._meta = {}
         self.plaza_lock = Lock()
-        self.plaza_config = {}
+        self.plaza_config = None
         self.plaza_versions = {}
         self.stock = self.root / ".of-plaza-stock"
         self.private_copy = (self.root / ".of-private-client.json").is_file()
@@ -154,24 +154,43 @@ class Assets:
         self.from_cache = cached_count
 
     def select_plaza(self, config):
-        from plaza_assets import build
+        import plaza_assets
         from realm_blessings import validate_plan
         series = RESOURCE_SERIES[getattr(self, "build", BUILD)]
         if not series.edit_plaza:
             return self.patch
         config = validate_plan(config, active_only=True)
+        stock_bundle = series.patches[self.patch].plaza_bundle
         with self.plaza_lock:
             if config == self.plaza_config:
                 return self.plaza_version
-            if config:
+            icon_sheets = getattr(plaza_assets, "ITEM_ICON_SHEETS", ())
+            abyss_sheets = getattr(plaza_assets, "ABYSS_SHEETS", ())
+            edit_plaza = bool(config or stock_bundle in icon_sheets or stock_bundle in abyss_sheets)
+            try:
+                import combat_audio_assets
+            except ModuleNotFoundError as error:
+                if error.name != "combat_audio_assets":
+                    raise
+                combat_audio_assets = None  # Older server source trees lack the audio correction.
+            audio = (combat_audio_assets is not None and self.private_copy
+                     and getattr(self, "build", BUILD) == combat_audio_assets.BUILD
+                     and self.patch == combat_audio_assets.PATCH)
+            if edit_plaza or audio:
                 manifest_name = PREFIX + "_" + self.patch + ".bytes"
-                stock_bundle=series.patches[self.patch].plaza_bundle
                 bundle_name = stock_bundle + ".bundle"
                 with self.open_stock(manifest_name) as src:
                     manifest = src.read()
                 with self.open_stock(bundle_name) as src:
                     bundle = src.read()
-                version, files = build(manifest, bundle, config, self.patch, PREFIX)
+                version, files = self.patch, {}
+                if edit_plaza:
+                    version, files = plaza_assets.build(manifest, bundle, config, self.patch, PREFIX)
+                if audio:
+                    version, files = combat_audio_assets.apply(manifest, version, files, self.open_stock, PREFIX)
+                if not files:
+                    self.plaza_config, self.plaza_version = config, self.patch
+                    return self.patch
                 if self.private_copy:
                     self.stock.mkdir(exist_ok=True)
                     if self.stock.resolve().parent != self.root:
