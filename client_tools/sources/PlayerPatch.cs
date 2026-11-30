@@ -69,6 +69,8 @@ namespace OfSfPlayer {
             Click("Primary",()=>Run(changingPassword?"change-password":pending!=""?pending:registering?"register":"play"));
             Click("Forgot",()=>Status("请联系管理员修改密码"));
             Click("ChangePassword",()=>{SetMode(false,true);SetPasswordMode(!changingPassword);});
+            C<CheckBox>("ChannelLogin").Checked+=delegate{UpdateChannelHint();};
+            C<CheckBox>("ChannelLogin").Unchecked+=delegate{UpdateChannelHint();};
             C<CheckBox>("Remember").Unchecked+=delegate{
                 if(!filling){
                     try{
@@ -109,16 +111,29 @@ namespace OfSfPlayer {
             var image=new BitmapImage();image.BeginInit();image.CacheOption=BitmapCacheOption.OnLoad;
             image.StreamSource=input;image.EndInit();image.Freeze();return image;
         }
-        void Status(string value){
-            C<TextBlock>("Status").Text=value;
-            C<Border>("Feedback").Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
+        void Status(string value,bool isError=false){
+            var box=C<Border>("Feedback");var text=C<TextBlock>("Status");
+            text.Text=value;
+            box.Background=Brush(isError?"#FDEEEC":"#EAF3EE");
+            box.BorderBrush=Brush(isError?"#ECC6C2":"#CBE0D5");
+            text.Foreground=Brush(isError?"#9A2F26":"#284B3E");
+            box.Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
+        }
+        void UpdateChannelHint(){
+            bool on=C<CheckBox>("ChannelLogin").IsChecked==true;
+            C<Border>("ChannelBadge").Background=Brush(on?"#FDF3E1":"#E6F3EC");
+            C<TextBlock>("ChannelBadgeText").Text=on?"启用加载器":"纯净无 Mod";
+            C<TextBlock>("ChannelBadgeText").Foreground=Brush(on?"#9C5E14":"#176953");
+            C<TextBlock>("ChannelLoginHint").Text=on
+                ?"开启后将在隔离副本安装 MelonLoader 与直连模块，跳过 TapTap / B 站 / Steam 渠道登录窗直接进图（B 站、Steam 渠道建议开启；首次启动需初始化 1–3 分钟）。"
+                :"当前为默认纯净模式：不安装任何 Mod，使用原版客户端连入所选区服，进图前按原渠道完成一次登录验证（推荐 TapTap 玩家）。";
         }
         void FitLayout(){
             bool compact=ActualWidth<740;
             var columns=((Grid)view).ColumnDefinitions;
             columns[0].Width=compact?new GridLength(0):new GridLength(1,GridUnitType.Star);
             columns[1].Width=compact?new GridLength(1,GridUnitType.Star):new GridLength(452);
-            C<Grid>("Form").Margin=ActualWidth<440?new Thickness(15,12,15,10):new Thickness(24,18,24,14);
+            C<Grid>("Form").Margin=ActualWidth<440?new Thickness(14,12,12,12):new Thickness(24,16,20,16);
         }
         void HandleNavigation(object sender,KeyEventArgs e){
             if(busy)return;
@@ -146,7 +161,7 @@ namespace OfSfPlayer {
                 helpReturnOffset=scroll.VerticalOffset;
                 C<Expander>("HelpAccount").IsExpanded=!inSettings;
                 C<Expander>("HelpGame").IsExpanded=inSettings;
-                foreach(var topic in new[]{"HelpImport","HelpTrust","HelpIssues"})C<Expander>(topic).IsExpanded=false;
+                foreach(var topic in new[]{"HelpLaunch","HelpImport","HelpTrust","HelpIssues"})C<Expander>(topic).IsExpanded=false;
             }
             inHelp=show;UpdatePage();view.UpdateLayout();
             if(show){
@@ -204,6 +219,7 @@ namespace OfSfPlayer {
                 inSettings=show;UpdatePage();view.UpdateLayout();
                 scroll.ScrollToVerticalOffset(show?settingsOffset:accountOffset);
             }
+            UpdateChannelHint();
             C<TextBlock>("TrustLabel").Text=Flag(connection,"bundledPublicCa")?"已通过登陆器内置的公有根证书验证。":caOverride!=""?"已选择本地 CA 文件":connection!=null&&Get(connection,"caFile")!=""?"此区服使用已核对的专用证书。":"优先使用系统及已保存的可信证书。";
         }
         void SetMode(bool reg,bool keep){
@@ -221,7 +237,9 @@ namespace OfSfPlayer {
             C<TextBlock>("Heading").Text=reg?"创建账号":reconnect?"重新登录":"账号登录";
             foreach(var tab in new[]{"LoginTab","RegisterTab"}){
                 bool selected=(tab=="RegisterTab")==reg;
-                var button=C<Button>(tab);button.Background=Brush(selected?"#D0E6D9":"#EDF2ED");button.Foreground=Brush(selected?"#174B3A":"#526359");
+                var button=C<Button>(tab);
+                button.Background=Brush(selected?"#FFFFFF":"Transparent");
+                button.Foreground=Brush(selected?"#126B57":"#54685E");
             }
             Caption();
         }
@@ -287,6 +305,7 @@ namespace OfSfPlayer {
                                  File.Exists(Path.Combine(home,"Client","Mods","OFChannelLogin.dll"));
                 }
                 C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
+                UpdateChannelHint();
                 object history;var box=C<ComboBox>("Endpoint");
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)
                     foreach(object obj in (IEnumerable)history){var address=DisplayAddress(Get(obj as Data,"publicTls"));if(address!=""&&!box.Items.Contains(address))box.Items.Add(address);}

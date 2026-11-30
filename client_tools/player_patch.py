@@ -239,7 +239,7 @@ def launch(home, prefs, account, relaunch=False):
         remove_channel_login(home/"Client")
     private_channel=bool(enabled and channel_login_ready(home))
     if enabled and not private_channel:
-        raise ValueError("渠道登录模块未就绪，请在设置中重新启用“三渠道免官服登录”，或取消勾选后使用官方渠道登录。")
+        raise ValueError("渠道登录模块未就绪，请在「设置 → 渠道登录方式」重新保存启用，或取消勾选以纯净模式启动。")
     melon_loaded=(home/"Client/version.dll").is_file()
     home,drive=ascii_home(home) if melon_loaded else (Path(home).absolute(),None)
     ports=endpoints(home)
@@ -402,7 +402,7 @@ def main():
                     ensure_channel_login(home/"Client")
                     print("渠道登录模块已准备。")
                 except (OSError,ValueError,KeyError,TypeError) as error:
-                    raise ValueError("渠道登录模块安装失败，请在设置中关闭“三渠道免官服登录”后重试，或检查 MelonLoader 安装包："+str(error)) from error
+                    raise ValueError("直连模块安装失败，请在「设置 → 渠道登录方式」取消勾选后重试，或检查 MelonLoader 安装包："+str(error)) from error
             else:
                 from channel_login import remove_default as remove_channel_login
                 remove_channel_login(home/"Client")

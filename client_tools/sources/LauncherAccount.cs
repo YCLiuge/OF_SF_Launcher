@@ -286,7 +286,7 @@ namespace OfSfPlayer {
                         :" 扩展目录未验证。";
                     Status(message);ShowSettings(true);return;
                 }
-                if(action=="save"){await Execute("player_patch.py","save",Config(),false);ShowSettings(false);QueueProbe(Address);Status("连接和目录已保存。");return;}
+                if(action=="save"){await Execute("player_patch.py","save",Config(),false);ShowSettings(false);QueueProbe(Address);Status("设置已保存。");return;}
                 if(TextOf("Username")=="")throw new IOException("请输入区服账号。");
                 if(action=="change-password"){await UpdatePassword();return;}
                 if(action=="refresh"){if(pending!="")await NewChallenge(purpose,pending);return;}
@@ -307,10 +307,10 @@ namespace OfSfPlayer {
                     Status(exists?"账号已注册，输入密码即可登录。":"账号可用，设置密码后即可注册。");return;
                 }
                 if(action=="play"){
-                    if(!Directory.Exists(TextOf("Source"))){ShowSettings(true);throw new IOException("选择游戏已安装的 Windows 客户端目录。");}
-                    Status("正在准备游戏文件，首次准备可能需要几分钟…");
+                    if(!Directory.Exists(TextOf("Source"))){ShowSettings(true);throw new IOException("请先在「设置 → 原游戏目录」选择已安装的 Windows 客户端目录。");}
+                    Status("正在准备隔离客户端副本，首次准备约需 1–3 分钟…");
                     await Execute("player_patch.py","prepare",Config(),false);
-                    Status("游戏文件已就绪，正在验证区服账号…");
+                    Status("客户端副本已就绪，正在验证区服账号…");
                 }
                 if(!await Auth(action))return;
                 if(action=="register"){
@@ -330,10 +330,10 @@ namespace OfSfPlayer {
                 }
                 var config=Config();
                 config["account"]=new Data{{"slot",Get(session,"slot")},{"ticket",Get(session,"ticket")},{"nickname",Get(session,"nickname")}};
-                session=null;Status("正在启动原游戏客户端…");
+                session=null;Status("正在启动游戏客户端…");
                 await Execute("player_patch.py",picker?"relaunch":"launch",config,false);busy=false;Close();
             }
-            catch(Exception error){Status(error.Message);}
+            catch(Exception error){Status(error.Message,true);}
             finally{busy=false;view.IsEnabled=true;}
         }
     }
