@@ -235,6 +235,8 @@ def inside(root, temp):
         assert yoo_mode == 2, yoo_mode
         assert cdn_addr == "http://127.0.0.1:53082/Resources"
         assert prog_ver.startswith("2026-10-21-")
+    from unittest.mock import patch as mock_patch
+    import channel_login
     from channel_login import ensure as ensure_channel_login, remove_default as remove_channel_login
     mod_clean_dir = temp / "mod-clean-check"
     mod_clean_dir.mkdir()
@@ -242,6 +244,24 @@ def inside(root, temp):
     (mod_clean_dir / "GameAssembly.dll").write_bytes(b"asm")
     ensure_channel_login(mod_clean_dir)
     assert (mod_clean_dir / "version.dll").is_file() and (mod_clean_dir / "Mods/OFChannelLogin.dll").is_file()
+    gen_base = mod_clean_dir / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"
+    cpp2il_bin = gen_base / "Cpp2IL/Cpp2IL.exe"
+    assert cpp2il_bin.is_file() and channel_login.digest(cpp2il_bin) == channel_login.CPP2IL_SHA256
+    assert (gen_base / "Cpp2IL/Plugins/Cpp2IL.Plugin.StrippedCodeRegSupport.dll").is_file()
+    assert len(list((gen_base / "UnityDependencies").glob("*.dll"))) == channel_login.UNITY_DEPS_COUNT
+    assert "force_offline_generation = true" in (mod_clean_dir / "UserData/Loader.cfg").read_text(encoding="utf-8")
+    # Simulate interrupted/corrupted Cpp2IL download, read-only stale Cpp2IL_Temp, and legacy Loader.cfg.
+    cpp2il_bin.write_bytes(b"truncated-cpp2il-exe")
+    stale_temp = gen_base / "Cpp2IL/Cpp2IL_Temp/locked.dll"
+    stale_temp.parent.mkdir(parents=True, exist_ok=True)
+    stale_temp.write_bytes(b"stale")
+    os.chmod(stale_temp, 0o444)
+    (mod_clean_dir / "UserData/Loader.cfg").write_text(channel_login.LEGACY_LOADER_CFG, encoding="utf-8")
+    with mock_patch("urllib.request.urlopen", side_effect=AssertionError("offline repair contacted network")):
+        channel_login.repair_runtime(mod_clean_dir)
+    assert channel_login.digest(cpp2il_bin) == channel_login.CPP2IL_SHA256
+    assert not (gen_base / "Cpp2IL/Cpp2IL_Temp").exists()
+    assert "force_offline_generation = true" in (mod_clean_dir / "UserData/Loader.cfg").read_text(encoding="utf-8")
     assert remove_channel_login(mod_clean_dir) is True
     assert not (mod_clean_dir / "version.dll").exists() and not (mod_clean_dir / "MelonLoader").exists() and not (mod_clean_dir / "Mods").exists()
     ensure_channel_login(mod_clean_dir)

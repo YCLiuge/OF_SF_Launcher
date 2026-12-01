@@ -233,15 +233,19 @@ def channel_login_enabled(data, prefs, home):
 
 
 def launch(home, prefs, account, relaunch=False):
+    real_home=Path(home).absolute()
     enabled=bool(prefs.get("channelLogin"))
     if not enabled:
         from channel_login import remove_default as remove_channel_login
-        remove_channel_login(home/"Client")
-    private_channel=bool(enabled and channel_login_ready(home))
+        remove_channel_login(real_home/"Client")
+    private_channel=bool(enabled and channel_login_ready(real_home))
     if enabled and not private_channel:
         raise ValueError("渠道登录模块未就绪，请在「设置 → 渠道登录方式」重新保存启用，或取消勾选以纯净模式启动。")
-    melon_loaded=(home/"Client/version.dll").is_file()
-    home,drive=ascii_home(home) if melon_loaded else (Path(home).absolute(),None)
+    melon_loaded=(real_home/"Client/version.dll").is_file()
+    if melon_loaded:
+        from channel_login import repair_runtime
+        repair_runtime(real_home/"Client")
+    home,drive=ascii_home(real_home) if melon_loaded else (real_home,None)
     ports=endpoints(home)
     url="http://127.0.0.1:"+str(ports["http"])
     python=home/"OverField-Server/runtime-win64/python.exe"
@@ -268,10 +272,12 @@ def launch(home, prefs, account, relaunch=False):
             pass
         if running:
             pid=(home/".launcher.pid").read_text().strip()
-            watch=[str(python),"-B",str(home/"client_tools/player_patch.py"),"watch","--pid",pid]
+            watch_root=real_home.resolve()
+            watch_py=watch_root/"OverField-Server/runtime-win64/python.exe"
+            watch=[str(watch_py),"-B",str(watch_root/"client_tools/player_patch.py"),"watch","--pid",pid]
             if drive:
                 watch.extend(["--drive",drive])
-            subprocess.Popen(watch,cwd=home,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+            subprocess.Popen(watch,cwd=watch_root,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL,close_fds=True,
                              creationflags=subprocess.CREATE_NO_WINDOW)
         else:
@@ -402,7 +408,10 @@ def main():
                     ensure_channel_login(home/"Client")
                     print("渠道登录模块已准备。")
                 except (OSError,ValueError,KeyError,TypeError) as error:
-                    raise ValueError("直连模块安装失败，请在「设置 → 渠道登录方式」取消勾选后重试，或检查 MelonLoader 安装包："+str(error)) from error
+                    msg=str(error).strip()
+                    if any(token in msg for token in ("白名单",".NET","Cpp2IL","取消勾选")):
+                        raise ValueError(msg) from error
+                    raise ValueError("直连模块安装失败，请在「设置 → 渠道登录方式」取消勾选后重试，或检查 MelonLoader 安装包："+msg) from error
             else:
                 from channel_login import remove_default as remove_channel_login
                 remove_channel_login(home/"Client")

@@ -124,8 +124,14 @@ def apply(form):
             raise ValueError("请退出此游戏副本后再安装扩展。")
         port = player_patch.endpoints(home)["http"]
         prepare(source, home, f"http://127.0.0.1:{port}", progress=lambda *args, **kwargs: None, compact_only=True)
-        if not (client / "MelonLoader").is_dir():
-            return {"ok": False, "code":"loader_required", "client":str(client / "launcher.exe")}
+        import channel_login
+        if not (client / "MelonLoader/net6/MelonLoader.dll").is_file() or not (client / "version.dll").is_file():
+            if channel_login.BUNDLED.is_file():
+                channel_login.ensure_loader_only(client)
+            else:
+                return {"ok": False, "code":"loader_required", "client":str(client / "launcher.exe")}
+        else:
+            channel_login.repair_runtime(client)
         if form.get("offline") and not form.get("host") and not all((client / name).is_file() for name in ("Mods/mod.dll","UserLibs/Chat.Client.dll")):
             raise ValueError("首次离线安装还需选择上游的 mod.zip。")
         install(client, form.get("package"), form.get("host"))

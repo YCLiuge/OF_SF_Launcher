@@ -1,27 +1,78 @@
-"""Install the MelonLoader host and the OF_SF channel-login mod into a private client copy."""
+"""Install the MelonLoader host, offline Il2Cpp generator dependencies, and OF_SF channel-login mod."""
+import contextlib
 import hashlib
 import io
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 
 HERE = Path(__file__).resolve().parent
 MOD = HERE / "channel_login" / "OFChannelLogin.dll"
 BUNDLED = HERE / "channel_login" / "MelonLoader.x64.zip"
+OFFLINE_GEN_ZIP = HERE / "channel_login" / "Il2CppGeneratorOffline.zip"
 MELONLOADER_URL = "https://github.com/LavaGang/MelonLoader/releases/download/v0.7.3/MelonLoader.x64.zip"
 MELONLOADER_SHA256 = "5b2b2f3d1cd42b59ec886c5bdc2663edae87a0097a4f4a8f58c0965a99dda416"
+OFFLINE_GEN_SHA256 = "627009ed3746f11289e8f0c845d6c4b1a319cadcf185b1c96666473de8145de4"
 VERSION_DLL_SHA256 = "0ce7a4e530c7f83f172a2c44aed45eedb3bdcf06b83760f143a0fba6885fa929"
 MOD_SHA256 = "7366d7a4b3804602c3ebadcc4422c26561df5cfd6c2c6ffd0d65c19adb7c7669"
+CPP2IL_SHA256 = "663fb432433b4371fd1ee0ebc321a8fff2a9aac5ac4230c843f9e03ddee4e04c"
+CPP2IL_SCRS_SHA256 = "2cc4f8c66541f18b4daed5410149ee7859c3190454d30bda5ccd0895d2989ee6"
+INTEROP_GEN_SHA256 = "790fb5d7967daf6782618f2a3ba12947c5b5434bc1542280d3423c2d6fc38b33"
+INTEROP_GEN_CFG_SHA256 = "ec90df72c69bb4788924ac4569085efbfab3bec675ba756e7c8b9ee62fcaf4da"
 MOD_VERSION = "0.7.3"
+UNITY_VERSION = "2021.3.45"
+DUMPER_VERSION = "2022.1.0-pre-release.21"
+UNITY_DEPS_COUNT = 64
+UNITY_DEPS_BYTES = 4749824
+REQUIRED_INTEROP_FILES = (
+    "Assembly-CSharp.dll",
+    "Il2Cppmscorlib.dll",
+    "UnityEngine.CoreModule.dll",
+    "MethodAddressToToken.db",
+)
+
+LEGACY_LOADER_CFG = (
+    "[loader]\n"
+    "debug_mode = false\n"
+    "disable_start_screen = true\n"
+    "capture_player_logs = false\n"
+    "\n[console]\n"
+    "hide_console = true\n"
+    "hide_warnings = true\n"
+)
+
+OFFLINE_UNITYENGINE_CFG = (
+    "\n[unityengine]\n"
+    "force_offline_generation = true\n"
+    f'force_il2cpp_dumper_version = "{DUMPER_VERSION}"\n'
+)
+
+DEFAULT_LOADER_CFG = LEGACY_LOADER_CFG + OFFLINE_UNITYENGINE_CFG
+
+AV_BLOCKED_MSG = (
+    "安全软件拦截或删除了 Cpp2IL.exe（Mod 注入所需的反编译组件）。"
+    "请将游戏工作目录加入 Windows 安全中心或第三方杀毒软件白名单后重试，"
+    "或在「设置 → 渠道登录方式」取消勾选以纯净无 Mod 模式启动。"
+)
+
+DOTNET_MISSING_MSG = (
+    "未检测到 64 位 .NET 6.0 或更高版本桌面运行时（MelonLoader 注入必需组件）。"
+    "请先安装 Microsoft .NET Desktop Runtime (x64) 6.0+ 后重试，"
+    "或在「设置 → 渠道登录方式」取消勾选以纯净无 Mod 模式启动。"
+)
 
 
-def digest(path):
+def digest(path, algorithm="sha256"):
     with Path(path).open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
+        return hashlib.file_digest(source, algorithm).hexdigest()
 
 
 def safe_name(name):
@@ -46,25 +97,66 @@ def download(local_zip):
     return zipfile.ZipFile(io.BytesIO(data))
 
 
+def _strip_zone_identifier(path):
+    if os.name != "nt":
+        return
+    try:
+        os.unlink(str(path) + ":Zone.Identifier")
+    except OSError:
+        pass
+
+
+def _make_writable(path):
+    try:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    except OSError:
+        pass
+
+
+def _rmtree_best_effort(path):
+    target = Path(path)
+    if not target.exists() or target.is_symlink():
+        return
+    def _onexc(func, name, exc):
+        _make_writable(name)
+        try:
+            func(name)
+        except OSError:
+            pass
+    shutil.rmtree(target, onexc=_onexc)
+
+
 def write_atomic(path, data):
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        _make_writable(path)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".of-channel-")
     try:
         with os.fdopen(fd, "wb") as output:
             output.write(data)
         os.replace(name, path)
+        _strip_zone_identifier(path)
     finally:
         Path(name).unlink(missing_ok=True)
 
 
-def ensure(client, local_zip=None, *, offline=False):
-    client = Path(client).absolute()
-    if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
-        raise ValueError("私服客户端目录不完整，请先准备游戏副本。")
+def _core_melon_ready(client):
+    required = (
+        client / "version.dll",
+        client / "MelonLoader/net6/MelonLoader.dll",
+        client / "MelonLoader/net6/Il2CppInterop.Generator.dll",
+        client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator/Il2CppAssemblyGenerator.dll",
+        client / "MelonLoader/Dependencies/SupportModules/Il2Cpp.dll",
+    )
+    return all(item.is_file() and item.stat().st_size > 0 for item in required)
+
+
+def _ensure_melon_host(client, local_zip=None, *, offline=False):
     melon = client / "MelonLoader" / "net6" / "MelonLoader.dll"
     version = client / "version.dll"
     installed = False
-    if not version.is_file() or not melon.is_file():
+    if not _core_melon_ready(client):
         if local_zip is None and BUNDLED.is_file():
             local_zip = BUNDLED
         if offline and not local_zip:
@@ -76,7 +168,7 @@ def ensure(client, local_zip=None, *, offline=False):
                 if name.name == "":
                     continue
                 if name.as_posix() == "version.dll":
-                    if not version.exists():
+                    if not version.is_file() or version.stat().st_size == 0:
                         write_atomic(version, archive.read(member))
                 elif name.parts[0] == "MelonLoader":
                     target = client.joinpath(*name.parts)
@@ -85,28 +177,433 @@ def ensure(client, local_zip=None, *, offline=False):
                     else:
                         write_atomic(target, archive.read(member))
         installed = True
-    if not (client / "MelonLoader" / "net6" / "MelonLoader.dll").is_file():
+    if not melon.is_file():
         raise ValueError("MelonLoader 安装不完整，请重新安装。")
+    return installed
+
+
+def _unity_deps_ready(unity_dir):
+    if not unity_dir.is_dir():
+        return False
+    dlls = [p for p in unity_dir.glob("*.dll") if p.is_file()]
+    if len(dlls) != UNITY_DEPS_COUNT:
+        return False
+    if not (unity_dir / "mscorlib.dll").is_file() or not (unity_dir / "UnityEngine.CoreModule.dll").is_file():
+        return False
+    return sum(p.stat().st_size for p in dlls) == UNITY_DEPS_BYTES
+
+
+def ensure_generator_dependencies(client):
+    """Verify and repair offline Cpp2IL, StrippedCodeRegSupport, UnityDependencies, and OFInteropGen."""
+    gen_dir = client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"
+    gen_dir.mkdir(parents=True, exist_ok=True)
+
+    # Clean stale or partial temp/archive artifacts that break MelonLoader's Setup/Execute.
+    for stale_dir in (
+        gen_dir / "Cpp2IL/Cpp2IL_Temp",
+        gen_dir / "Cpp2IL/cpp2il_out",
+        gen_dir / "Il2CppInterop/Il2CppAssemblies",
+    ):
+        _rmtree_best_effort(stale_dir)
+    for stale_zip in (*gen_dir.glob("Cpp2IL_*.zip"), *gen_dir.glob("UnityDependencies_*.zip")):
+        _make_writable(stale_zip)
+        stale_zip.unlink(missing_ok=True)
+
+    cpp2il_exe = gen_dir / "Cpp2IL/Cpp2IL.exe"
+    scrs_dll = gen_dir / "Cpp2IL/Plugins/Cpp2IL.Plugin.StrippedCodeRegSupport.dll"
+    interop_dll = gen_dir / "OFInteropGen/OFInteropGen.dll"
+    interop_cfg = gen_dir / "OFInteropGen/OFInteropGen.runtimeconfig.json"
+    unity_dir = gen_dir / "UnityDependencies"
+
+    pinned_ok = (
+        cpp2il_exe.is_file() and digest(cpp2il_exe) == CPP2IL_SHA256
+        and scrs_dll.is_file() and digest(scrs_dll) == CPP2IL_SCRS_SHA256
+        and interop_dll.is_file() and digest(interop_dll) == INTEROP_GEN_SHA256
+        and interop_cfg.is_file() and digest(interop_cfg) == INTEROP_GEN_CFG_SHA256
+    )
+    unity_ok = _unity_deps_ready(unity_dir)
+    if pinned_ok and unity_ok:
+        return False
+
+    if not OFFLINE_GEN_ZIP.is_file():
+        return False
+    raw = OFFLINE_GEN_ZIP.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != OFFLINE_GEN_SHA256:
+        raise ValueError("登陆器内置的 Il2Cpp 离线生成组件包校验失败，请重新解压完整登陆器。")
+
+    if not unity_ok and unity_dir.exists():
+        _rmtree_best_effort(unity_dir)
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            for member in archive.infolist():
+                if member.is_dir():
+                    continue
+                rel = safe_name(member.filename)
+                if rel.parts[0] == "UnityDependencies" and unity_ok:
+                    continue
+                target = gen_dir.joinpath(*rel.parts)
+                write_atomic(target, archive.read(member))
+    except PermissionError as error:
+        raise ValueError(AV_BLOCKED_MSG) from error
+    except OSError as error:
+        if getattr(error, "winerror", None) in (5, 225, 32):
+            raise ValueError(AV_BLOCKED_MSG) from error
+        raise
+
+    if not cpp2il_exe.is_file() or digest(cpp2il_exe) != CPP2IL_SHA256:
+        raise ValueError(AV_BLOCKED_MSG)
+    return True
+
+
+def ensure_loader_config(client):
+    config = client / "UserData/Loader.cfg"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    if not config.is_file():
+        write_atomic(config, DEFAULT_LOADER_CFG.encode("utf-8"))
+        return
+    existing = config.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    if existing.strip() == LEGACY_LOADER_CFG.strip():
+        write_atomic(config, DEFAULT_LOADER_CFG.encode("utf-8"))
+    elif "[unityengine]" not in existing.lower():
+        updated = existing.rstrip("\n") + "\n" + OFFLINE_UNITYENGINE_CFG
+        write_atomic(config, updated.encode("utf-8"))
+
+
+def _read_config_hash(cfg_path):
+    if not cfg_path.is_file():
+        return ""
+    text = cfg_path.read_text(encoding="utf-8", errors="replace")
+    match = re.search(r'(?m)^\s*GameAssemblyHash\s*=\s*"([0-9A-Fa-f]{128})"\s*$', text)
+    return match.group(1).upper() if match else ""
+
+
+def _write_generator_config(cfg_path, game_assembly_hash="", old_files=()):
+    quoted_files = ", ".join(f'"{name}"' for name in old_files)
+    body = (
+        "[Il2CppAssemblyGenerator]\n"
+        f'GameAssemblyHash = "{game_assembly_hash}"\n'
+        f'UnityVersion = "{UNITY_VERSION}"\n'
+        f'DumperVersion = "{DUMPER_VERSION}"\n'
+        f'DumperSCRSVersion = "{DUMPER_VERSION}"\n'
+        f"OldFiles = [ {quoted_files} ]\n"
+    )
+    write_atomic(cfg_path, body.encode("utf-8"))
+
+
+def _assemblies_complete(assemblies_dir):
+    if not assemblies_dir.is_dir():
+        return False
+    return all((assemblies_dir / name).is_file() and (assemblies_dir / name).stat().st_size > 0
+               for name in REQUIRED_INTEROP_FILES)
+
+
+def _has_supported_fxr(dotnet_root):
+    fxr_root = Path(dotnet_root) / "host/fxr"
+    if not fxr_root.is_dir():
+        return False
+    for entry in fxr_root.iterdir():
+        if not entry.is_dir() or not (entry / "hostfxr.dll").is_file():
+            continue
+        head = entry.name.split(".", 1)[0]
+        if head.isdigit() and int(head) >= 6:
+            return True
+    return False
+
+
+def find_dotnet_x64(client):
+    """Locate a 64-bit .NET 6.0+ host (dotnet.exe or portable hostfxr) usable by MelonLoader."""
+    candidates = [
+        client / "dotnet",
+        client / "MelonLoader/Dependencies/dotnet",
+    ]
+    for env_key in ("DOTNET_ROOT", "DOTNET_ROOT(x64)"):
+        val = os.environ.get(env_key, "").strip()
+        if val and "program files (x86)" not in val.casefold():
+            candidates.append(Path(val))
+    prog_files = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files"
+    candidates.append(Path(prog_files) / "dotnet")
+
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\dotnet\Setup\InstalledVersions\x64") as key:
+                install_loc, _ = winreg.QueryValueEx(key, "InstallLocation")
+                if install_loc:
+                    candidates.append(Path(install_loc))
+        except OSError:
+            pass
+
+    which_dotnet = shutil.which("dotnet")
+    if which_dotnet and "program files (x86)" not in which_dotnet.casefold():
+        candidates.append(Path(which_dotnet).resolve().parent)
+
+    seen = set()
+    has_fxr_only = False
+    for root in candidates:
+        try:
+            resolved = root.resolve()
+        except OSError:
+            continue
+        if resolved in seen or not resolved.is_dir():
+            continue
+        seen.add(resolved)
+        if not _has_supported_fxr(resolved):
+            continue
+        exe = resolved / ("dotnet.exe" if os.name == "nt" else "dotnet")
+        if exe.is_file():
+            return exe, True
+        has_fxr_only = True
+    return None, has_fxr_only
+
+
+def _is_subst_drive(drive):
+    if os.name != "nt":
+        return False
+    import ctypes
+    buf = ctypes.create_unicode_buffer(1024)
+    if not ctypes.windll.kernel32.QueryDosDeviceW(drive, buf, len(buf)):
+        return False
+    return buf.value.startswith("\\??\\")
+
+
+@contextlib.contextmanager
+def _ascii_client_path(client):
+    client = Path(client).absolute()
+    if os.name != "nt" or str(client).isascii():
+        yield client
+        return
+    parent = client.parent
+    resolved_parent = parent.resolve()
+    created_drive = None
+    chosen = None
+    for letter in "ZYXWVUTSRQPONMLKJIHGFEDC":
+        drive = letter + ":"
+        root = Path(drive + "/")
+        if root.exists():
+            try:
+                if _is_subst_drive(drive) and root.resolve() == resolved_parent and (root / client.name / "launcher.exe").is_file():
+                    chosen = root / client.name
+                    break
+            except OSError:
+                pass
+            continue
+        try:
+            subprocess.run(["subst", drive, str(parent)], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if (root / client.name / "launcher.exe").is_file():
+            chosen = root / client.name
+            created_drive = drive
+            break
+        subprocess.run(["subst", drive, "/D"], check=False, creationflags=subprocess.CREATE_NO_WINDOW)
+    if chosen is None:
+        yield client
+        return
+    try:
+        yield chosen
+    finally:
+        if created_drive:
+            subprocess.run(["subst", created_drive, "/D"], check=False, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def _is_real_il2cpp_client(client):
+    asm = client / "GameAssembly.dll"
+    meta = client / "launcher_Data/il2cpp_data/Metadata/global-metadata.dat"
+    return asm.is_file() and meta.is_file() and asm.stat().st_size >= 1024 * 1024
+
+
+def ensure_il2cpp_assemblies(client):
+    """Ensure Il2CppAssemblies are valid or pre-generated cleanly before launching Unity."""
+    gen_dir = client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"
+    cfg_path = gen_dir / "Config.cfg"
+    assemblies_dir = client / "MelonLoader/Il2CppAssemblies"
+
+    if not _is_real_il2cpp_client(client):
+        if not cfg_path.is_file():
+            _write_generator_config(cfg_path)
+        return False
+
+    current_hash = digest(client / "GameAssembly.dll", "sha512").upper()
+    if _read_config_hash(cfg_path) == current_hash and _assemblies_complete(assemblies_dir):
+        return False
+
+    dotnet_exe, has_fxr = find_dotnet_x64(client)
+    if dotnet_exe is None and not has_fxr:
+        raise ValueError(DOTNET_MISSING_MSG)
+    if dotnet_exe is None:
+        # Portable hostfxr without dotnet CLI: write clean tool versions so MelonLoader runs offline without downloading.
+        _write_generator_config(cfg_path)
+        return False
+
+    with _ascii_client_path(client) as work_client:
+        work_gen = work_client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"
+        cpp2il_exe = work_gen / "Cpp2IL/Cpp2IL.exe"
+        interop_dll = work_gen / "OFInteropGen/OFInteropGen.dll"
+        unity_deps = work_gen / "UnityDependencies"
+        net6_dir = work_client / "MelonLoader/net6"
+        dumped_dir = work_gen / "Cpp2IL/cpp2il_out"
+        stage_out = work_gen / "Il2CppInterop/Il2CppAssemblies"
+        bundle_dir = work_gen / "Cpp2IL_Bundle"
+        temp_dir = work_gen / "Temp"
+
+        if not cpp2il_exe.is_file() or not interop_dll.is_file():
+            raise ValueError(AV_BLOCKED_MSG)
+
+        _rmtree_best_effort(dumped_dir)
+        _rmtree_best_effort(stage_out)
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir.mkdir(parents=True, exist_ok=True)
+
+        env = dict(os.environ)
+        env.update(
+            NO_COLOR="1",
+            DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(bundle_dir),
+            TEMP=str(temp_dir),
+            TMP=str(temp_dir),
+            DOTNET_CLI_TELEMETRY_OPTOUT="1",
+            DOTNET_NOLOGO="1",
+            DOTNET_MULTILEVEL_LOOKUP="0",
+            DOTNET_ROOT=str(dotnet_exe.parent),
+        )
+        env.pop("DOTNET_ROOT(x86)", None)
+
+        cpp2il_cmd = [
+            str(cpp2il_exe),
+            "--game-path", str(work_client),
+            "--exe-name", "launcher",
+            "--output-as", "dummydll",
+            "--use-processor", "attributeanalyzer", "attributeinjector",
+            "--output-to", str(dumped_dir),
+        ]
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        cpp2il_res = None
+        for attempt in range(3):
+            try:
+                cpp2il_res = subprocess.run(
+                    cpp2il_cmd,
+                    cwd=str(cpp2il_exe.parent),
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=creationflags,
+                    timeout=300,
+                )
+                break
+            except FileNotFoundError as error:
+                raise ValueError(AV_BLOCKED_MSG) from error
+            except PermissionError as error:
+                raise ValueError(AV_BLOCKED_MSG) from error
+            except OSError as error:
+                winerr = getattr(error, "winerror", None)
+                if winerr == 32 and attempt < 2:
+                    time.sleep(1.5)
+                    continue
+                if winerr in (5, 225, 193, 32):
+                    raise ValueError(AV_BLOCKED_MSG) from error
+                raise ValueError(f"无法启动 Cpp2IL 组件（{error}）。请检查目录权限与杀毒软件拦截记录。") from error
+
+        if cpp2il_res.returncode != 0:
+            _rmtree_best_effort(dumped_dir)
+            if not cpp2il_exe.is_file():
+                raise ValueError(AV_BLOCKED_MSG)
+            tail = "\n".join((cpp2il_res.stderr or cpp2il_res.stdout or "").strip().splitlines()[-4:]).strip()
+            raise ValueError(
+                "Cpp2IL 解析客户端程序集失败"
+                + (f"：{tail}" if tail else "。请检查安全软件白名单或磁盘剩余空间。")
+            )
+
+        try:
+            interop_cmd = [
+                str(dotnet_exe), "exec", str(interop_dll),
+                str(net6_dir),
+                str(work_client / "GameAssembly.dll"),
+                str(dumped_dir),
+                str(unity_deps),
+                str(stage_out),
+            ]
+            interop_res = subprocess.run(
+                interop_cmd,
+                cwd=str(work_gen),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creationflags,
+                timeout=300,
+            )
+            if interop_res.returncode != 0 or not _assemblies_complete(stage_out):
+                tail = "\n".join((interop_res.stderr or interop_res.stdout or "").strip().splitlines()[-4:]).strip()
+                raise ValueError(
+                    "生成 Il2Cpp 互操作程序集失败"
+                    + (f"：{tail}" if tail else "。请确认已安装 64 位 .NET 6.0+ 桌面运行时。")
+                )
+
+            assemblies_dir.mkdir(parents=True, exist_ok=True)
+            for existing in assemblies_dir.iterdir():
+                if existing.is_file():
+                    _make_writable(existing)
+                    existing.unlink(missing_ok=True)
+
+            produced = sorted(p.name for p in stage_out.iterdir() if p.is_file())
+            for name in produced:
+                src_file = stage_out / name
+                dst_file = assemblies_dir / name
+                os.replace(src_file, dst_file)
+
+            _write_generator_config(cfg_path, game_assembly_hash=current_hash, old_files=produced)
+        finally:
+            _rmtree_best_effort(dumped_dir)
+            _rmtree_best_effort(stage_out)
+
+    return True
+
+
+def ensure_loader_only(client, local_zip=None, *, offline=False):
+    """Install/repair MelonLoader host and offline Cpp2IL environment without adding OFChannelLogin.dll."""
+    client = Path(client).absolute()
+    if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
+        raise ValueError("客户端副本目录不完整，请先准备游戏副本。")
+    installed = _ensure_melon_host(client, local_zip, offline=offline)
+    ensure_loader_config(client)
+    ensure_generator_dependencies(client)
+    generated = ensure_il2cpp_assemblies(client)
+    return {"ok": True, "installed": installed, "generated": generated, "version": MOD_VERSION}
+
+
+def repair_runtime(client):
+    """Self-heal an existing MelonLoader installation (corrupted Cpp2IL, stale temp, missing assemblies) prior to launch."""
+    client = Path(client).absolute()
+    if (not (client / "version.dll").is_file()
+            or not (client / "launcher.exe").is_file()
+            or not (client / "GameAssembly.dll").is_file()):
+        return False
+    _ensure_melon_host(client)
+    ensure_loader_config(client)
+    ensure_generator_dependencies(client)
+    return ensure_il2cpp_assemblies(client)
+
+
+def ensure(client, local_zip=None, *, offline=False):
+    client = Path(client).absolute()
+    if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
+        raise ValueError("客户端副本目录不完整，请先准备游戏副本。")
+    installed = _ensure_melon_host(client, local_zip, offline=offline)
     mod = client / "Mods" / "OFChannelLogin.dll"
     data = MOD.read_bytes()
     if hashlib.sha256(data).hexdigest() != MOD_SHA256:
         raise ValueError("登陆器内置的渠道登录模块校验失败。")
     if not mod.is_file() or digest(mod) != MOD_SHA256:
         write_atomic(mod, data)
-    config = client / "UserData" / "Loader.cfg"
-    if not config.is_file():
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(
-            "[loader]\n"
-            "debug_mode = false\n"
-            "disable_start_screen = true\n"
-            "capture_player_logs = false\n"
-            "\n[console]\n"
-            "hide_console = true\n"
-            "hide_warnings = true\n",
-            encoding="utf-8",
-        )
-    return {"ok": True, "installed": installed, "version": MOD_VERSION}
+    ensure_loader_config(client)
+    ensure_generator_dependencies(client)
+    generated = ensure_il2cpp_assemblies(client)
+    return {"ok": True, "installed": installed, "generated": generated, "version": MOD_VERSION}
 
 
 def _has_files(folder):
@@ -121,6 +618,7 @@ def remove_default(client):
     removed = False
     mod = client / "Mods" / "OFChannelLogin.dll"
     if mod.is_file() and digest(mod) == MOD_SHA256:
+        _make_writable(mod)
         mod.unlink(missing_ok=True)
         removed = True
     mods_dir = client / "Mods"
@@ -130,11 +628,12 @@ def remove_default(client):
         return removed
     version = client / "version.dll"
     if version.is_file() and digest(version) == VERSION_DLL_SHA256:
+        _make_writable(version)
         version.unlink(missing_ok=True)
         removed = True
     melon_dir = client / "MelonLoader"
     if melon_dir.is_dir() and not melon_dir.is_symlink():
-        shutil.rmtree(melon_dir, ignore_errors=True)
+        _rmtree_best_effort(melon_dir)
         removed = True
     userdata = client / "UserData"
     if userdata.is_dir():

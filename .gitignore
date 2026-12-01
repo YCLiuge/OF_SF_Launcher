@@ -23,5 +23,8 @@ Client/
 !client_tools/certificates/sectigo-public-server-r46.crt
 client_tools/channel_login/bin/
 client_tools/channel_login/obj/
+client_tools/interop_gen/bin/
+client_tools/interop_gen/obj/
 !client_tools/channel_login/OFChannelLogin.dll
 !client_tools/channel_login/MelonLoader.x64.zip
+!client_tools/channel_login/Il2CppGeneratorOffline.zip
