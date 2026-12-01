@@ -33,6 +33,7 @@ namespace OfSfPlayer {
         Data connection, session;
         readonly RealmAccounts accounts;
         bool filling, changingPassword;
+        bool channelLoginManual, syncingChannel;
         string shownRealm="",filledUser="";
         string probedEndpoint="",probedCa="";
         bool probedNicknameCheck,nicknameBlocked;
@@ -71,8 +72,9 @@ namespace OfSfPlayer {
             Click("Primary",()=>Run(changingPassword?"change-password":pending!=""?pending:registering?"register":"play"));
             Click("Forgot",()=>Status("请联系管理员修改密码"));
             Click("ChangePassword",()=>{SetMode(false,true);SetPasswordMode(!changingPassword);});
-            C<CheckBox>("ChannelLogin").Checked+=delegate{UpdateChannelHint();};
-            C<CheckBox>("ChannelLogin").Unchecked+=delegate{UpdateChannelHint();};
+            C<CheckBox>("ChannelLogin").Checked+=delegate{if(!syncingChannel&&!filling)channelLoginManual=true;UpdateChannelHint();};
+            C<CheckBox>("ChannelLogin").Unchecked+=delegate{if(!syncingChannel&&!filling)channelLoginManual=true;UpdateChannelHint();};
+            C<TextBox>("Source").TextChanged+=delegate{if(!filling&&!syncingChannel)SyncChannelForSource();};
             C<CheckBox>("Remember").Unchecked+=delegate{
                 if(!filling){
                     try{
@@ -122,14 +124,45 @@ namespace OfSfPlayer {
             text.Foreground=Brush(isError?"#9A2F26":"#284B3E");
             box.Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
         }
+        static string DetectChannel(string src){
+            if(String.IsNullOrEmpty(src))return "";
+            try{
+                string verFile=Path.Combine(src,"version");
+                if(File.Exists(verFile)){
+                    string v=File.ReadAllText(verFile,Encoding.UTF8).Trim();
+                    if(v=="2026-10-21-14-06-13")return "bilibili";
+                    if(v=="2026-10-24-12-00-58")return "steam";
+                    if(v=="2026-10-21-14-05-50")return "taptap";
+                }
+                if(File.Exists(Path.Combine(src,"steamapps","appmanifest_3879660.acf"))||
+                   File.Exists(Path.Combine(src,"appmanifest_3879660.acf")))return "steam";
+            }catch(Exception){}
+            return "";
+        }
+        void SyncChannelForSource(){
+            if(channelLoginManual){UpdateChannelHint();return;}
+            string ch=DetectChannel(TextOf("Source"));
+            if(ch=="bilibili"||ch=="steam"){
+                syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=true;}finally{syncingChannel=false;}
+            }else if(ch=="taptap"){
+                syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=false;}finally{syncingChannel=false;}
+            }
+            UpdateChannelHint();
+        }
         void UpdateChannelHint(){
             bool on=C<CheckBox>("ChannelLogin").IsChecked==true;
-            C<Border>("ChannelBadge").Background=Brush(on?"#FDF3E1":"#E6F3EC");
-            C<TextBlock>("ChannelBadgeText").Text=on?"加载器直连":"纯净无 Mod";
-            C<TextBlock>("ChannelBadgeText").Foreground=Brush(on?"#9C5E14":"#176953");
+            string ch=DetectChannel(TextOf("Source"));
+            bool nonTap=ch=="bilibili"||ch=="steam";
+            C<Border>("ChannelBadge").Background=Brush(on?"#FDF3E1":nonTap?"#FDEEEC":"#E6F3EC");
+            C<TextBlock>("ChannelBadgeText").Text=on?"加载器直连":nonTap?"建议开启直连":"纯净无 Mod";
+            C<TextBlock>("ChannelBadgeText").Foreground=Brush(on?"#9C5E14":nonTap?"#9A2F26":"#176953");
             C<TextBlock>("ChannelLoginHint").Text=on
-                ?"本质区别：向隔离副本安装 MelonLoader 与直连模块，完全跳过 TapTap / B 站 / Steam 官服渠道验证，直接用区服账号进图；首次启动需约 1–3 分钟初始化环境。"
-                :"本质区别：不注入任何 Mod 或加载器，以原版客户端连入当前区服，但进图前仍需通过官服渠道完成一次登录验证；若验证受阻或被弹窗卡住，可开启此项。";
+                ?(nonTap
+                    ?"当前为 B 站 / Steam 客户端：已启用加载器直连模块，跳过原渠道启动器验证直接以区服账号进图；首次启动需约 1–3 分钟初始化环境。"
+                    :"本质区别：向隔离副本安装 MelonLoader 与直连模块，完全跳过 TapTap / B 站 / Steam 官服渠道验证，直接用区服账号进图；首次启动需约 1–3 分钟初始化环境。")
+                :(nonTap
+                    ?"注意：B 站 / Steam 客户端未启用直连模块时无法脱离原渠道启动器独立登录，可能出现「服务器连接失败」，建议勾选此项。"
+                    :"本质区别：不注入任何 Mod 或加载器，以原版客户端连入当前区服，但进图前仍需通过官服渠道完成一次登录验证；若验证受阻或被弹窗卡住，可开启此项。");
         }
         void SetNicknameStatus(string text,string color){
             var label=C<TextBlock>("NicknameStatus");
@@ -394,17 +427,24 @@ namespace OfSfPlayer {
                 var file=Path.Combine(root,"player-settings.json");
                 Data saved=File.Exists(file)?new JavaScriptSerializer().Deserialize<Data>(File.ReadAllText(file,Encoding.UTF8)):new Data();
                 if(!File.Exists(file))saved=LegacyPreset()??saved;
-                C<TextBox>("Source").Text=Get(saved,"source");C<TextBox>("Work").Text=Get(saved,"base");
-                foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
-                    if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
-                bool channelLogin=Flag(saved,"channelLogin");
-                if(!saved.ContainsKey("channelLogin")){
-                    string home=Get(saved,"home");if(home=="")home=root;
-                    channelLogin=File.Exists(Path.Combine(home,"Client","version.dll"))&&
-                                 File.Exists(Path.Combine(home,"Client","MelonLoader","net6","MelonLoader.dll"))&&
-                                 File.Exists(Path.Combine(home,"Client","Mods","OFChannelLogin.dll"));
-                }
-                C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
+                syncingChannel=true;
+                try{
+                    C<TextBox>("Source").Text=Get(saved,"source");C<TextBox>("Work").Text=Get(saved,"base");
+                    foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
+                        if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
+                    channelLoginManual=Flag(saved,"channelLoginManual");
+                    bool channelLogin=Flag(saved,"channelLogin");
+                    string detected=DetectChannel(TextOf("Source"));
+                    if(!channelLoginManual&&(detected=="bilibili"||detected=="steam")){
+                        channelLogin=true;
+                    }else if(!saved.ContainsKey("channelLogin")){
+                        string home=Get(saved,"home");if(home=="")home=root;
+                        channelLogin=File.Exists(Path.Combine(home,"Client","version.dll"))&&
+                                     File.Exists(Path.Combine(home,"Client","MelonLoader","net6","MelonLoader.dll"))&&
+                                     File.Exists(Path.Combine(home,"Client","Mods","OFChannelLogin.dll"));
+                    }
+                    C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
+                }finally{syncingChannel=false;}
                 UpdateChannelHint();
                 object history;var box=C<ComboBox>("Endpoint");
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)

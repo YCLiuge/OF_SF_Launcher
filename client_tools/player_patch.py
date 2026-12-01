@@ -221,11 +221,24 @@ def channel_login_ready(home):
             (client/"Mods/OFChannelLogin.dll").is_file())
 
 
-def channel_login_enabled(data, prefs, home):
-    """Honor the explicit switch, then migrate copies made before the switch existed."""
+def requires_channel_login_mod(source):
+    if not source:
+        return False
+    from channel_policy import TAPTAP, for_build
+    channel=for_build(short_text(Path(source)/"version"))
+    return channel is not None and channel!=TAPTAP
+
+
+def channel_login_enabled(data, prefs, home, source=None):
+    """Honor an explicit toggle; default BiliBili/Steam to direct ticket login and TapTap to mod-free."""
+    manual=data.get("channelLoginManual")
     value=data.get("channelLogin")
+    if manual is False and requires_channel_login_mod(source):
+        return True
     if isinstance(value,bool):
         return value
+    if prefs.get("channelLoginManual") is not True and requires_channel_login_mod(source):
+        return True
     value=prefs.get("channelLogin")
     if isinstance(value,bool):
         return value
@@ -380,8 +393,9 @@ def main():
         raise ValueError("要迁移已准备好的工作目录，请先用「清除本机游戏副本」回收旧副本。")
     display = data.get("display",prefs.get("display","game"))
     display_arguments(display)
+    manual = bool(data.get("channelLoginManual") if "channelLoginManual" in data else prefs.get("channelLoginManual", False))
     record={"source":str(source),"base":str(data.get("base","")),"home":str(home),"publicTls":address,"caFile":ca_file,"display":display,
-            "channelLogin":channel_login_enabled(data,prefs,home)}
+            "channelLogin":channel_login_enabled(data,prefs,home,source),"channelLoginManual":manual}
     rows=[row for row in prefs.get("servers",[]) if row.get("publicTls")!=address]
     record["servers"]=[{"publicTls":address,"caFile":ca_file},*rows[:23]]
     if args.action=="save":

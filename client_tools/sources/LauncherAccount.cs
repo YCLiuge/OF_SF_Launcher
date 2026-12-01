@@ -75,7 +75,8 @@ namespace OfSfPlayer {
             var mode=(ComboBoxItem)C<ComboBox>("DisplayMode").SelectedItem;
             return new Data{{"source",TextOf("Source")},{"base",TextOf("Work")},{"publicTls",Get(connection,"publicTls")},
                             {"caFile",Get(connection,"caFile")},{"display",(string)mode.Tag},
-                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true}};
+                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},
+                            {"channelLoginManual",channelLoginManual}};
         }
         async Task<Data> Api(string action,Data data){
             data["server"]=Config();data["action"]=action;
@@ -310,7 +311,17 @@ namespace OfSfPlayer {
                 if(action=="mod"||action=="mod-local"){await InstallMod(action=="mod-local");return;}
                 if(action=="inspect"){
                     Status("正在检查客户端版本和安装文件…");
-                    Status((await Execute("player_patch.py","inspect",new Data{{"source",TextOf("Source")}},false)).Trim());
+                    string msg=(await Execute("player_patch.py","inspect",new Data{{"source",TextOf("Source")}},false)).Trim();
+                    if(!channelLoginManual){
+                        if(msg.Contains("B站")||msg.Contains("Steam")){
+                            syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=true;}finally{syncingChannel=false;}
+                            UpdateChannelHint();
+                        }else if(msg.Contains("TapTap")){
+                            syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=false;}finally{syncingChannel=false;}
+                            UpdateChannelHint();
+                        }
+                    }
+                    Status(msg);
                     return;
                 }
                 if(action=="uninstall"){

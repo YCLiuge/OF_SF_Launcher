@@ -1,3 +1,4 @@
+#nullable enable
 using System;
 using System.Linq;
 using System.Reflection;
@@ -25,12 +26,12 @@ namespace OFChannelLogin
         private static string _channel = "";
 
         private static PropertyInfo _handlerInstance = null!;
-        private static PropertyInfo _mainSdk = null!;
-        private static PropertyInfo _isInit = null!;
-        private static PropertyInfo _uid = null!;
-        private static PropertyInfo _token = null!;
-        private static PropertyInfo _userName = null!;
-        private static PropertyInfo _lastUid = null!;
+        private static PropertyInfo? _mainSdk;
+        private static PropertyInfo? _isInit;
+        private static PropertyInfo? _uid;
+        private static PropertyInfo? _token;
+        private static PropertyInfo? _userName;
+        private static PropertyInfo? _lastUid;
         private static PropertyInfo _region = null!;
         private static MethodInfo _onLoginDone = null!;
         private static MethodInfo _onStartGame = null!;
@@ -42,8 +43,6 @@ namespace OFChannelLogin
         private static bool _entered;
         private static bool _entering;
         private static bool _installed;
-        private static int _diagFrames;
-        private static bool _objectsDumped;
 
         public override void OnInitializeMelon()
         {
@@ -253,67 +252,97 @@ namespace OFChannelLogin
                 ?? throw new TypeLoadException("Il2Cpp.SDKHandler");
             var loginUi = Resolve("Il2CppInutan.UILoginSystem")
                 ?? throw new TypeLoadException("Il2CppInutan.UILoginSystem");
-            var mainSdk = Resolve("Il2Cpp.MainSDK")
-                ?? throw new TypeLoadException("Il2Cpp.MainSDK");
+            var mainSdk = Resolve("Il2Cpp.MainSDK");
 
             _handlerInstance = Property(sdkHandler, "Instance");
-            _mainSdk = Property(sdkHandler, "_mainSDK");
-            _isInit = Property(mainSdk, "IsInit");
-            _uid = Property(mainSdk, "SDKUid");
-            _token = Property(mainSdk, "SDKToken");
-            _userName = Property(mainSdk, "SDKUserName");
-            _lastUid = Property(sdkHandler, "LastLoginSDKUID");
+            _mainSdk = sdkHandler.GetProperty("_mainSDK", Flags);
+            _isInit = mainSdk?.GetProperty("IsInit", Flags);
+            _uid = mainSdk?.GetProperty("SDKUid", Flags);
+            _token = mainSdk?.GetProperty("SDKToken", Flags);
+            _userName = mainSdk?.GetProperty("SDKUserName", Flags);
+            _lastUid = sdkHandler.GetProperty("LastLoginSDKUID", Flags);
             _region = Property(loginUi, "RegionInfo");
             _onLoginDone = Method(loginUi, "OnSDKLoginDone");
             _onStartGame = Method(loginUi, "OnStartGame", typeof(string));
 
-            foreach (var property in new[] { _isInit, _uid, _token, _userName })
-            {
-                if (!property.CanWrite)
-                    throw new InvalidOperationException("MainSDK property is read-only: " + property.Name);
-            }
-
             var harmony = new HarmonyLib.Harmony("OF_SF.ChannelLogin");
             Patch(harmony, Method(sdkHandler, "LoginSDK"), nameof(LoginPrefix));
+            PatchGetter(harmony, sdkHandler, "IsSDKHasLogin", nameof(BoolAppliedGetterPrefix));
+            PatchGetter(harmony, sdkHandler, "SDKUid", nameof(UidGetterPrefix));
+            PatchGetter(harmony, sdkHandler, "SDKToken", nameof(TokenGetterPrefix));
+            PatchGetter(harmony, sdkHandler, "LastLoginSDKUID", nameof(UidGetterPrefix));
+
+            foreach (var name in new[]
+                     {
+                         "OpenPCLauncher_bilibili", "SDKStartHeartbeat_bilibili", "SetSDKWindowsMode_bilibili",
+                         "OpenUserCenter", "UploadRoleInfo_CreateRole", "UploadRoleInfo_ChangeNickName",
+                         "UploadRoleInfo_LevelUp", "UploadRoleInfo_EnterGame"
+                     })
+            {
+                foreach (var method in sdkHandler.GetMethods(Flags).Where(m => m.Name == name && !m.IsAbstract))
+                {
+                    try { Patch(harmony, method, nameof(SuppressPrefix)); }
+                    catch (Exception) { /* optional method */ }
+                }
+            }
+
+            if (mainSdk != null)
+            {
+                PatchGetter(harmony, mainSdk, "IsSDKHasLogin", nameof(BoolAppliedGetterPrefix));
+                PatchGetter(harmony, mainSdk, "SDKUid", nameof(UidGetterPrefix));
+                PatchGetter(harmony, mainSdk, "SDKToken", nameof(TokenGetterPrefix));
+                PatchGetter(harmony, mainSdk, "IsInit", nameof(BoolInitPostfix), postfix: true);
+            }
+
             Patch(harmony, Method(loginUi, "OnReady"), nameof(ReadyPostfix), postfix: true);
             Patch(harmony, _onStartGame, nameof(StartPrefix));
             Patch(harmony, Method(loginUi, "Close"), nameof(ClosePrefix));
 
-            // Let the SDK initialize, but suppress every channel's LoginSDK entry point.
+            // Suppress every channel's native login/launcher/heartbeat entry points and override credential getters.
             PatchSdkMethods(harmony, "Il2Cpp.BiliBiliSDK");
             PatchSdkMethods(harmony, "Il2Cpp.BiliBiliSDKImpl");
             PatchSdkMethods(harmony, "Il2Cpp.QuickSDK_Oversea_steam");
             PatchSdkMethods(harmony, "Il2Cpp.QuickSDK");
+            PatchSdkMethods(harmony, "Il2Cpp.QuickSDK_cn_win");
+        }
 
-            // Native SDK callbacks must not reach the publisher after the private login.
-            foreach (var typeName in new[]
-                     {
-                         "Il2Cpp.QuickSDK_cn_win", "Il2Cpp.QuickSDK_Oversea_steam",
-                         "Il2Cpp.BiliBiliSDK", "Il2Cpp.BiliBiliSDKImpl"
-                     })
+        private static void PatchGetter(HarmonyLib.Harmony harmony, Type type, string propertyName, string patchMethod, bool postfix = false)
+        {
+            try
             {
-                var type = Resolve(typeName);
-                if (type == null) continue;
-                foreach (var name in new[] { "UploadRoleInfo", "OpenUserCenter" })
-                {
-                    foreach (var method in type.GetMethods(Flags).Where(m => m.Name == name))
-                    {
-                        try { Patch(harmony, method, nameof(SuppressPrefix)); }
-                        catch (Exception) { /* optional method */ }
-                    }
-                }
+                var getter = type.GetProperty(propertyName, Flags)?.GetGetMethod(true);
+                if (getter != null && !getter.IsAbstract && getter.GetParameters().Length == 0)
+                    Patch(harmony, getter, patchMethod, postfix: postfix);
             }
+            catch (Exception) { /* optional property */ }
         }
 
         private static void PatchSdkMethods(HarmonyLib.Harmony harmony, string typeName)
         {
             var type = Resolve(typeName);
             if (type == null) return;
-            foreach (var method in type.GetMethods(Flags).Where(m => m.Name == "LoginSDK"))
+            foreach (var method in type.GetMethods(Flags).Where(m => !m.IsAbstract && !m.IsGenericMethod))
             {
-                try { Patch(harmony, method, nameof(LoginPrefix)); }
-                catch (Exception) { /* optional method */ }
+                if ((method.Name == "LoginSDK" || (method.Name == "Login" && method.GetParameters().Length == 0))
+                    && method.ReturnType == typeof(void))
+                {
+                    try { Patch(harmony, method, nameof(LoginPrefix)); }
+                    catch (Exception) { /* optional method */ }
+                }
+                else if (method.ReturnType == typeof(void) &&
+                         (method.Name == "UploadRoleInfo" || method.Name == "OpenUserCenter" ||
+                          method.Name == "OpenPCLauncher" || method.Name == "SDKStartHeartbeat" ||
+                          method.Name == "StartHeartbeat" || method.Name == "StopHeartbeat" ||
+                          method.Name == "SetSDKWindowsMode"))
+                {
+                    try { Patch(harmony, method, nameof(SuppressPrefix)); }
+                    catch (Exception) { /* optional method */ }
+                }
             }
+            PatchGetter(harmony, type, "IsSDKHasLogin", nameof(BoolAppliedGetterPrefix));
+            PatchGetter(harmony, type, "SDKUid", nameof(UidGetterPrefix));
+            PatchGetter(harmony, type, "SDKToken", nameof(TokenGetterPrefix));
+            PatchGetter(harmony, type, "IsInit", nameof(BoolInitPostfix), postfix: true);
         }
 
         private static void Patch(HarmonyLib.Harmony harmony, MethodInfo method, string prefix, bool postfix = false)
@@ -344,31 +373,36 @@ namespace OFChannelLogin
                    ?? throw new MissingMethodException(type.FullName, name);
         }
 
-        private static object? MainSdk()
+        private static object? MainSdk(object? handler)
         {
             if (_sdk != null) return _sdk;
-            var handler = _handlerInstance.GetValue(null);
-            if (handler == null) return null;
-            _sdk = _mainSdk.GetValue(handler);
+            if (handler == null || _mainSdk == null) return null;
+            try { _sdk = _mainSdk.GetValue(handler); }
+            catch (Exception) { }
             return _sdk;
         }
 
         private static bool Apply()
         {
             if (_applied) return true;
-            var sdk = MainSdk();
-            if (sdk == null) return false;
-            var handler = _handlerInstance.GetValue(null);
+            object? handler = null;
+            try { handler = _handlerInstance.GetValue(null); }
+            catch (Exception) { }
+            if (handler == null) return false;
             try
             {
-                _isInit.SetValue(sdk, true);
-                _uid.SetValue(sdk, _slot);
-                _token.SetValue(sdk, _ticket);
-                if (_userName.CanWrite) _userName.SetValue(sdk, _nickname);
-                if (_lastUid != null && _lastUid.CanWrite && handler != null)
+                var sdk = MainSdk(handler);
+                if (sdk != null)
+                {
+                    if (_isInit != null && _isInit.CanWrite) _isInit.SetValue(sdk, true);
+                    if (_uid != null && _uid.CanWrite) _uid.SetValue(sdk, _slot);
+                    if (_token != null && _token.CanWrite) _token.SetValue(sdk, _ticket);
+                    if (_userName != null && _userName.CanWrite) _userName.SetValue(sdk, _nickname);
+                }
+                if (_lastUid != null && _lastUid.CanWrite)
                     _lastUid.SetValue(handler, _slot);
                 _applied = true;
-                MelonLogger.Msg("[OFChannelLogin] SDK fields set; notifying the game login screen.");
+                MelonLogger.Msg("[OFChannelLogin] SDK state applied (mainSdk=" + (sdk != null) + "); notifying the game login screen.");
                 return true;
             }
             catch (Exception error)
@@ -376,6 +410,32 @@ namespace OFChannelLogin
                 MelonLogger.Error("[OFChannelLogin] Could not set SDK fields: " + error.GetType().Name + ": " + error.Message);
                 return false;
             }
+        }
+
+        private static bool BoolAppliedGetterPrefix(ref bool __result)
+        {
+            if (!_applied) return true;
+            __result = true;
+            return false;
+        }
+
+        private static void BoolInitPostfix(ref bool __result)
+        {
+            if (_installed) __result = true;
+        }
+
+        private static bool UidGetterPrefix(ref string __result)
+        {
+            if (!_applied) return true;
+            __result = _slot;
+            return false;
+        }
+
+        private static bool TokenGetterPrefix(ref string __result)
+        {
+            if (!_applied) return true;
+            __result = _ticket;
+            return false;
         }
 
         private static bool Begin()
@@ -499,7 +559,11 @@ namespace OFChannelLogin
 
         public override void OnUpdate()
         {
-            if (!_installed || _ui == null || !_applied || _entered) return;
+            if (!_installed || _ui == null || _entered) return;
+            if (!_applied || !_callbackSent)
+            {
+                if (!Begin()) return;
+            }
             try
             {
                 if (_region.GetValue(_ui) != null)

@@ -279,6 +279,16 @@ def inside(root, temp):
     assert patch.channel_login_enabled({}, {"channelLogin":True}, fresh_home) is True
     assert patch.channel_login_enabled({"channelLogin":True}, {"channelLogin":False}, fresh_home) is True
     assert patch.channel_login_enabled({}, {}, fresh_home) is False
+    bili_src = temp / "bili-src"; bili_src.mkdir()
+    (bili_src / "version").write_text("2026-10-21-14-06-13\n", encoding="ascii")
+    steam_src = temp / "steam-src"; steam_src.mkdir()
+    (steam_src / "version").write_text("2026-10-24-12-00-58\n", encoding="ascii")
+    tap_src = temp / "tap-src"; tap_src.mkdir()
+    (tap_src / "version").write_text("2026-10-21-14-05-50\n", encoding="ascii")
+    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": False}, {}, fresh_home, bili_src) is True
+    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": False}, {}, fresh_home, steam_src) is True
+    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": False}, {}, fresh_home, tap_src) is False
+    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": True}, {}, fresh_home, bili_src) is False
     from unittest.mock import patch as mock_patch
     launch_home=temp/"launch-channel"
     for rel in ("Client/version.dll","Client/MelonLoader/net6/MelonLoader.dll","Client/Mods/OFChannelLogin.dll"):
