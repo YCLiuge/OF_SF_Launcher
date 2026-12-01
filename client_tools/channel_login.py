@@ -22,7 +22,11 @@ MELONLOADER_URL = "https://github.com/LavaGang/MelonLoader/releases/download/v0.
 MELONLOADER_SHA256 = "5b2b2f3d1cd42b59ec886c5bdc2663edae87a0097a4f4a8f58c0965a99dda416"
 OFFLINE_GEN_SHA256 = "627009ed3746f11289e8f0c845d6c4b1a319cadcf185b1c96666473de8145de4"
 VERSION_DLL_SHA256 = "0ce7a4e530c7f83f172a2c44aed45eedb3bdcf06b83760f143a0fba6885fa929"
-MOD_SHA256 = "5f7c04f9b70a0a815f4939b227b0d5e10fa855c88435f604ae1753425e17ea93"
+MOD_SHA256 = "64431c7f6b0ea7104959a4499bcfc83c5161eb76dea3f058a091d7b4caa04f2c"
+LEGACY_MOD_SHA256 = (
+    "7366d7a4b3804602c3ebadcc4422c26561df5cfd6c2c6ffd0d65c19adb7c7669",  # r14
+    "5f7c04f9b70a0a815f4939b227b0d5e10fa855c88435f604ae1753425e17ea93",  # r15
+)
 CPP2IL_SHA256 = "663fb432433b4371fd1ee0ebc321a8fff2a9aac5ac4230c843f9e03ddee4e04c"
 CPP2IL_SCRS_SHA256 = "2cc4f8c66541f18b4daed5410149ee7859c3190454d30bda5ccd0895d2989ee6"
 INTEROP_GEN_SHA256 = "790fb5d7967daf6782618f2a3ba12947c5b5434bc1542280d3423c2d6fc38b33"
@@ -589,17 +593,22 @@ def repair_runtime(client):
     return ensure_il2cpp_assemblies(client)
 
 
-def ensure(client, local_zip=None, *, offline=False):
-    client = Path(client).absolute()
-    if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
-        raise ValueError("客户端副本目录不完整，请先准备游戏副本。")
-    installed = _ensure_melon_host(client, local_zip, offline=offline)
+def sync_module(client):
+    """Refresh the managed login module before spawning any client that loads it."""
     mod = client / "Mods" / "OFChannelLogin.dll"
     data = MOD.read_bytes()
     if hashlib.sha256(data).hexdigest() != MOD_SHA256:
         raise ValueError("登陆器内置的渠道登录模块校验失败。")
     if not mod.is_file() or digest(mod) != MOD_SHA256:
         write_atomic(mod, data)
+
+
+def ensure(client, local_zip=None, *, offline=False):
+    client = Path(client).absolute()
+    if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
+        raise ValueError("客户端副本目录不完整，请先准备游戏副本。")
+    installed = _ensure_melon_host(client, local_zip, offline=offline)
+    sync_module(client)
     ensure_loader_config(client)
     ensure_generator_dependencies(client)
     generated = ensure_il2cpp_assemblies(client)
@@ -617,7 +626,7 @@ def remove_default(client):
         return False
     removed = False
     mod = client / "Mods" / "OFChannelLogin.dll"
-    if mod.is_file() and digest(mod) == MOD_SHA256:
+    if mod.is_file() and digest(mod) in (MOD_SHA256, *LEGACY_MOD_SHA256):
         _make_writable(mod)
         mod.unlink(missing_ok=True)
         removed = True

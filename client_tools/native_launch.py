@@ -379,6 +379,9 @@ def main():
         recent(home,url,args.local_server,remote)
         if args.action=='prepare':
             print('区服地址已保存。'+url);return
+        if private_channel:
+            from channel_login import sync_module
+            sync_module(home/'Client')
         if args.local_server or remote:
             print('正在启动本机登录服务。' if remote else '正在启动本机区服。',flush=True)
             local_start(home,home/'OverField-Server',home/'Client',url,remote,

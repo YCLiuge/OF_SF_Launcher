@@ -269,6 +269,16 @@ def inside(root, temp):
     remove_channel_login(mod_clean_dir)
     assert not (mod_clean_dir / "Mods/OFChannelLogin.dll").exists()
     assert (mod_clean_dir / "version.dll").is_file() and (mod_clean_dir / "Mods/mod.dll").is_file()
+    login_module = mod_clean_dir / "Mods/OFChannelLogin.dll"
+    legacy_module = b"fixture for a known old launcher build"
+    login_module.write_bytes(legacy_module)
+    old_digest = hashlib.sha256(legacy_module).hexdigest()
+    with mock_patch.object(channel_login, "LEGACY_MOD_SHA256", (old_digest,)):
+        assert remove_channel_login(mod_clean_dir)
+    assert not login_module.exists() and (mod_clean_dir / "Mods/mod.dll").read_bytes() == b"user-mod"
+    login_module.write_bytes(legacy_module)
+    channel_login.sync_module(mod_clean_dir)
+    assert channel_login.digest(login_module) == channel_login.MOD_SHA256
     import player_patch as patch
     legacy_home=temp/"legacy-channel"
     for rel in ("Client/version.dll","Client/MelonLoader/net6/MelonLoader.dll","Client/Mods/OFChannelLogin.dll"):
