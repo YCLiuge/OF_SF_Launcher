@@ -93,7 +93,7 @@ def source_cases(temp):
             denied(lambda:clients.installed_source(observed),"已识别样本渠道 1.2.3")
             from native_launch import local_start
             scratch=temp/"uncreated-adapter"
-            denied(lambda:local_start(scratch,scratch,observed,"http://127.0.0.1:18881",{}),"此渠道尚未验证")
+            denied(lambda:local_start(scratch,scratch,observed,"http://127.0.0.1:18881",{}),"无法确认客户端渠道")
             assert not scratch.exists()
 
             (observed/"GameAssembly.dll").write_bytes(b"different")
@@ -150,6 +150,7 @@ def source_cases(temp):
 def inside(root, temp):
     server=root/"OverField-Server"
     sys.path[:0]=[str(root/"client_tools"),str(server/"app"),str(server/"app/upstream")]
+    import player_patch as patch
     from native_launch import display_arguments,json_call, is_running
     assert display_arguments("game")==["-window-mode","borderless"]
     assert display_arguments("borderless")==["-window-mode","borderless","-screen-fullscreen","1"]
@@ -250,7 +251,6 @@ def inside(root, temp):
     assert (gen_base / "Cpp2IL/Plugins/Cpp2IL.Plugin.StrippedCodeRegSupport.dll").is_file()
     assert len(list((gen_base / "UnityDependencies").glob("*.dll"))) == channel_login.UNITY_DEPS_COUNT
     assert "force_offline_generation = true" in (mod_clean_dir / "UserData/Loader.cfg").read_text(encoding="utf-8")
-    # Simulate interrupted/corrupted Cpp2IL download, read-only stale Cpp2IL_Temp, and legacy Loader.cfg.
     cpp2il_bin.write_bytes(b"truncated-cpp2il-exe")
     stale_temp = gen_base / "Cpp2IL/Cpp2IL_Temp/locked.dll"
     stale_temp.parent.mkdir(parents=True, exist_ok=True)
@@ -279,53 +279,9 @@ def inside(root, temp):
     login_module.write_bytes(legacy_module)
     channel_login.sync_module(mod_clean_dir)
     assert channel_login.digest(login_module) == channel_login.MOD_SHA256
-    import player_patch as patch
-    legacy_home=temp/"legacy-channel"
-    for rel in ("Client/version.dll","Client/MelonLoader/net6/MelonLoader.dll","Client/Mods/OFChannelLogin.dll"):
-        item=legacy_home/rel;item.parent.mkdir(parents=True,exist_ok=True);item.write_bytes(b"x")
-    fresh_home=temp/"fresh-channel";fresh_home.mkdir()
-    assert patch.channel_login_enabled({}, {}, legacy_home) is True
-    assert patch.channel_login_enabled({"channelLogin":False}, {}, legacy_home) is False
-    assert patch.channel_login_enabled({}, {"channelLogin":True}, fresh_home) is True
-    assert patch.channel_login_enabled({"channelLogin":True}, {"channelLogin":False}, fresh_home) is True
-    assert patch.channel_login_enabled({}, {}, fresh_home) is False
-    bili_src = temp / "bili-src"; bili_src.mkdir()
-    (bili_src / "version").write_text("2026-10-21-14-06-13\n", encoding="ascii")
-    steam_src = temp / "steam-src"; steam_src.mkdir()
-    (steam_src / "version").write_text("2026-10-24-12-00-58\n", encoding="ascii")
-    tap_src = temp / "tap-src"; tap_src.mkdir()
-    (tap_src / "version").write_text("2026-10-21-14-05-50\n", encoding="ascii")
-    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": False}, {}, fresh_home, bili_src) is True
-    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": False}, {}, fresh_home, steam_src) is True
-    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": False}, {}, fresh_home, tap_src) is False
-    assert patch.channel_login_enabled({"channelLogin": False, "channelLoginManual": True}, {}, fresh_home, bili_src) is False
-    from unittest.mock import patch as mock_patch
-    launch_home=temp/"launch-channel"
-    for rel in ("Client/version.dll","Client/MelonLoader/net6/MelonLoader.dll","Client/Mods/OFChannelLogin.dll"):
-        item=launch_home/rel;item.parent.mkdir(parents=True,exist_ok=True);item.write_bytes(b"x")
-    launch_prefs={"source":str(temp/"Original"),"publicTls":"https://localhost:443","caFile":"","display":"game","channelLogin":True}
-    seen=[]
-    def fake_run(command,**kwargs):
-        seen.append(command)
-        return subprocess.CompletedProcess(command,0)
-    with mock_patch.object(patch,"endpoints",return_value={"http":18881,"game":18882}), \
-         mock_patch.object(patch,"is_running",return_value=False), \
-         mock_patch.object(patch.subprocess,"run",side_effect=fake_run):
-        patch.launch(launch_home,launch_prefs,{"slot":"ofp_"+"a"*32,"ticket":"oft_"+"a"*43})
-    assert any("--private-channel-login" in row for row in seen)
-    seen.clear()
-    with mock_patch.object(patch,"endpoints",return_value={"http":18881,"game":18882}), \
-         mock_patch.object(patch,"is_running",return_value=False), \
-         mock_patch.object(patch.subprocess,"run",side_effect=fake_run):
-        patch.launch(launch_home,{**launch_prefs,"channelLogin":False},{"slot":"ofp_"+"a"*32,"ticket":"oft_"+"a"*43})
-    assert not any("--private-channel-login" in row for row in seen)
-    empty_home=temp/"launch-empty";(empty_home/"Client").mkdir(parents=True)
-    try:
-        patch.launch(empty_home,launch_prefs,{"slot":"ofp_"+"a"*32,"ticket":"oft_"+"a"*43})
-    except ValueError as error:
-        assert "渠道登录模块未就绪" in str(error)
-    else:
-        raise AssertionError("enabled channel login without a module was accepted")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_native_launcher_channels import run as test_native_channels
+    test_native_channels(temp / "native-channel-policies")
     import private_account_api as accounts
     from player_tls_channels import player_address, PlayerTlsChannels
     from local_game_wire import encode, receive
@@ -495,7 +451,6 @@ def inside(root, temp):
             over_tls(accounts,private,config,archive,who,state)
             assert accounts.request(config,"GET","/private/maintenance")[0]==200
             print("Checking OFChannelLogin remote publicTls prepare, entry and same-role reconnect",flush=True)
-            from unittest.mock import patch as mock_patch
             from native_launch import local_start, remote_pending_ticket, stop_owned
             from prepare_client import BUILD, MANIFEST_DIR
             front_home=temp/"中文路径启动器"
@@ -516,8 +471,8 @@ def inside(root, temp):
                     child_env.pop("OF_CLIENT_ROOT",None)
                     kw["env"]=child_env
                 return real_popen(args_list,**kw)
-            with mock_patch("native_launch.LAUNCHER",hashlib.sha256(b"launcher").hexdigest()), \
-                 mock_patch("native_launch.ASSEMBLY",hashlib.sha256(b"assembly").hexdigest()), \
+            fake_record={"build":BUILD,"files":{"GameAssembly.dll":hashlib.sha256(b"assembly").hexdigest(),"launcher.exe":hashlib.sha256(b"launcher").hexdigest()}}
+            with mock_patch("native_launch.channel_records",return_value=(fake_record,)), \
                  mock_patch("native_launch.subprocess.Popen",side_effect=popen_no_bundles), \
                  mock_patch.dict(os.environ,{"OF_LOCAL_GAME_PORT":str(front_game)}):
                 local_start(front_home,server,front_client,front_url,config,account_native=True,private_channel=True)
@@ -541,7 +496,6 @@ def inside(root, temp):
                             elif mh.msg_id==MsgId.SceneDataNotice:got_scene=True
                             if got_main and got_scene:break
                         assert got_main and got_scene
-                    # Simulate brief network drop: same (slot, pending) reconnects via rotated resume token.
                     time.sleep(0.25)
                     with socket.create_connection(("127.0.0.1",front_game),timeout=8) as gs2:
                         gs2.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid=ch_login["slot"],login_token=pending).SerializeToString(),1))
@@ -560,7 +514,6 @@ def inside(root, temp):
                             if oh.msg_id==MsgId.PlayerOfflineRsp:break
                         else:
                             raise AssertionError("missing PlayerOfflineRsp")
-                    # After explicit logout, the pending token cannot reconnect again.
                     with socket.create_connection(("127.0.0.1",front_game),timeout=8) as gs3:
                         gs3.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid=ch_login["slot"],login_token=pending).SerializeToString(),1))
                         vh3,vb3=receive(gs3)
@@ -595,8 +548,20 @@ def verify(archive):
             keys=src.namelist()
             assert len(keys)==len(set(keys))
             assert not any(part in ("/"+key+"/") for key in keys for part in ("/Client/","/.git/","/__pycache__/"))
-            assert not any(p.lower().endswith((".bundle",".unity3d",".sqlite",".sqlite3",".log",".pem",".key",".pfx",".pcap",".db",".dmp",".iso")) for p in keys)
+            allowed_bundles={
+                "OverField-Server/resources/operator/phone-case-previews.bundle",
+                "OverField-Server/resources/operator/role-portraits.bundle",
+            }
+            assert not any(p not in allowed_bundles and p.lower().endswith((".bundle",".unity3d",".sqlite",".sqlite3",".log",".pem",".key",".pfx",".pcap",".db",".dmp",".iso")) for p in keys)
             src.extractall(root)
+        required_channel_files = {
+            "client_tools/channel_login/OFChannelLogin.dll",
+            "client_tools/channel_login/ChannelLoginMod.cs",
+            "client_tools/channel_login/OFChannelLogin.csproj",
+        }
+        assert required_channel_files.issubset(set(keys))
+        assert (root/"client_tools/channel_policy.py").read_bytes() == (
+            root/"OverField-Server/app/channel_policy.py").read_bytes()
         info=json.loads((root/"player-files.json").read_bytes())
         assert set(keys)==set(info["files"])|{".of-player-patch.json","player-files.json"}
         for rel,expected in info["files"].items():

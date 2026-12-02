@@ -75,8 +75,7 @@ namespace OfSfPlayer {
             var mode=(ComboBoxItem)C<ComboBox>("DisplayMode").SelectedItem;
             return new Data{{"source",TextOf("Source")},{"base",TextOf("Work")},{"publicTls",Get(connection,"publicTls")},
                             {"caFile",Get(connection,"caFile")},{"display",(string)mode.Tag},
-                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},
-                            {"channelLoginManual",channelLoginManual}};
+                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},{"channelLoginManual",channelLoginManual}};
         }
         async Task<Data> Api(string action,Data data){
             data["server"]=Config();data["action"]=action;
@@ -294,8 +293,8 @@ namespace OfSfPlayer {
             if(Get(result,"code")=="loader_required"){
                 var target=Get(result,"client");
                 Status("安装 MelonLoader 后返回此处，再点安装。");
-                if(MessageBox.Show(this,"请选择这个私服游戏副本安装 MelonLoader：\n\n"+target+
-                    "\n\n复制路径并打开加载器的官方发行页？","安装 MelonLoader",MessageBoxButton.YesNo,MessageBoxImage.Information)==MessageBoxResult.Yes){
+                if(MessageBox.Show(this,"请为以下隔离客户端副本目录安装 MelonLoader：\n\n"+target+
+                    "\n\n是否复制路径并打开加载器官方发布页？","安装 MelonLoader",MessageBoxButton.YesNo,MessageBoxImage.Information)==MessageBoxResult.Yes){
                     Clipboard.SetText(target);
                     OpenPage("https://github.com/LavaGang/MelonLoader.Installer/releases/latest");
                 }
@@ -312,15 +311,6 @@ namespace OfSfPlayer {
                 if(action=="inspect"){
                     Status("正在检查客户端版本和安装文件…");
                     string msg=(await Execute("player_patch.py","inspect",new Data{{"source",TextOf("Source")}},false)).Trim();
-                    if(!channelLoginManual){
-                        if(msg.Contains("B站")||msg.Contains("Steam")){
-                            syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=true;}finally{syncingChannel=false;}
-                            UpdateChannelHint();
-                        }else if(msg.Contains("TapTap")){
-                            syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=false;}finally{syncingChannel=false;}
-                            UpdateChannelHint();
-                        }
-                    }
                     Status(msg);
                     return;
                 }
@@ -331,6 +321,19 @@ namespace OfSfPlayer {
                 }
                 if(action=="renew"&&MessageBox.Show(this,"重新检查此地址的证书？如服主已更换私有证书，请先准备新的 SHA-256 指纹。","重新核对",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
                 if(action=="save"&&Address==""){ShowSettings(false);Status("请先填写服务器地址，再保存连接及目录。");return;}
+                if(action=="play"){
+                    var source=TextOf("Source");
+                    if(!Directory.Exists(source)){ShowSettings(true);throw new IOException("请先在「设置 → 原游戏目录」选择已安装的客户端目录。");}
+                    Status("正在核对客户端版本与启动方式…");
+                    try{
+                        await Execute("player_patch.py","check-launch",new Data{
+                            {"source",source},{"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},{"channelLoginManual",channelLoginManual}
+                        },false);
+                    }catch(Exception){
+                        ShowSettings(true);
+                        throw;
+                    }
+                }
                 await EnsureConnection(action=="test"||action=="renew",action=="renew",action=="test");
                 if(action=="test"||action=="renew"){
                     string message="连接成功，区服账号服务可用。";
@@ -360,8 +363,9 @@ namespace OfSfPlayer {
                     Status(exists?"账号已注册，输入密码即可登录。":"账号可用，设置密码后即可注册。");return;
                 }
                 if(action=="play"){
-                    if(!Directory.Exists(TextOf("Source"))){ShowSettings(true);throw new IOException("请先在「设置 → 原游戏目录」选择已安装的 Windows 客户端目录。");}
-                    Status("正在准备隔离客户端副本，首次准备约需 1–3 分钟…");
+                    Status(C<CheckBox>("ChannelLogin").IsChecked==true
+                        ?"正在准备隔离副本与区服直连环境（首次初始化约需 1–3 分钟）…"
+                        :"正在准备隔离客户端副本…");
                     await Execute("player_patch.py","prepare",Config(),false);
                     Status("客户端副本已就绪，正在验证区服账号…");
                 }

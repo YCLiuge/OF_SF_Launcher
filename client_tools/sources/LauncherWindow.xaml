@@ -230,7 +230,7 @@
             </StackPanel>
             <TextBlock Text="区服账号" Style="{StaticResource Field}"/>
             <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-              <TextBox x:Name="Username" MaxLength="64" Tag="独立区服账号（非官服账号）" AutomationProperties.Name="区服账号"/>
+              <TextBox x:Name="Username" MaxLength="64" Tag="本服独立账号（与原平台账号无关）" AutomationProperties.Name="区服账号"/>
               <Button Grid.Column="1" x:Name="CheckAccount" Margin="6,0,0,0" Content="检查账号" ToolTip="查询该账号是否已在此区服注册" Padding="10,6" FontSize="12.5"/>
             </Grid>
             <TextBlock x:Name="PasswordLabel" Text="密码" Style="{StaticResource Field}"/>
@@ -265,38 +265,38 @@
             <Border Style="{StaticResource Card}"><StackPanel>
               <TextBlock Text="游戏客户端" Style="{StaticResource CardTitle}"/>
               <TextBlock Text="原游戏目录" Style="{StaticResource Field}"/>
-              <DockPanel><Button x:Name="SourceBrowse" DockPanel.Dock="Right" Content="浏览" Margin="6,0,0,0" Padding="12,6"/><TextBox x:Name="Source" Tag="选择 TapTap / B 站 / Steam 原版游戏目录" AutomationProperties.Name="Windows 游戏目录"/></DockPanel>
+              <DockPanel><Button x:Name="SourceBrowse" DockPanel.Dock="Right" Content="浏览" Margin="6,0,0,0" Padding="12,6"/><TextBox x:Name="Source" Tag="选择 TapTap / B 站 / Steam 游戏目录或游戏库" AutomationProperties.Name="Windows 游戏目录"/></DockPanel>
               <DockPanel Margin="0,7,0,0">
                 <Button x:Name="InspectSource" DockPanel.Dock="Left" Content="检查客户端版本" Padding="10,5" FontSize="12"/>
-                <TextBlock Text="只读复用原版资源，不改动官服文件" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="#667A70" FontSize="11"/>
+                <TextBlock Text="硬链接只读复用，不改动原版文件" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="#667A70" FontSize="11"/>
               </DockPanel>
               <Expander Header="副本存放位置（可选）" Margin="0,11,0,0" Padding="0,4,0,0"><StackPanel>
-                <DockPanel Margin="0,4,0,0"><Button x:Name="BaseBrowse" DockPanel.Dock="Right" Content="浏览" Margin="6,0,0,0" Padding="12,6"/><TextBox x:Name="Work" Tag="同盘时留空即可" AutomationProperties.Name="工作目录"/></DockPanel>
-                <TextBlock Style="{StaticResource Note}" Margin="0,5,0,0" Text="默认在启动器目录内建立隔离副本（支持直接放在原游戏目录中）。仅当启动器与原游戏不在同一硬盘分区时，才需选择原游戏所在分区的文件夹。"/>
+                <DockPanel Margin="0,4,0,0"><Button x:Name="BaseBrowse" DockPanel.Dock="Right" Content="浏览" Margin="6,0,0,0" Padding="12,6"/><TextBox x:Name="Work" Tag="与原游戏同盘时留空即可" AutomationProperties.Name="工作目录"/></DockPanel>
+                <TextBlock Style="{StaticResource Note}" Margin="0,5,0,0" Text="默认在登陆器目录内创建隔离副本（支持直接放在原游戏目录中使用）。仅当登陆器与原游戏位于不同磁盘分区时，才需选择原游戏所在分区的空文件夹。"/>
               </StackPanel></Expander>
               <TextBlock Text="游戏显示模式" Style="{StaticResource Field}"/>
               <ComboBox x:Name="DisplayMode" SelectedIndex="0" AutomationProperties.Name="游戏显示模式">
                 <ComboBoxItem Tag="game">跟随游戏内设置</ComboBoxItem>
                 <ComboBoxItem Tag="borderless">无边框全屏</ComboBoxItem>
-                <ComboBoxItem Tag="window">窗口模式（1280 × 720，黑屏排查用）</ComboBoxItem>
+                <ComboBoxItem Tag="window">窗口模式（1280 × 720，黑屏恢复）</ComboBoxItem>
               </ComboBox>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
               <DockPanel>
                 <Border x:Name="ChannelBadge" DockPanel.Dock="Right" Background="#E6F3EC" CornerRadius="10" Padding="8,2" VerticalAlignment="Center">
-                  <TextBlock x:Name="ChannelBadgeText" Text="纯净无 Mod" FontSize="11" FontWeight="SemiBold" Foreground="#176953"/>
+                  <TextBlock x:Name="ChannelBadgeText" Text="待检查" FontSize="11" FontWeight="SemiBold" Foreground="#176953"/>
                 </Border>
                 <TextBlock Text="渠道登录方式" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
               </DockPanel>
-              <CheckBox x:Name="ChannelLogin" Content="跳过官服渠道验证，用区服账号直连" Margin="0,9,0,0" AutomationProperties.Name="跳过官服渠道验证直接进入区服"/>
-              <TextBlock x:Name="ChannelLoginHint" Style="{StaticResource Note}" Margin="0,6,0,0" Text="本质区别：不注入任何 Mod 或加载器，以原版客户端连入当前区服，但进图前仍需通过官服渠道完成一次登录验证；若验证受阻或被弹窗卡住，可开启此项。"/>
+              <CheckBox x:Name="ChannelLogin" Margin="0,9,0,0" Content="启用区服直连模式（跳过原平台登录校验）" ToolTip="使用区服一次性票据直接进入游戏，无需通过 TapTap / B 站 / Steam 平台登录弹窗。B 站与 Steam 客户端将自动开启。" AutomationProperties.Name="启用区服直连模式"/>
+              <TextBlock x:Name="ChannelLoginHint" Style="{StaticResource Note}" Margin="0,6,0,0" Text="选择 TapTap / B 站 / Steam 游戏目录后会自动匹配推荐方式；可点击「检查客户端版本」核对安装完整性。"/>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
               <DockPanel>
                 <Button x:Name="ModProject" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="上游项目 ↗" Padding="4,1" FontSize="11.5"/>
                 <TextBlock Text="游戏内扩展（可选）" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
               </DockPanel>
-              <TextBlock Style="{StaticResource Note}" Margin="0,5,0,9" Text="安装区服指南与小游戏目录（overfiled-mod），进图后按 Alt+9 输入 ofcatalog 即可查看。"/>
+              <TextBlock Style="{StaticResource Note}" Margin="0,5,0,9" Text="安装区服指南与小游戏目录扩展（overfiled-mod），进入场景后按 Alt+9 输入 ofcatalog 即可查看。"/>
               <WrapPanel><Button x:Name="InstallMod" Content="在线安装" Margin="0,0,8,0" Padding="12,6" FontSize="12.5"/><Button x:Name="LocalMod" Style="{StaticResource Secondary}" Content="本地 ZIP 安装" Padding="12,6" FontSize="12.5" MinHeight="30"/></WrapPanel>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
@@ -310,19 +310,19 @@
               </StackPanel></Expander>
               <Border Height="1" Background="#E6EEE9" Margin="0,10"/>
               <Expander Header="本机副本管理"><StackPanel Margin="0,6,0,0">
-                <TextBlock Style="{StaticResource Note}" Margin="0,0,0,8" Text="仅清除本机创建的隔离副本与连接设置，不改动原版游戏，也不影响服务器上的角色存档。"/>
+                <TextBlock Style="{StaticResource Note}" Margin="0,0,0,8" Text="仅清理本机生成的隔离副本与连接配置，不改动原版游戏目录，也不影响保存在区服上的角色存档。"/>
                 <Button x:Name="ClearWork" Style="{StaticResource Danger}" Content="清除本机游戏副本" HorizontalAlignment="Left"/>
               </StackPanel></Expander>
             </StackPanel></Border>
           </StackPanel>
           <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
             <TextBlock Text="使用帮助" FontSize="26" FontWeight="SemiBold" Foreground="#162A24" Margin="0,0,0,12"/>
-            <Expander x:Name="HelpAccount" Header="如何连接区服和注册？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="填写服主提供的域名或 IP（可附端口，默认 18443）。状态变为绿色「在线」后，已有账号直接登录，首次游玩切换到「注册」。&#10;&#10;区服账号与官服账号完全独立：账号为 3–40 位汉字、字母、数字或 _ . -，密码为 8–128 个字符；角色名全服唯一（输入后自动连服查重，留空由区服自动分配）。新角色首次进图前可确认角色名并设置生日。"/></Expander>
-            <Expander x:Name="HelpGame" Header="原游戏目录和副本位置怎么选？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="支持将单文件启动器直接放入原游戏目录运行（自动识别目录），也可放在其他位置后在「设置 → 游戏客户端」选择 TapTap / B 站 / Steam 安装目录，并点「检查客户端版本」。&#10;&#10;启动器会用硬链接在独立子目录创建隔离副本，绝不修改官服原文件。与原游戏在同一磁盘分区时，「副本存放位置」留空即可；想玩官服直接从原渠道启动。"/></Expander>
-            <Expander x:Name="HelpLaunch" Header="「跳过官服渠道验证」开启与关闭的本质区别？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="两种方式连入的都是当前所选区服，本质区别在于「是否注入加载器」与「是否需要走一次官服渠道验证」：&#10;&#10;• 关闭（默认，纯净无 Mod）：不安装任何 Mod 或加载器，启动原版客户端，但进图前仍会触发原渠道的官服登录验证；任何渠道（含 TapTap）若在验证环节卡住或无法通过，均可改为开启。&#10;• 开启（加载器直连）：向隔离副本安装 MelonLoader 与离线预置的 Cpp2IL 组件，无需访问 GitHub，完全绕过 TapTap / B 站 / Steam 官服验证直接进图；首次开启需安装 64 位 .NET 6.0+ 桌面运行时并等待约 1–3 分钟生成运行环境（若杀毒软件误报拦截 Cpp2IL.exe，请将工作目录加入白名单）。"/></Expander>
-            <Expander x:Name="HelpImport" Header="怎样继承已有存档？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="仅限新账号首次进图前使用。先注册并登录区服账号，点击「继承已有存档」，选择全进度备份工具导出的 ZIP、snapshot.json 或备份目录。&#10;&#10;在预览界面核对 UID、角色名与物品进度后再确认导入；首次进图前可随时在同一窗口撤销。建议保留原备份文件。"/></Expander>
-            <Expander x:Name="HelpTrust" Header="出现证书提示怎么处理？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="使用受信任公有证书的区服会自动通过验证。若区服使用私有证书，请通过其他可信渠道向服主核对完整 SHA-256 指纹，输入末 8 位确认；也可以在「设置 → 连接与证书」导入服主提供的 CA 文件。"/></Expander>
-            <Expander x:Name="HelpIssues" Header="连不上、忘记密码或黑屏怎么办？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="连不上时请核对域名与端口，在「设置 → 连接与证书」测试连接并向服主确认区服已开放；图形验证码过期请点「换一张」。&#10;&#10;记得当前密码可在登录页点「修改密码」，忘记密码请联系管理员重置。进图若出现黑屏，退出游戏后在「设置 → 游戏显示模式」切换为窗口模式，保存后重试。"/></Expander>
+            <Expander x:Name="HelpAccount" Header="如何连接区服并注册账号？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="在「服务器地址」填写服主提供的域名或 IP（默认端口 18443，非默认端口请填 域名:端口）。下方指示灯变为绿色「在线」后，老玩家直接登录，新玩家切换到「注册」。&#10;&#10;区服账号与原平台账号相互独立：账号长度为 3–40 位（支持汉字、字母、数字及 _ . -），密码为 8–128 位字符；角色名全服唯一，输入时会自动连服查重，留空则由区服自动生成。首次进图前可确认队长昵称并设置生日。"/></Expander>
+            <Expander x:Name="HelpGame" Header="TapTap / B 站 / Steam 三端目录怎么选？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="支持直接将单文件登陆器放入原游戏目录运行（自动识别），也可放在任意目录后在「设置 → 游戏客户端」选择 TapTap、B 站或 Steam 的游戏安装目录（或对应启动器游戏库），点击「检查客户端版本」即可核对。&#10;&#10;登陆器通过同分区 NTFS 硬链接在独立子目录创建隔离副本，不会修改原版客户端文件。与原游戏在同一磁盘分区时，「副本存放位置」留空即可。"/></Expander>
+            <Expander x:Name="HelpLaunch" Header="「原版登录」与「区服直连模式」有什么区别？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="两种方式进入的都是当前所选区服，区别仅在于是否加载内置直连组件：&#10;&#10;• 原版登录（TapTap 默认）：不注入任何加载器或模块，启动纯净客户端；在标题画面完成一次 TapTap 登录后即可接入区服。若遇到平台弹窗异常，也可手动勾选直连模式。&#10;• 区服直连（B 站 / Steam 自动开启）：使用内置 MelonLoader 与离线预置的解析组件，无需访问外部代码托管站，跳过原平台启动器登录校验并直接进图。首次开启需本机已安装 64 位 .NET 6.0+ 桌面运行时，并等待约 1–3 分钟完成本地初始化（若安全软件拦截 Cpp2IL.exe，请将副本目录加入白名单）。"/></Expander>
+            <Expander x:Name="HelpImport" Header="怎样导入或继承已有存档？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="仅限新账号首次进入场景前使用。请先注册并登录区服账号，点击「继承已有存档」，选择全进度备份工具导出的 ZIP、snapshot.json 或备份目录。&#10;&#10;在预览窗口核对 UID、角色名、探索员与物品无误后再确认导入；首次进入场景前可随时在同一窗口撤销导入。建议妥善保留原始备份文件。"/></Expander>
+            <Expander x:Name="HelpTrust" Header="出现证书核对提示怎么处理？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="使用受信任公有证书的区服会自动完成校验。若区服使用自签私有证书，请通过群公告等可信渠道向服主核对完整 SHA-256 指纹，输入指纹末 8 位确认；也可在「设置 → 连接与证书」直接导入服主提供的 PEM/CRT 证书文件。"/></Expander>
+            <Expander x:Name="HelpIssues" Header="连不上区服、忘记密码或黑屏怎么排查？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="连不上区服时，请核对域名与端口，在「设置 → 连接与证书」点击「测试区服连接」并确认区服已开放；图形验证码失效请点「换一张」。&#10;&#10;记得旧密码可在登录页点「修改密码」，忘记密码请联系服主管理员重置。若启动游戏出现黑屏，先退出游戏，在「设置 → 游戏显示模式」切换为「窗口模式（1280 × 720，黑屏恢复）」，保存后重试。"/></Expander>
           </StackPanel>
         </Grid>
       </ScrollViewer>

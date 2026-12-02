@@ -80,14 +80,17 @@ def build(repo, output, *, artwork, server_checkout=None):
         for name in ("prepare_client.py","native_launch.py","channel_policy.py"):
             local=repo/"client_tools"/name
             if local.is_file():entries["client_tools/"+name]=(local,None)
-        entries["client_tools/channel_login/OFChannelLogin.dll"]=(repo/"client_tools/channel_login/OFChannelLogin.dll",None)
+        entries["client_tools/channel_login/OFChannelLogin.dll"]=(
+            repo/"client_tools/channel_login/OFChannelLogin.dll",
+            "fb9d6c287a197db3daf7205d184c1879c96c4c327dfa24488f30d1851034e100",
+        )
+        entries["client_tools/channel_login/ChannelLoginMod.cs"]=(repo/"client_tools/channel_login/ChannelLoginMod.cs",None)
+        entries["client_tools/channel_login/OFChannelLogin.csproj"]=(repo/"client_tools/channel_login/OFChannelLogin.csproj",None)
         entries["client_tools/channel_login/MelonLoader.x64.zip"]=(repo/"client_tools/channel_login/MelonLoader.x64.zip",None)
         entries["client_tools/channel_login/Il2CppGeneratorOffline.zip"]=(
             repo/"client_tools/channel_login/Il2CppGeneratorOffline.zip",
             "627009ed3746f11289e8f0c845d6c4b1a319cadcf185b1c96666473de8145de4",
         )
-        entries["client_tools/channel_login/ChannelLoginMod.cs"]=(repo/"client_tools/channel_login/ChannelLoginMod.cs",None)
-        entries["client_tools/channel_login/OFChannelLogin.csproj"]=(repo/"client_tools/channel_login/OFChannelLogin.csproj",None)
         entries["client_tools/interop_gen/OFInteropGen.cs"]=(repo/"client_tools/interop_gen/OFInteropGen.cs",None)
         entries["client_tools/interop_gen/OFInteropGen.csproj"]=(repo/"client_tools/interop_gen/OFInteropGen.csproj",None)
         root_cert = "client_tools/certificates/sectigo-public-server-r46.crt"
@@ -97,16 +100,15 @@ def build(repo, output, *, artwork, server_checkout=None):
         server=checkout/SERVER
         for key in ("of.py","LICENSE-of-ps.txt"):
             entries[SERVER+"/"+key]=(server/key,None)
-        for path in [*(server/"app").rglob("*.py"), *(server/"app/client_builds").glob("*.json"), server/"app/notice_jpeg.ps1"]:
+        # Server data tables beside the modules (for example steam_recruit_catalog.json) are runtime inputs.
+        for path in [*(server/"app").rglob("*.py"), *(server/"app").glob("*.json"),
+                     *(server/"app/client_builds").glob("*.json"), server/"app/notice_jpeg.ps1"]:
             if "__pycache__" not in path.parts:
                 entries[path.relative_to(checkout).as_posix()]=(path,None)
+        entries[SERVER+"/app/channel_policy.py"]=entries["client_tools/channel_policy.py"]
         for name, record in records.items():
             if name.startswith(("resources/","runtime-win64/","vendor/common/","vendor/win64/")) or name==SERVER_TEMPLATE:
                 entries[SERVER+"/"+name]=(inputs.local_path(server,name),record["sha256"])
-        # Launcher-owned server channel policy and dispatch response overrides.
-        for name in ("game_dispatch.py","channel_policy.py"):
-            local=repo/"server_patch/OverField-Server/app"/name
-            if local.is_file():entries["OverField-Server/app/"+name]=(local,None)
         target=temp/"player.zip"
         per_file={}
         with zipfile.ZipFile(target,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=6) as archive:

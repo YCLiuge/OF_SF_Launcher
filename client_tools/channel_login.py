@@ -22,10 +22,18 @@ MELONLOADER_URL = "https://github.com/LavaGang/MelonLoader/releases/download/v0.
 MELONLOADER_SHA256 = "5b2b2f3d1cd42b59ec886c5bdc2663edae87a0097a4f4a8f58c0965a99dda416"
 OFFLINE_GEN_SHA256 = "627009ed3746f11289e8f0c845d6c4b1a319cadcf185b1c96666473de8145de4"
 VERSION_DLL_SHA256 = "0ce7a4e530c7f83f172a2c44aed45eedb3bdcf06b83760f143a0fba6885fa929"
-MOD_SHA256 = "64431c7f6b0ea7104959a4499bcfc83c5161eb76dea3f058a091d7b4caa04f2c"
+MOD_SHA256 = "fb9d6c287a197db3daf7205d184c1879c96c4c327dfa24488f30d1851034e100"
 LEGACY_MOD_SHA256 = (
     "7366d7a4b3804602c3ebadcc4422c26561df5cfd6c2c6ffd0d65c19adb7c7669",  # r14
     "5f7c04f9b70a0a815f4939b227b0d5e10fa855c88435f604ae1753425e17ea93",  # r15
+    "64431c7f6b0ea7104959a4499bcfc83c5161eb76dea3f058a091d7b4caa04f2c",  # initial r16 build
+    "337dbbec7821f5e944d980b23a9c9c57fcd1bdaab7e84fc4225c4bc13cd4d490",  # local launch ticket build
+    "96f94800ea7137bf10c426bb791141444f8c261ab7523b2a85a25e69ad215b04",  # player initialization candidate
+    "d7be83b97e68c3b6f172cd1725f181bdfe969079e091c2c6b512e250678fce31",  # TapTap-only candidate
+    "57b223496baceb560d62116b6f1af8cffcbe4206d6d6dbda1cbb894c9a043e9a",  # r16 v1.0.2 candidate
+    "629dbd609524be152307700dc6dcf1d8707481052505b873543e9e533840fbb8",  # r16 v1.0.3a candidate
+    "8a5f1f7c645fb5efe498b9abe5f60608b5098270c6771332ef05b056fbf104a9",  # r16 v1.0.3b candidate
+    "f87e0e7bd1ecfb53405a5d9fdeb28f9aab0d6aded2283359bce1bcda40ce7368",  # r16 v1.0.4 candidate
 )
 CPP2IL_SHA256 = "663fb432433b4371fd1ee0ebc321a8fff2a9aac5ac4230c843f9e03ddee4e04c"
 CPP2IL_SCRS_SHA256 = "2cc4f8c66541f18b4daed5410149ee7859c3190454d30bda5ccd0895d2989ee6"
@@ -62,15 +70,15 @@ OFFLINE_UNITYENGINE_CFG = (
 DEFAULT_LOADER_CFG = LEGACY_LOADER_CFG + OFFLINE_UNITYENGINE_CFG
 
 AV_BLOCKED_MSG = (
-    "安全软件拦截或删除了 Cpp2IL.exe（Mod 注入所需的反编译组件）。"
-    "请将游戏工作目录加入 Windows 安全中心或第三方杀毒软件白名单后重试，"
-    "或在「设置 → 渠道登录方式」取消勾选以纯净无 Mod 模式启动。"
+    "安全软件拦截或删除了 Cpp2IL.exe（区服直连与 Mod 加载所需的本地解析组件）。"
+    "请将游戏副本所在目录加入 Windows 安全中心或第三方杀毒软件白名单后重试；"
+    "若使用 TapTap 客户端，也可在「设置 → 渠道登录方式」取消勾选直连模式，改用原版登录方式进入。"
 )
 
 DOTNET_MISSING_MSG = (
-    "未检测到 64 位 .NET 6.0 或更高版本桌面运行时（MelonLoader 注入必需组件）。"
-    "请先安装 Microsoft .NET Desktop Runtime (x64) 6.0+ 后重试，"
-    "或在「设置 → 渠道登录方式」取消勾选以纯净无 Mod 模式启动。"
+    "未检测到 64 位 .NET 6.0 或更高版本桌面运行时（区服直连与 MelonLoader 必需组件）。"
+    "请先安装 Microsoft .NET Desktop Runtime (x64) 6.0+ 后重试；"
+    "若使用 TapTap 客户端，也可在「设置 → 渠道登录方式」取消勾选直连模式，改用原版登录方式进入。"
 )
 
 
@@ -636,10 +644,10 @@ def remove_default(client):
     if any(_has_files(client / name) for name in ("Mods", "Plugins", "UserLibs")):
         return removed
     version = client / "version.dll"
-    if version.is_file() and digest(version) == VERSION_DLL_SHA256:
-        _make_writable(version)
-        version.unlink(missing_ok=True)
-        removed = True
+    if not removed or not version.is_file() or digest(version) != VERSION_DLL_SHA256:
+        return removed
+    _make_writable(version)
+    version.unlink(missing_ok=True)
     melon_dir = client / "MelonLoader"
     if melon_dir.is_dir() and not melon_dir.is_symlink():
         _rmtree_best_effort(melon_dir)

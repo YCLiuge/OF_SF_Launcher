@@ -32,9 +32,8 @@ namespace OfSfPlayer {
         string caOverride="", verifiedInput="", proof="", challenge="", purpose="", pending="";
         Data connection, session;
         readonly RealmAccounts accounts;
-        bool filling, changingPassword;
-        bool channelLoginManual, syncingChannel;
-        string shownRealm="",filledUser="";
+        bool filling, changingPassword, syncingChannel, channelLoginManual;
+        string shownRealm="",filledUser="",lastDetectedChannel="";
         string probedEndpoint="",probedCa="";
         bool probedNicknameCheck,nicknameBlocked;
         DateTime playUntil, importUntil;
@@ -72,9 +71,9 @@ namespace OfSfPlayer {
             Click("Primary",()=>Run(changingPassword?"change-password":pending!=""?pending:registering?"register":"play"));
             Click("Forgot",()=>Status("请联系管理员修改密码"));
             Click("ChangePassword",()=>{SetMode(false,true);SetPasswordMode(!changingPassword);});
-            C<CheckBox>("ChannelLogin").Checked+=delegate{if(!syncingChannel&&!filling)channelLoginManual=true;UpdateChannelHint();};
-            C<CheckBox>("ChannelLogin").Unchecked+=delegate{if(!syncingChannel&&!filling)channelLoginManual=true;UpdateChannelHint();};
-            C<TextBox>("Source").TextChanged+=delegate{if(!filling&&!syncingChannel)SyncChannelForSource();};
+            C<CheckBox>("ChannelLogin").Checked+=delegate{if(!syncingChannel){channelLoginManual=true;UpdateChannelHint();}};
+            C<CheckBox>("ChannelLogin").Unchecked+=delegate{if(!syncingChannel){channelLoginManual=true;UpdateChannelHint();}};
+            C<TextBox>("Source").TextChanged+=delegate{OnSourceChanged();};
             C<CheckBox>("Remember").Unchecked+=delegate{
                 if(!filling){
                     try{
@@ -124,45 +123,98 @@ namespace OfSfPlayer {
             text.Foreground=Brush(isError?"#9A2F26":"#284B3E");
             box.Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
         }
-        static string DetectChannel(string src){
-            if(String.IsNullOrEmpty(src))return "";
+        static string ChannelFromDir(string dir){
             try{
-                string verFile=Path.Combine(src,"version");
+                string verFile=Path.Combine(dir,"version");
                 if(File.Exists(verFile)){
                     string v=File.ReadAllText(verFile,Encoding.UTF8).Trim();
                     if(v=="2026-10-21-14-06-13")return "bilibili";
                     if(v=="2026-10-24-12-00-58")return "steam";
                     if(v=="2026-10-21-14-05-50")return "taptap";
                 }
-                if(File.Exists(Path.Combine(src,"steamapps","appmanifest_3879660.acf"))||
-                   File.Exists(Path.Combine(src,"appmanifest_3879660.acf")))return "steam";
             }catch(Exception){}
             return "";
         }
-        void SyncChannelForSource(){
-            if(channelLoginManual){UpdateChannelHint();return;}
+        static string DetectChannel(string src){
+            if(String.IsNullOrEmpty(src)||!Directory.Exists(src))return "";
+            string direct=ChannelFromDir(src);
+            if(direct!="")return direct;
+            var candidates=new List<string>{
+                Path.Combine(src,"PC Games","176228"),
+                Path.Combine(src,"176228"),
+                Path.Combine(src,"steamapps","common","OverField"),
+                Path.Combine(src,"common","OverField"),
+                Path.Combine(src,"OverField"),
+                Path.Combine(src,"install")
+            };
+            foreach(var rel in new[]{Path.Combine("Data","download","games"),Path.Combine("download","games"),"games",""}){
+                string gamesDir=rel==""?src:Path.Combine(src,rel);
+                if(!Directory.Exists(gamesDir))continue;
+                try{
+                    foreach(var sub in Directory.EnumerateDirectories(gamesDir)){
+                        string leaf=Path.GetFileName(sub);
+                        bool numeric=leaf.Length>0;
+                        foreach(char c in leaf)if(c<'0'||c>'9'){numeric=false;break;}
+                        if(numeric)candidates.Add(Path.Combine(sub,"install"));
+                    }
+                }catch(Exception){}
+            }
+            string found="";
+            foreach(var candidate in candidates){
+                string ch=ChannelFromDir(candidate);
+                if(ch=="")continue;
+                if(found!=""&&found!=ch)return "";
+                found=ch;
+            }
+            return found;
+        }
+        void OnSourceChanged(){
+            if(syncingChannel)return;
             string ch=DetectChannel(TextOf("Source"));
-            if(ch=="bilibili"||ch=="steam"){
-                syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=true;}finally{syncingChannel=false;}
-            }else if(ch=="taptap"){
-                syncingChannel=true;try{C<CheckBox>("ChannelLogin").IsChecked=false;}finally{syncingChannel=false;}
+            if(lastDetectedChannel!=""&&ch!=""&&ch!=lastDetectedChannel)
+                channelLoginManual=false;
+            if(ch!="")lastDetectedChannel=ch;
+            if(!channelLoginManual){
+                syncingChannel=true;
+                try{C<CheckBox>("ChannelLogin").IsChecked=(ch=="bilibili"||ch=="steam");}
+                finally{syncingChannel=false;}
             }
             UpdateChannelHint();
         }
         void UpdateChannelHint(){
-            bool on=C<CheckBox>("ChannelLogin").IsChecked==true;
             string ch=DetectChannel(TextOf("Source"));
-            bool nonTap=ch=="bilibili"||ch=="steam";
-            C<Border>("ChannelBadge").Background=Brush(on?"#FDF3E1":nonTap?"#FDEEEC":"#E6F3EC");
-            C<TextBlock>("ChannelBadgeText").Text=on?"加载器直连":nonTap?"建议开启直连":"纯净无 Mod";
-            C<TextBlock>("ChannelBadgeText").Foreground=Brush(on?"#9C5E14":nonTap?"#9A2F26":"#176953");
-            C<TextBlock>("ChannelLoginHint").Text=on
-                ?(nonTap
-                    ?"当前为 B 站 / Steam 客户端：已启用加载器直连模块，跳过原渠道启动器验证直接以区服账号进图；首次启动需约 1–3 分钟初始化环境。"
-                    :"本质区别：向隔离副本安装 MelonLoader 与直连模块，完全跳过 TapTap / B 站 / Steam 官服渠道验证，直接用区服账号进图；首次启动需约 1–3 分钟初始化环境。")
-                :(nonTap
-                    ?"注意：B 站 / Steam 客户端未启用直连模块时无法脱离原渠道启动器独立登录，可能出现「服务器连接失败」，建议勾选此项。"
-                    :"本质区别：不注入任何 Mod 或加载器，以原版客户端连入当前区服，但进图前仍需通过官服渠道完成一次登录验证；若验证受阻或被弹窗卡住，可开启此项。");
+            bool direct=C<CheckBox>("ChannelLogin").IsChecked==true;
+            var badge=C<TextBlock>("ChannelBadgeText");
+            var hint=C<TextBlock>("ChannelLoginHint");
+            bool warn=!direct&&(ch=="bilibili"||ch=="steam");
+            C<Border>("ChannelBadge").Background=Brush(warn?"#FDF3E1":"#E6F3EC");
+            badge.Foreground=Brush(warn?"#9C5E14":"#176953");
+            switch(ch){
+                case "taptap":
+                    badge.Text=direct?"TapTap · 区服直连":"TapTap · 原版登录";
+                    hint.Text=direct
+                        ?"已启用区服直连：跳过 TapTap 平台登录弹窗直接进入区服（首次准备约需 1–3 分钟初始化本地运行环境）。"
+                        :"默认使用原版登录（无加载器注入）：启动后完成一次 TapTap 登录，点击标题画面即可进入区服；若登录弹窗受阻可勾选上方直连模式。";
+                    break;
+                case "bilibili":
+                    badge.Text=direct?"B 站 · 区服直连":"B 站 · 需开启直连";
+                    hint.Text=direct
+                        ?"已识别 B 站客户端并启用区服直连：无需打开 B 站原启动器即可直接进入区服（首次准备约需 1–3 分钟初始化本地运行环境）。"
+                        :"提示：B 站客户端无法脱离原平台启动器完成登录校验，请勾选上方「启用区服直连模式」后再进入游戏。";
+                    break;
+                case "steam":
+                    badge.Text=direct?"Steam · 区服直连":"Steam · 需开启直连";
+                    hint.Text=direct
+                        ?"已识别 Steam 客户端并启用区服直连：自动重定向资源连接并跳过 Steam 校验直接进入区服（首次准备约需 1–3 分钟初始化本地运行环境）。"
+                        :"提示：Steam 客户端需通过内置直连组件重定向连接并跳过平台校验，请勾选上方「启用区服直连模式」后再进入游戏。";
+                    break;
+                default:
+                    badge.Text=direct?"区服直连":"待检查";
+                    hint.Text=direct
+                        ?"已勾选区服直连模式。请先选择 TapTap / B 站 / Steam 原版游戏目录，并可点击「检查客户端版本」核对文件。"
+                        :"选择 TapTap / B 站 / Steam 游戏目录后会自动匹配推荐方式；可点击「检查客户端版本」核对安装完整性。";
+                    break;
+            }
         }
         void SetNicknameStatus(string text,string color){
             var label=C<TextBlock>("NicknameStatus");
@@ -435,6 +487,7 @@ namespace OfSfPlayer {
                     channelLoginManual=Flag(saved,"channelLoginManual");
                     bool channelLogin=Flag(saved,"channelLogin");
                     string detected=DetectChannel(TextOf("Source"));
+                    lastDetectedChannel=detected;
                     if(!channelLoginManual&&(detected=="bilibili"||detected=="steam")){
                         channelLogin=true;
                     }else if(!saved.ContainsKey("channelLogin")){
@@ -461,10 +514,13 @@ namespace OfSfPlayer {
                     }
                 }
             }
-            if(TextOf("Source")=="")foreach(var drive in DriveInfo.GetDrives()){
-                if(drive.DriveType!=DriveType.Fixed)continue;
-                var src=Path.Combine(drive.Name,@"TapTap\PC Games\176228");
-                if(File.Exists(Path.Combine(src,"launcher.exe"))){C<TextBox>("Source").Text=src;break;}
+            if(TextOf("Source")=="")foreach(var rel in new[]{@"TapTap\PC Games\176228",@"Steam\steamapps\common\OverField",@"Program Files (x86)\Steam\steamapps\common\OverField"}){
+                foreach(var drive in DriveInfo.GetDrives()){
+                    if(drive.DriveType!=DriveType.Fixed)continue;
+                    var src=Path.Combine(drive.Name,rel);
+                    if(File.Exists(Path.Combine(src,"launcher.exe"))&&ChannelFromDir(src)!=""){C<TextBox>("Source").Text=src;break;}
+                }
+                if(TextOf("Source")!="")break;
             }
         }
         Data LegacyPreset(){
@@ -480,7 +536,7 @@ namespace OfSfPlayer {
         }
         void Browse(string id){
             using(var box=new Forms.FolderBrowserDialog()){
-                box.Description=id=="Source"?"选择游戏安装目录或渠道启动器目录":"选择私服工作目录";
+                box.Description=id=="Source"?"选择游戏安装目录或渠道游戏库":"选择副本存放目录（需与原游戏同一分区）";
                 if(Directory.Exists(TextOf(id)))box.SelectedPath=TextOf(id);
                 if(box.ShowDialog(new DialogOwner(this))==Forms.DialogResult.OK)C<TextBox>(id).Text=box.SelectedPath;
             }
@@ -528,7 +584,7 @@ namespace OfSfPlayer {
         }
         internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);else if(mode=="help")ShowHelp(true);}
         internal bool Check(){
-            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<CheckBox>("ChannelLogin")!=null&&OfSfImport.ImportWindow.CheckLayout();
+            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<CheckBox>("ChannelLogin")!=null&&C<TextBlock>("ChannelLoginHint")!=null&&OfSfImport.ImportWindow.CheckLayout();
         }
     }
 

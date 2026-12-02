@@ -86,6 +86,41 @@ class LauncherProbe {
         Console.WriteLine("PASS help on three forms, F1/Escape, preserved input, compact/wide layout and visible actions");
     }
     static string Status(){return UI<TextBlock>("Status").Text;}
+    static void NativeChannelSettings(string dir){
+        var source=UI<TextBox>("Source");
+        var toggle=UI<CheckBox>("ChannelLogin");
+        Assert(toggle!=null,"channel login toggle restored");
+        string selected=source.Text;
+        bool initialChecked=toggle.IsChecked==true;
+        string fixture=Path.Combine(dir,"launcher-channel-test");
+        Directory.CreateDirectory(fixture);
+        var samples=new[]{
+            new[]{"2026-10-21-14-05-50","false","TapTap · 原版登录","原版登录"},
+            new[]{"2026-10-21-14-06-13","true","B 站 · 区服直连","B 站"},
+            new[]{"2026-10-24-12-00-58","true","Steam · 区服直连","Steam"},
+            new[]{"2026-10-24-12-00-59","false","待检查","检查客户端版本"}
+        };
+        for(int i=0;i<samples.Length;i++){
+            string client=Path.Combine(fixture,i.ToString());
+            Directory.CreateDirectory(client);
+            File.WriteAllText(Path.Combine(client,"version"),samples[i][0]);
+            source.Text=client;Pump();
+            Assert((toggle.IsChecked==true).ToString().ToLowerInvariant()==samples[i][1],"auto channel toggle "+samples[i][2]);
+            Assert(UI<TextBlock>("ChannelBadgeText").Text==samples[i][2],"channel badge "+samples[i][2]+": "+UI<TextBlock>("ChannelBadgeText").Text);
+            Assert(UI<TextBlock>("ChannelLoginHint").Text.Contains(samples[i][3]),"channel hint "+samples[i][2]);
+        }
+        // Switching back to BiliBili and manually unchecking warns clearly; switching to TapTap resets smart default.
+        source.Text=Path.Combine(fixture,"1");Pump();
+        toggle.IsChecked=false;Pump();
+        Assert(UI<TextBlock>("ChannelBadgeText").Text=="B 站 · 需开启直连","manual uncheck warning on BiliBili");
+        var manualCfg=(System.Collections.IDictionary)type.GetMethod("Config",P).Invoke(page,null);
+        Assert((bool)manualCfg["channelLogin"]==false&&(bool)manualCfg["channelLoginManual"]==true,"manual toggle recorded in Config");
+        source.Text=Path.Combine(fixture,"0");Pump();
+        Assert(toggle.IsChecked==false&&UI<TextBlock>("ChannelBadgeText").Text=="TapTap · 原版登录","switching channel resets smart default");
+        source.Text=Path.Combine(fixture,"2");Pump();
+        Assert(toggle.IsChecked==true&&UI<TextBlock>("ChannelBadgeText").Text=="Steam · 区服直连","switching to Steam auto-enables direct mode");
+        source.Text=selected;toggle.IsChecked=initialChecked;Pump();
+    }
     [STAThread] static int Main(string[] args){
         var app=new Application();app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
         string dir=AppDomain.CurrentDomain.BaseDirectory;
@@ -116,12 +151,7 @@ class LauncherProbe {
             endpoint.Text=savedEndpoint;
             Click("Options");Assert(UI<StackPanel>("SettingsPanel").IsVisible,"settings");
             Assert(UI<Button>("InstallMod").IsVisible&&UI<Button>("LocalMod").IsVisible,"online and local mod installation");
-            var channelLogin=UI<CheckBox>("ChannelLogin");
-            Assert(channelLogin!=null&&channelLogin.IsChecked!=true,"channel login opt-in default");
-            channelLogin.IsChecked=true;
-            var channelConfig=(System.Collections.IDictionary)page.GetType().GetMethod("Config",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(page,null);
-            Assert(channelConfig["channelLogin"] is bool&&(bool)channelConfig["channelLogin"],"channel login setting passed to launcher");
-            channelLogin.IsChecked=false;
+            NativeChannelSettings(dir);
             var display=UI<ComboBox>("DisplayMode");
             Assert(display.Items.Count==3&&((ComboBoxItem)display.SelectedItem).Tag.ToString()=="game","legacy display default");
             display.SelectedIndex=2;

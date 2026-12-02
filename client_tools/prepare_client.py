@@ -121,7 +121,7 @@ class RecognizedChannelError(ValueError):
 
 def verify_retail(source, *, settings=True):
     if settings and plain_path(source/".of-private-client.json").is_file():
-        raise ValueError("这是登陆器创建的私服客户端副本，请选择官服原游戏安装目录。")
+        raise ValueError("这是登陆器创建的隔离客户端副本，请选择原版游戏安装目录。")
     record = record_for_source(source, settings=settings)
     if record is not None:
         if for_build(record["build"]) is None:
@@ -287,7 +287,7 @@ def compact_space(source, home, inputs, config):
     try:
         os.link(bundle, probe)
     except OSError as error:
-        raise ValueError("轻量补丁需要在原游戏同卷、支持硬链接的目录中运行。请选择同盘私服目录。") from error
+        raise ValueError("轻量补丁需要在原游戏同卷、支持硬链接的目录中运行。请选择与原游戏同一磁盘分区的工作目录。") from error
     else:
         probe.unlink()
     partial = home / ".client-preparing"
@@ -344,13 +344,13 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
             or json.loads((dest/".of-private-client.json").read_bytes()).get("instance")!=old.get("instance")):
             raise ValueError("现有 Client 目录不属于这份配置，请为此客户端选择独立位置。")
         if sha(dest/"launcher.exe")!=source_launcher or sha(dest/"GameAssembly.dll")!=source_assembly:
-            raise ValueError("私服副本的原版程序已经变更。")
+            raise ValueError("隔离副本的核心执行文件已变更，请重新准备游戏副本。")
         app_info=dest/"launcher_Data/app.info"
         app_bytes=app_info.read_bytes()
         expected_info=private_app_info(src)
         if app_bytes!=expected_info:
             if app_bytes!=expected_info.replace(b"\n",b"\r\n"):
-                raise ValueError("私服副本的 app.info 已由其他程序修改。")
+                raise ValueError("隔离副本的 app.info 已被其他程序修改。")
             replacement=app_info.with_name(".app.info.new")
             replacement.write_bytes(expected_info)
             os.replace(replacement,app_info)
@@ -382,7 +382,7 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
             sync_owner_layout(dest,old)
             return old
         if checksum!=old.get("sha256"):
-            raise ValueError("私服副本的配置已由其他程序修改。")
+            raise ValueError("隔离副本的区服配置已被其他程序修改。")
         if endpoint!=old.get("url") or old.get("layout")!=3:
             baseline_file=settings_source()
             staged_hash=sha(stage) if stage.is_file() else None
@@ -405,7 +405,7 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
                 if item.exists():
                     reserved.mkdir(parents=True,exist_ok=True)
                     if (reserved/name).exists():
-                        raise ValueError("私服缓存迁移目标已存在，请先检查 State/previous-channel-cache。")
+                        raise ValueError("旧渠道缓存迁移目标已存在，请先检查 State/previous-channel-cache。")
                     os.replace(item,reserved/name)
             old["freshSdkCache"]=True
             save(meta_path,old)
