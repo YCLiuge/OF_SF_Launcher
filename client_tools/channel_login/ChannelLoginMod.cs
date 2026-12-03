@@ -6,7 +6,7 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OFChannelLogin.ChannelLoginMod), "OF Channel Login", "1.0.6", "OF_SF")]
+[assembly: MelonInfo(typeof(OFChannelLogin.ChannelLoginMod), "OF Channel Login", "1.0.7", "OF_SF")]
 [assembly: MelonPlatformDomain(MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP)]
 
 namespace OFChannelLogin
@@ -61,16 +61,25 @@ namespace OFChannelLogin
         private static MethodInfo? _hotUpdateAccept;
         private static bool _hotUpdateConfirmed;
 
+        private const long TapTapQuickSdkTimeoutMs = 3500;
+        private const int MaxAutoRetries = 5;
+        private const long AutoRetryDelayMs = 1000;
+
         private static object? _ui;
+        private static object? _callbackUi;
         private static object? _sdk;
         private static bool _usedMainSdk;
         private static bool _applied;
         private static bool _callbackSent;
+        private static bool _notifyingLogin;
         private static bool _gatewayStarted;
         private static bool _entering;
         private static bool _installed;
         private static int _bgSyncFrames;
-        private static int _readyFrames;
+        private static long _readyAtMs;
+        private static int _autoRetryCount;
+        private static long _nextAutoRetryAtMs;
+        private static long _nextLoginCallbackAtMs;
         private static string _lastGateIp = "";
         private static ushort _lastGatePort;
         private static string _lastLogIp = "";
@@ -382,9 +391,20 @@ namespace OFChannelLogin
             return _sdk;
         }
 
+        private static void RefreshSdkCredentials(object handler, object? sdk, bool markInit)
+        {
+            if (sdk != null)
+            {
+                if (_uid?.CanWrite == true) _uid.SetValue(sdk, _slot);
+                if (_token?.CanWrite == true) _token.SetValue(sdk, _ticket);
+                if (_userName?.CanWrite == true) _userName.SetValue(sdk, _nickname);
+                if (markInit && _isInit?.CanWrite == true) _isInit.SetValue(sdk, true);
+            }
+            if (_lastUid?.CanWrite == true) _lastUid.SetValue(handler, _slot);
+        }
+
         private static bool Apply()
         {
-            if (_applied) return true;
             object? handler = null;
             try { handler = _handlerInstance.GetValue(null); }
             catch (Exception) { }
@@ -392,23 +412,28 @@ namespace OFChannelLogin
             try
             {
                 var sdk = MainSdk(handler);
+                if (_applied)
+                {
+                    RefreshSdkCredentials(handler, sdk, markInit: !_usedMainSdk);
+                    return true;
+                }
                 if (!IsBiliBili && sdk != null &&
                     _isInit?.CanWrite == true && _uid?.CanWrite == true && _token?.CanWrite == true)
                 {
                     if (IsTapTap && _isInit.GetValue(sdk) is not true)
                     {
-                        // Give QuickSDK a short window after UILoginSystem.OnReady to finish
+                        // Give QuickSDK a wall-clock window after UILoginSystem.OnReady to finish
                         // normal init; if the external QuickSDK endpoint is unreachable/slow,
                         // fall through to direct gateway mode instead of hanging on the title screen.
-                        if (_ui == null || _readyFrames < 60) return false;
+                        if (_ui == null || _readyAtMs == 0 ||
+                            Environment.TickCount64 - _readyAtMs < TapTapQuickSdkTimeoutMs)
+                            return false;
+                        MelonLogger.Msg("[OFChannelLogin] QuickSDK init timed out after " +
+                                        TapTapQuickSdkTimeoutMs + "ms; falling back to direct gateway mode for " + _channel + ".");
                     }
                     else
                     {
-                        _uid.SetValue(sdk, _slot);
-                        _token.SetValue(sdk, _ticket);
-                        if (_userName?.CanWrite == true) _userName.SetValue(sdk, _nickname);
-                        if (_lastUid?.CanWrite == true) _lastUid.SetValue(handler, _slot);
-                        if (!IsTapTap) _isInit.SetValue(sdk, true);
+                        RefreshSdkCredentials(handler, sdk, markInit: !IsTapTap);
                         _usedMainSdk = true;
                         _applied = true;
                         MelonLogger.Msg("[OFChannelLogin] SDK session prepared via MainSDK.");
@@ -419,14 +444,7 @@ namespace OFChannelLogin
                 // BiliBili's PCGameSDK (or TapTap when external QuickSDK init is offline)
                 // does not rely on QuickSDK's MainSDK login state.
                 // Drive UILoginSystem in direct account mode and supply LoginParam at LoginYield.
-                if (sdk != null)
-                {
-                    if (_uid?.CanWrite == true) _uid.SetValue(sdk, _slot);
-                    if (_token?.CanWrite == true) _token.SetValue(sdk, _ticket);
-                    if (_userName?.CanWrite == true) _userName.SetValue(sdk, _nickname);
-                    if (_isInit?.CanWrite == true) _isInit.SetValue(sdk, true);
-                }
-                if (_lastUid?.CanWrite == true) _lastUid.SetValue(handler, _slot);
+                RefreshSdkCredentials(handler, sdk, markInit: true);
                 _usedMainSdk = false;
                 _applied = true;
                 MelonLogger.Msg("[OFChannelLogin] Direct gateway session prepared for " + _channel + ".");
@@ -434,6 +452,7 @@ namespace OFChannelLogin
             }
             catch (Exception error)
             {
+                _nextLoginCallbackAtMs = Environment.TickCount64 + AutoRetryDelayMs;
                 MelonLogger.Error("[OFChannelLogin] Could not prepare SDK state: " + error.GetType().Name + ": " + error.Message);
                 return false;
             }
@@ -452,68 +471,93 @@ namespace OFChannelLogin
             }
         }
 
-        private static bool Begin()
+        private static bool Begin(bool forceNotify = false)
         {
-            if (!_installed) return false;
-            if (!Apply()) return false;
-            if (_ui == null) return false;
-            if (_callbackSent) return true;
+            var ui = _ui;
+            if (!_installed || ui == null || _notifyingLogin) return false;
+            if (!forceNotify && _callbackSent && ReferenceEquals(_callbackUi, ui)) return true;
+            if (Environment.TickCount64 < _nextLoginCallbackAtMs || !Apply()) return false;
+
+            _notifyingLogin = true;
             try
             {
-                _callbackSent = true;
                 if (_usedMainSdk)
-                {
-                    _onLoginDone.Invoke(_ui, null);
-                }
+                    _onLoginDone.Invoke(ui, null);
                 else
                 {
-                    ForceAccountLoginMode(_ui);
-                    try { _refreshBtn?.Invoke(_ui, null); }
+                    ForceAccountLoginMode(ui);
+                    // RefreshBtn is optional in direct mode. Region readiness controls entry.
+                    try { _refreshBtn?.Invoke(ui, null); }
                     catch (Exception) { }
                 }
+                if (!ReferenceEquals(ui, _ui)) return false;
+                _callbackSent = true;
+                _callbackUi = ui;
+                _nextLoginCallbackAtMs = 0;
                 MelonLogger.Msg("[OFChannelLogin] Login state ready; waiting for region dispatch.");
                 return true;
             }
             catch (Exception error)
             {
-                MelonLogger.Error("[OFChannelLogin] Login callback failed: " + error.GetType().Name + ": " + error.Message);
+                var actual = error.InnerException ?? error;
+                MelonLogger.Error("[OFChannelLogin] Login callback failed: " + actual.GetType().Name + ": " + actual.Message);
                 _callbackSent = false;
-                _applied = false;
+                _callbackUi = null;
+                _nextLoginCallbackAtMs = Environment.TickCount64 + AutoRetryDelayMs;
+                if (!_gatewayStarted) _applied = false;
                 return false;
+            }
+            finally
+            {
+                _notifyingLogin = false;
             }
         }
 
         private static bool LoginPrefix()
         {
-            Begin();
+            Begin(forceNotify: true);
             return false;
         }
 
         private static void ReadyPostfix(object __instance)
         {
             _ui = __instance;
-            if (!_callbackSent) Begin();
+            if (_readyAtMs == 0) _readyAtMs = Environment.TickCount64;
+            if (!_callbackSent || !ReferenceEquals(_callbackUi, __instance))
+                Begin();
         }
 
         private static bool StartPrefix(object __instance)
         {
             if (_entering) return true;
             _ui = __instance;
-            if (!_applied || !_callbackSent) Begin();
-            if (!_gatewayStarted) return false;
+            if (_readyAtMs == 0) _readyAtMs = Environment.TickCount64;
+            if (!Begin() || (!_gatewayStarted && _autoRetryCount == 0)) return false;
             try
             {
+                if (!Apply()) return false;
                 if (!_usedMainSdk)
                     ForceAccountLoginMode(__instance);
                 PreparePlayerSystem();
+                _gatewayStarted = true;
             }
-            catch (Exception) { }
+            catch (Exception error)
+            {
+                var actual = error.InnerException ?? error;
+                MelonLogger.Error("[OFChannelLogin] Manual start preparation failed: " + actual.GetType().Name + ": " + actual.Message);
+                return false;
+            }
             return true;
         }
 
         private static bool ClosePrefix()
         {
             _ui = null;
+            _callbackSent = false;
+            _callbackUi = null;
+            _sdk = null;
+            _readyAtMs = 0;
+            _nextLoginCallbackAtMs = 0;
             return true;
         }
 
@@ -644,23 +688,25 @@ namespace OFChannelLogin
 
         public override void OnUpdate()
         {
-            if (!_installed || _gatewayStarted) return;
+            if (!_installed) return;
             if (_bgSyncFrames < 8)
             {
                 _bgSyncFrames++;
                 EnableRunInBackground();
             }
             if (_ui == null) return;
-            if (_readyFrames < 120) _readyFrames++;
-            if (!_applied || !_callbackSent)
+            if (_readyAtMs == 0) _readyAtMs = Environment.TickCount64;
+            if (!_applied || !_callbackSent || !ReferenceEquals(_callbackUi, _ui))
             {
                 if (!Begin()) return;
             }
+            if (_gatewayStarted || _autoRetryCount >= MaxAutoRetries) return;
+            if (_nextAutoRetryAtMs != 0 && Environment.TickCount64 < _nextAutoRetryAtMs) return;
             try
             {
                 if (_region.GetValue(_ui) != null)
                 {
-                    _gatewayStarted = true;
+                    if (!Apply()) throw new InvalidOperationException("SDK session is unavailable");
                     if (!_usedMainSdk)
                         ForceAccountLoginMode(_ui);
                     PreparePlayerSystem();
@@ -668,15 +714,19 @@ namespace OFChannelLogin
                     try
                     {
                         _onStartGame.Invoke(_ui, new object[] { _slot });
-                        MelonLogger.Msg("[OFChannelLogin] Game gateway login requested.");
                     }
                     finally { _entering = false; }
+                    _gatewayStarted = true;
+                    MelonLogger.Msg("[OFChannelLogin] Game gateway login requested.");
                 }
             }
             catch (Exception error)
             {
+                _autoRetryCount++;
+                _nextAutoRetryAtMs = Environment.TickCount64 + AutoRetryDelayMs;
                 var actual = error.InnerException ?? error;
-                MelonLogger.Error("[OFChannelLogin] Update failed: " + actual.GetType().Name + ": " + actual.Message);
+                MelonLogger.Error("[OFChannelLogin] Update failed (attempt " + _autoRetryCount + "/" + MaxAutoRetries + "): " +
+                                  actual.GetType().Name + ": " + actual.Message);
             }
         }
     }

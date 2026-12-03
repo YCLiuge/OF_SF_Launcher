@@ -125,6 +125,7 @@ def run(root):
          patch.object(launcher, "is_running", return_value=False), \
          patch.object(launcher, "changing"), \
          patch.object(launcher, "stop_gateway"), \
+         patch.object(launcher, "ascii_home", side_effect=lambda path: (path, None)) as ascii_path, \
          patch.object(launcher.subprocess, "run", side_effect=run_child):
         tap_prefs = {"source": str(tap), "publicTls": realm, "caFile": "", "display": "window",
                      "channelLogin": False, "channelLoginManual": False}
@@ -136,6 +137,8 @@ def run(root):
         launcher.launch(home, tap_direct_prefs, account, False)
         launcher.launch(home, bili_prefs, account, True)
 
+    assert ascii_path.call_count == 2
+    assert all(call.args == (home.absolute(),) for call in ascii_path.call_args_list)
     assert "--private-channel-login" not in observed[0]
     assert "--private-channel-login" in observed[1]
     assert "--private-channel-login" in observed[2] and observed[2][3] == "relaunch"

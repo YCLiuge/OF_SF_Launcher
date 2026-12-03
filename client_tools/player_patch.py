@@ -234,7 +234,11 @@ def ascii_home(home):
         root = Path(drive + "/")
         if root.exists():
             try:
-                if _is_subst_drive(drive) and root.resolve() == resolved and (root / "Client/launcher.exe").is_file():
+                if (
+                    _is_subst_drive(drive)
+                    and root.resolve() == resolved
+                    and ((root / STAMP).is_file() or (root / "Client/launcher.exe").is_file())
+                ):
                     return root, drive
             except OSError:
                 pass
@@ -243,7 +247,7 @@ def ascii_home(home):
             subprocess.run(["subst", drive, str(home)], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
         except (OSError, subprocess.SubprocessError):
             continue
-        if (root / "Client/launcher.exe").is_file():
+        if (root / STAMP).is_file() or (root / "Client/launcher.exe").is_file():
             return root, drive
         remove_subst(drive)
     raise ValueError("副本路径含中文字符且无法映射临时盘符，请将登陆器移至纯英文路径后重试。")
@@ -299,7 +303,7 @@ def launch(home, prefs, account, relaunch=False):
 
         repair_runtime(client_dir)
     private_channel = bool(enabled)
-    home, drive = ascii_home(real_home) if melon_loaded else (real_home, None)
+    home, drive = ascii_home(real_home) if (enabled or melon_loaded) else (real_home, None)
     ports = endpoints(home)
     url = "http://127.0.0.1:" + str(ports["http"])
     python = home / "OverField-Server/runtime-win64/python.exe"
