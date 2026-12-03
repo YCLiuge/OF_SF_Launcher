@@ -110,6 +110,10 @@ def source_cases(temp):
         acf=folder/("appmanifest_"+str(clients.STEAM_APP_ID)+".acf")
         acf.write_text('"AppState"\n{\n "appid" "3879660"\n "installdir" "Fixture OverField"\n}',encoding="utf8")
         assert clients.installed_source(steam)==clients.installed_source(folder)==steam_game
+        (steam_game/"version").write_text("2026-10-24-12-00-58",encoding="ascii")
+        denied(lambda:clients.installed_source(steam),"暂不支持 Steam")
+        denied(lambda:clients.installed_source(steam_game),"暂不支持 Steam")
+        (steam_game/"version").write_text(clients.BUILD,encoding="ascii")
         acf.write_text('"appid" "3879660"\n"installdir" "../elsewhere"',encoding="utf8")
         denied(lambda:clients.installed_source(steam),"没有找到")
         if os.name=="nt":

@@ -13,7 +13,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"OverField-Server/app"))
 from client_build_catalog import BUILD, PATCH, NOVEMBER_PATCH as NOVEMBER_UPDATE, TAPTAP_RESOURCES, RESOURCE_SERIES, channel_records
 
-from channel_policy import for_build
+from channel_policy import for_build, unsupported_build_reason
 from native_endpoint import KNOWN_SOURCE, export_config, validate_endpoint
 from private_channel_privacy import protect_private_channel_log
 
@@ -125,12 +125,18 @@ def verify_retail(source, *, settings=True):
     record = record_for_source(source, settings=settings)
     if record is not None:
         if for_build(record["build"]) is None:
+            reason = unsupported_build_reason(record["build"])
+            if reason is not None:
+                raise RecognizedChannelError(reason)
             label = record.get("publisher_version") or record["build"]
             raise RecognizedChannelError(f"已识别{record['channel']} {label}（构建 {record['build']}）。此渠道的区服登录尚未验证，可从原渠道游玩。")
         if not supported_manifest(source):
             raise ValueError("客户端的活动资源清单未通过验证。请在原渠道完成国服 1.1.12 更新。")
         return record
     version=short_text(source/"version")
+    reason = unsupported_build_reason(version)
+    if reason is not None:
+        raise RecognizedChannelError(reason)
     if version!=BUILD:
         value=version if re.fullmatch(r"[0-9.-]{1,40}",version) else "未知"
         raise ValueError(f"此客户端的构建 {value} 尚未验证。请使用兼容的国服 PC 1.1.12。")
@@ -318,8 +324,6 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
     baseline=home/"ClientSettings"/"data.unity3d"
     original=src/"launcher_Data/data.unity3d"
     record=record_for_build(short_text(src/"version"))
-    channel=for_build(record["build"]) if record else None
-    steam=bool(channel and channel.keep_official_data)
     source_launcher=record["files"]["launcher.exe"] if record else LAUNCHER
     source_assembly=record["files"]["GameAssembly.dll"] if record else ASSEMBLY
     source_config=record["files"]["launcher_Data/data.unity3d"] if record else KNOWN_SOURCE
@@ -368,19 +372,6 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
             elif checksum!=old["sha256"]:
                 raise ValueError("区服配置在写入过程中被其他程序更改。")
             pending.unlink()
-        if steam:
-            # Steam keeps its signed/official data.unity3d; the channel mod
-            # redirects the login endpoint in memory to preserve the Logo scene.
-            if checksum != source_config:
-                raise ValueError("Steam 副本的 data.unity3d 必须是官方原版，请重新准备。")
-            if endpoint != old.get("url") or old.get("layout") != 3 or old.get("sha256") != checksum:
-                updated = dict(old, url=endpoint, layout=3, sha256=checksum)
-                save(meta_path, updated)
-                old = updated
-            if not baseline.is_file() and original.is_file():
-                settings_source()
-            sync_owner_layout(dest,old)
-            return old
         if checksum!=old.get("sha256"):
             raise ValueError("隔离副本的区服配置已被其他程序修改。")
         if endpoint!=old.get("url") or old.get("layout")!=3:
@@ -468,10 +459,7 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
     (dd/"app.info").write_bytes(private_app_info(src))
     (dd/"Quicksdk").mkdir(exist_ok=True)
     cfg=dd/"data.unity3d"
-    if steam:
-        shutil.copyfile(original,cfg)
-        result={"url":endpoint,"sha256":sha(cfg),"bytes":cfg.stat().st_size}
-    elif cfg.exists():
+    if cfg.exists():
         if meta.get('sha256')!=sha(cfg):raise ValueError("暂存的原版派发配置发生变化。")
         result=export_config(original,cfg,endpoint,previous_sha256=meta['sha256'])
     else:

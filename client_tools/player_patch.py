@@ -265,7 +265,7 @@ def requires_channel_login_mod(source):
 
 
 def channel_login_enabled(data, prefs, home=None, source=None):
-    """Honor an explicit user choice; default BiliBili/Steam to direct login and TapTap to mod-free."""
+    """Honor an explicit user choice; default BiliBili to direct login and TapTap to mod-free."""
     manual = data.get("channelLoginManual")
     value = data.get("channelLogin")
     if manual is False and requires_channel_login_mod(source):

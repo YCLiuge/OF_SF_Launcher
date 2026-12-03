@@ -1,4 +1,4 @@
-"""Exercise three-channel launcher policies (TapTap native/direct, BiliBili direct, Steam direct)."""
+"""Exercise CN 1.1.12 dual-channel launcher policies (TapTap native/direct, BiliBili direct) and Steam rejection."""
 import argparse
 from contextlib import ExitStack, redirect_stdout
 from hashlib import sha256
@@ -33,29 +33,29 @@ def fixture_input(data):
 
 
 def run(root):
-    from channel_policy import BILIBILI, STEAM, TAPTAP
+    from channel_policy import BILIBILI, STEAM_BUILD, TAPTAP
     import native_launch as native
     import player_patch as launcher
 
     root.mkdir(exist_ok=True)
     tap = client_source(root / "tap", TAPTAP.build)
     bili = client_source(root / "bili", BILIBILI.build)
-    steam = client_source(root / "steam", STEAM.build)
+    steam = client_source(root / "steam", STEAM_BUILD)
     unknown = client_source(root / "unknown", "2026-10-24-12-00-59")
     absent = root / "no-source"
     home = root / "untouched"
     realm = "https://localhost:18443"
     local = "http://127.0.0.1:18881"
-    account = {"slot": "ofp_" + "1" * 32, "ticket": "oft_" + "a" * 43, "nickname": "三端测试"}
+    account = {"slot": "ofp_" + "1" * 32, "ticket": "oft_" + "a" * 43, "nickname": "双端测试"}
 
-    # TapTap allows both native and direct; BiliBili & Steam require direct mode.
+    # TapTap allows both native and direct; BiliBili requires direct mode; Steam is rejected in all modes.
     assert native.verify_channel_mode(tap, private_channel=False) is TAPTAP
     assert native.verify_channel_mode(tap, private_channel=True) is TAPTAP
     assert native.verify_channel_mode(bili, private_channel=True) is BILIBILI
-    assert native.verify_channel_mode(steam, private_channel=True) is STEAM
 
     invalid(lambda: native.verify_channel_mode(bili, private_channel=False), "B 站")
-    invalid(lambda: native.verify_channel_mode(steam, private_channel=False), "Steam")
+    invalid(lambda: native.verify_channel_mode(steam, private_channel=False), "暂不支持 Steam")
+    invalid(lambda: native.verify_channel_mode(steam, private_channel=True), "暂不支持 Steam")
     for bad in (unknown, absent):
         invalid(lambda: native.verify_channel_mode(bad, private_channel=False), "无法确认")
         invalid(lambda: native.verify_channel_mode(bad, private_channel=True), "无法确认")
@@ -63,17 +63,23 @@ def run(root):
     # Smart defaults in channel_login_enabled.
     assert launcher.channel_login_enabled({}, {}, None, tap) is False
     assert launcher.channel_login_enabled({}, {}, None, bili) is True
-    assert launcher.channel_login_enabled({}, {}, None, steam) is True
+    assert launcher.channel_login_enabled({}, {}, None, steam) is False
     assert launcher.channel_login_enabled({"channelLogin": True, "channelLoginManual": True}, {}, None, tap) is True
     assert launcher.channel_login_enabled({"channelLogin": False, "channelLoginManual": True}, {}, None, bili) is False
 
-    # Manually disabling direct mode on BiliBili/Steam blocks launch cleanly before touching workspace.
-    for source, detail in ((bili, "B 站"), (steam, "Steam"), (unknown, "无法确认"), (absent, "无法确认")):
+    # Manually disabling direct mode on BiliBili, or attempting any launch on Steam/unknown, blocks cleanly before touching workspace.
+    for source, detail, enable in (
+        (bili, "B 站", False),
+        (steam, "暂不支持 Steam", False),
+        (steam, "暂不支持 Steam", True),
+        (unknown, "无法确认", False),
+        (absent, "无法确认", False),
+    ):
         pref = {
             "source": str(source),
             "publicTls": realm,
             "caFile": "",
-            "channelLogin": False,
+            "channelLogin": enable,
             "channelLoginManual": True,
         }
         with patch.object(launcher, "endpoints", side_effect=AssertionError("allocated a gateway port")), \
@@ -86,15 +92,19 @@ def run(root):
          patch.object(launcher, "stage", side_effect=AssertionError("staged a client")), \
          patch.object(launcher, "endpoints", side_effect=AssertionError("allocated a gateway port")), \
          patch.object(launcher, "launch", side_effect=AssertionError("started the game")):
-        for ch_src in (tap, bili, steam):
+        for ch_src in (tap, bili):
             with patch.object(sys, "argv", ["player_patch", "check-launch"]), \
                  patch.object(sys, "stdin", fixture_input({"source": str(ch_src)})), \
                  redirect_stdout(StringIO()) as output:
                 launcher.main()
                 assert "登录" in output.getvalue() or "直连" in output.getvalue()
-        for ch_src, detail in ((bili, "B 站"), (steam, "Steam")):
+        for ch_src, detail, ch_flag in (
+            (bili, "B 站", False),
+            (steam, "暂不支持 Steam", False),
+            (steam, "暂不支持 Steam", True),
+        ):
             with patch.object(sys, "argv", ["player_patch", "check-launch"]), \
-                 patch.object(sys, "stdin", fixture_input({"source": str(ch_src), "channelLogin": False, "channelLoginManual": True})):
+                 patch.object(sys, "stdin", fixture_input({"source": str(ch_src), "channelLogin": ch_flag, "channelLoginManual": True})):
                 invalid(launcher.main, detail)
         older_build = launcher.RecognizedChannelError("已识别旧版 B 站客户端")
         with patch.object(launcher, "installed_source", side_effect=older_build):
@@ -103,7 +113,7 @@ def run(root):
                 invalid(launcher.main, "旧版 B 站")
     assert not home.exists()
 
-    # Verify launcher.launch command flags for TapTap native vs BiliBili/Steam direct.
+    # Verify launcher.launch command flags for TapTap native/direct vs BiliBili direct.
     observed = []
 
     def run_child(command, **kwargs):
@@ -118,13 +128,13 @@ def run(root):
          patch.object(launcher.subprocess, "run", side_effect=run_child):
         tap_prefs = {"source": str(tap), "publicTls": realm, "caFile": "", "display": "window",
                      "channelLogin": False, "channelLoginManual": False}
+        tap_direct_prefs = {"source": str(tap), "publicTls": realm, "caFile": "", "display": "window",
+                            "channelLogin": True, "channelLoginManual": True}
         bili_prefs = {"source": str(bili), "publicTls": realm, "caFile": "", "display": "window",
                       "channelLogin": True, "channelLoginManual": False}
-        steam_prefs = {"source": str(steam), "publicTls": realm, "caFile": "", "display": "window",
-                       "channelLogin": True, "channelLoginManual": False}
         launcher.launch(home, tap_prefs, account, False)
-        launcher.launch(home, bili_prefs, account, False)
-        launcher.launch(home, steam_prefs, account, True)
+        launcher.launch(home, tap_direct_prefs, account, False)
+        launcher.launch(home, bili_prefs, account, True)
 
     assert "--private-channel-login" not in observed[0]
     assert "--private-channel-login" in observed[1]
@@ -133,11 +143,11 @@ def run(root):
         assert account["ticket"] not in " ".join(cmd)
 
     native_handoff(root, tap, realm, local, dict(account))
+    direct_handoff(root, tap, "taptap", realm, local, dict(account))
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
-    direct_handoff(root, steam, "steam", realm, local, dict(account))
     revision_follows_source(root, tap, realm, local)
     cleanup_keeps_unrelated_mods(root)
-    print("PASS three-channel launch policies (TapTap native/direct, BiliBili direct, Steam direct), process binding, ticket handoff, and gateway revision.")
+    print("PASS dual-channel launch policies (TapTap native/direct, BiliBili direct, Steam rejected), process binding, ticket handoff, and gateway revision.")
 
 
 def native_handoff(root, source, realm, local, account):
@@ -213,12 +223,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         assert env["OF_SF_SLOT"] == account["slot"]
         assert env["OF_SF_TICKET"] == pending_ticket
         assert env["OF_SF_CHANNEL"] == expected_channel
-        if expected_channel == "steam":
-            assert env["OF_SF_LOGIN"] == local
-            assert env["OF_SF_CDN"] == local + "/Resources"
-            assert env["OF_SF_YOO_MODE"] == "2"
-        else:
-            assert "OF_SF_LOGIN" not in env
+        assert "OF_SF_LOGIN" not in env
         calls.append("open")
         return SimpleNamespace(pid=pid, poll=lambda: None)
 

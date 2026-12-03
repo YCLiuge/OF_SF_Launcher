@@ -97,7 +97,7 @@ class LauncherProbe {
         var samples=new[]{
             new[]{"2026-10-21-14-05-50","false","TapTap · 原版登录","原版登录"},
             new[]{"2026-10-21-14-06-13","true","B 站 · 区服直连","B 站"},
-            new[]{"2026-10-24-12-00-58","true","Steam · 区服直连","Steam"},
+            new[]{"2026-10-24-12-00-58","false","Steam · 不支持","暂不支持 Steam"},
             new[]{"2026-10-24-12-00-59","false","待检查","检查客户端版本"}
         };
         for(int i=0;i<samples.Length;i++){
@@ -118,7 +118,7 @@ class LauncherProbe {
         source.Text=Path.Combine(fixture,"0");Pump();
         Assert(toggle.IsChecked==false&&UI<TextBlock>("ChannelBadgeText").Text=="TapTap · 原版登录","switching channel resets smart default");
         source.Text=Path.Combine(fixture,"2");Pump();
-        Assert(toggle.IsChecked==true&&UI<TextBlock>("ChannelBadgeText").Text=="Steam · 区服直连","switching to Steam auto-enables direct mode");
+        Assert(toggle.IsChecked==false&&UI<TextBlock>("ChannelBadgeText").Text=="Steam · 不支持","switching to Steam shows unsupported without enabling direct mode");
         source.Text=selected;toggle.IsChecked=initialChecked;Pump();
     }
     [STAThread] static int Main(string[] args){

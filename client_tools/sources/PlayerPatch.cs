@@ -176,7 +176,7 @@ namespace OfSfPlayer {
             if(ch!="")lastDetectedChannel=ch;
             if(!channelLoginManual){
                 syncingChannel=true;
-                try{C<CheckBox>("ChannelLogin").IsChecked=(ch=="bilibili"||ch=="steam");}
+                try{C<CheckBox>("ChannelLogin").IsChecked=(ch=="bilibili");}
                 finally{syncingChannel=false;}
             }
             UpdateChannelHint();
@@ -186,9 +186,10 @@ namespace OfSfPlayer {
             bool direct=C<CheckBox>("ChannelLogin").IsChecked==true;
             var badge=C<TextBlock>("ChannelBadgeText");
             var hint=C<TextBlock>("ChannelLoginHint");
-            bool warn=!direct&&(ch=="bilibili"||ch=="steam");
-            C<Border>("ChannelBadge").Background=Brush(warn?"#FDF3E1":"#E6F3EC");
-            badge.Foreground=Brush(warn?"#9C5E14":"#176953");
+            bool unsupported=ch=="steam";
+            bool warn=!direct&&ch=="bilibili";
+            C<Border>("ChannelBadge").Background=Brush(unsupported?"#FDEEEC":warn?"#FDF3E1":"#E6F3EC");
+            badge.Foreground=Brush(unsupported?"#9A2F26":warn?"#9C5E14":"#176953");
             switch(ch){
                 case "taptap":
                     badge.Text=direct?"TapTap · 区服直连":"TapTap · 原版登录";
@@ -203,16 +204,14 @@ namespace OfSfPlayer {
                         :"提示：B 站客户端无法脱离原平台启动器完成登录校验，请勾选上方「启用区服直连模式」后再进入游戏。";
                     break;
                 case "steam":
-                    badge.Text=direct?"Steam · 区服直连":"Steam · 需开启直连";
-                    hint.Text=direct
-                        ?"已识别 Steam 客户端并启用区服直连：自动重定向资源连接并跳过 Steam 校验直接进入区服（首次准备约需 1–3 分钟初始化本地运行环境）。"
-                        :"提示：Steam 客户端需通过内置直连组件重定向连接并跳过平台校验，请勾选上方「启用区服直连模式」后再进入游戏。";
+                    badge.Text="Steam · 不支持";
+                    hint.Text="暂不支持 Steam 国际版（1.0.9，与国服 1.1.12 活动、卡池及配置表差异较大），请改用 TapTap 或 B 站国服 1.1.12 客户端。";
                     break;
                 default:
                     badge.Text=direct?"区服直连":"待检查";
                     hint.Text=direct
-                        ?"已勾选区服直连模式。请先选择 TapTap / B 站 / Steam 原版游戏目录，并可点击「检查客户端版本」核对文件。"
-                        :"选择 TapTap / B 站 / Steam 游戏目录后会自动匹配推荐方式；可点击「检查客户端版本」核对安装完整性。";
+                        ?"已勾选区服直连模式。请先选择 TapTap 或 B 站国服 1.1.12 原版游戏目录，并可点击「检查客户端版本」核对文件。"
+                        :"选择 TapTap 或 B 站国服 1.1.12 游戏目录后会自动匹配推荐方式；可点击「检查客户端版本」核对安装完整性。";
                     break;
             }
         }
@@ -488,7 +487,7 @@ namespace OfSfPlayer {
                     bool channelLogin=Flag(saved,"channelLogin");
                     string detected=DetectChannel(TextOf("Source"));
                     lastDetectedChannel=detected;
-                    if(!channelLoginManual&&(detected=="bilibili"||detected=="steam")){
+                    if(!channelLoginManual&&detected=="bilibili"){
                         channelLogin=true;
                     }else if(!saved.ContainsKey("channelLogin")){
                         string home=Get(saved,"home");if(home=="")home=root;
@@ -514,13 +513,10 @@ namespace OfSfPlayer {
                     }
                 }
             }
-            if(TextOf("Source")=="")foreach(var rel in new[]{@"TapTap\PC Games\176228",@"Steam\steamapps\common\OverField",@"Program Files (x86)\Steam\steamapps\common\OverField"}){
-                foreach(var drive in DriveInfo.GetDrives()){
-                    if(drive.DriveType!=DriveType.Fixed)continue;
-                    var src=Path.Combine(drive.Name,rel);
-                    if(File.Exists(Path.Combine(src,"launcher.exe"))&&ChannelFromDir(src)!=""){C<TextBox>("Source").Text=src;break;}
-                }
-                if(TextOf("Source")!="")break;
+            if(TextOf("Source")=="")foreach(var drive in DriveInfo.GetDrives()){
+                if(drive.DriveType!=DriveType.Fixed)continue;
+                var src=Path.Combine(drive.Name,@"TapTap\PC Games\176228");
+                if(File.Exists(Path.Combine(src,"launcher.exe"))&&ChannelFromDir(src)=="taptap"){C<TextBox>("Source").Text=src;break;}
             }
         }
         Data LegacyPreset(){

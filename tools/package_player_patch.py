@@ -82,7 +82,7 @@ def build(repo, output, *, artwork, server_checkout=None):
             if local.is_file():entries["client_tools/"+name]=(local,None)
         entries["client_tools/channel_login/OFChannelLogin.dll"]=(
             repo/"client_tools/channel_login/OFChannelLogin.dll",
-            "fb9d6c287a197db3daf7205d184c1879c96c4c327dfa24488f30d1851034e100",
+            "8cad75d9e7f1ef02ce439504ca0918659c4ccce0cb210e1312999d467851d58a",
         )
         entries["client_tools/channel_login/ChannelLoginMod.cs"]=(repo/"client_tools/channel_login/ChannelLoginMod.cs",None)
         entries["client_tools/channel_login/OFChannelLogin.csproj"]=(repo/"client_tools/channel_login/OFChannelLogin.csproj",None)

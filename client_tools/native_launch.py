@@ -17,7 +17,7 @@ import time
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from channel_policy import DIRECT_LOGIN_REQUIRED_ERRORS, for_build, requires_direct_login
+from channel_policy import DIRECT_LOGIN_REQUIRED_ERRORS, for_build, requires_direct_login, unsupported_build_reason
 from native_endpoint import validate_endpoint
 from prepare_client import ASSEMBLY, BUILD, LAUNCHER, channel_records, plain_path, prepare, save, sha, short_text
 from realm_addresses import recent, ssh_address
@@ -26,9 +26,13 @@ VERIFY_URL = "https://sdkapi-of.inutan.com/webapi/checkUserInfo"
 
 
 def verify_channel_source(source):
-    channel = for_build(short_text(Path(source) / "version"))
+    version = short_text(Path(source) / "version")
+    reason = unsupported_build_reason(version)
+    if reason is not None:
+        raise ValueError(reason)
+    channel = for_build(version)
     if channel is None:
-        raise ValueError("无法确认客户端渠道版本。请在「设置 → 原游戏目录」选择已支持的 1.1.12 客户端目录。")
+        raise ValueError("无法确认客户端渠道版本。请在「设置 → 原游戏目录」选择 TapTap 或 B 站国服 1.1.12 客户端目录。")
     return channel
 
 
@@ -547,10 +551,6 @@ def main():
                 NO_PROXY="127.0.0.1,localhost,::1",
                 no_proxy="127.0.0.1,localhost,::1",
             )
-            if channel == "steam":
-                child_env["OF_SF_LOGIN"] = url
-                child_env["OF_SF_CDN"] = url.rstrip("/") + "/Resources"
-                child_env["OF_SF_YOO_MODE"] = "2"
             print("已启用区服直连票据，正在直接进入游戏…", flush=True)
         proc = subprocess.Popen(
             [str(game), *display_arguments(args.display)],

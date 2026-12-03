@@ -6,13 +6,13 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OFChannelLogin.ChannelLoginMod), "OF Channel Login", "1.0.5", "OF_SF")]
+[assembly: MelonInfo(typeof(OFChannelLogin.ChannelLoginMod), "OF Channel Login", "1.0.6", "OF_SF")]
 [assembly: MelonPlatformDomain(MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP)]
 
 namespace OFChannelLogin
 {
     /// <summary>
-    /// Replaces publisher SDK login (TapTap / BiliBili / Steam) with a single-use
+    /// Replaces publisher SDK login (TapTap / BiliBili CN 1.1.12) with a single-use
     /// OF_SF realm ticket while keeping all Harmony detours strictly on unique
     /// (non-ICF-folded) login flow methods.
     /// </summary>
@@ -78,7 +78,6 @@ namespace OFChannelLogin
 
         private static bool IsTapTap => string.Equals(_channel, "taptap", StringComparison.OrdinalIgnoreCase);
         private static bool IsBiliBili => string.Equals(_channel, "bilibili", StringComparison.OrdinalIgnoreCase);
-        private static bool IsSteam => string.Equals(_channel, "steam", StringComparison.OrdinalIgnoreCase);
 
         public override void OnInitializeMelon()
         {
@@ -98,8 +97,6 @@ namespace OFChannelLogin
                 Install();
                 _installed = true;
                 EnableRunInBackground();
-                if (IsSteam)
-                    ForceSteamYooAsset();
                 MelonLogger.Msg("[OFChannelLogin] Realm ticket installed for channel: " + _channel + ".");
             }
             catch (Exception error)
@@ -123,112 +120,6 @@ namespace OFChannelLogin
         {
             if (!_installed || _gatewayStarted) return;
             EnableRunInBackground();
-        }
-
-        private static void LogConfig(string label, object? config, Type configType)
-        {
-            if (config == null)
-            {
-                MelonLogger.Msg("[OFChannelLogin][diag] " + label + "=<null>");
-                return;
-            }
-            object? Field(string name)
-            {
-                try
-                {
-                    var property = configType.GetProperty(name, Flags);
-                    if (property != null) return property.GetValue(config);
-                    var field = configType.GetField(name, Flags);
-                    return field?.GetValue(config);
-                }
-                catch (Exception) { return "<err>"; }
-            }
-            MelonLogger.Msg("[OFChannelLogin][diag] " + label + " mode=" + Field("YooAssetMode") +
-                            " cdn=" + Field("CDNAddress") + " login=" + Field("LoginServer") +
-                            " dev=" + Field("DevelopmentMode") + " version=" + Field("ProgramVersion"));
-        }
-
-        private static void ForceSteamYooAsset()
-        {
-            try
-            {
-                var type = Resolve("Il2Cpp.InitConfigAsset");
-                if (type == null) return;
-                var configType = Resolve("Il2Cpp.InitConfigAsset+ConfigProperty") ??
-                                 type.GetNestedType("ConfigProperty", Flags);
-                if (configType == null) return;
-                object? asset = null;
-                try { asset = type.GetMethod("GetAssetInstance", Flags)?.Invoke(null, null); }
-                catch (Exception) { }
-                if (asset == null)
-                    asset = type.GetProperty("_Instance", Flags)?.GetValue(null) ??
-                            type.GetField("_Instance", Flags)?.GetValue(null);
-                if (asset == null) return;
-                var login = Environment.GetEnvironmentVariable("OF_SF_LOGIN") ?? "";
-                var cdn = Environment.GetEnvironmentVariable("OF_SF_CDN") ?? "";
-                var mode = 2;
-                var modeText = Environment.GetEnvironmentVariable("OF_SF_YOO_MODE");
-                if (!string.IsNullOrEmpty(modeText)) int.TryParse(modeText, out mode);
-                var version = "";
-                try
-                {
-                    version = System.IO.File.ReadAllText(
-                        System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "version")).Trim();
-                }
-                catch (Exception) { }
-                foreach (var name in new[] { "field_Public_ConfigProperty_0", "Release" })
-                {
-                    var property = type.GetProperty(name, Flags);
-                    if (property == null) continue;
-                    object? config;
-                    try { config = property.GetValue(asset); }
-                    catch (Exception) { continue; }
-                    if (config == null) continue;
-                    var actual = property.PropertyType;
-                    SetMember(config, actual, "YooAssetMode", mode);
-                    if (cdn.Length != 0)
-                    {
-                        SetMember(config, actual, "CDNAddress", cdn);
-                        SetMember(config, actual, "FallBackCDNAddress", cdn);
-                    }
-                    if (login.Length != 0) SetMember(config, actual, "LoginServer", login);
-                    if (version.Length != 0) SetMember(config, actual, "ProgramVersion", version);
-                    SetMember(config, actual, "IsVerifyProgramVersion", false);
-                    LogConfig("forced " + name, config, actual);
-                }
-            }
-            catch (Exception error)
-            {
-                MelonLogger.Msg("[OFChannelLogin][diag] ForceSteamYooAsset " + error.GetType().Name + ": " + error.Message);
-            }
-        }
-
-        private static void SetMember(object target, Type targetType, string name, object? value)
-        {
-            try
-            {
-                var property = targetType.GetProperty(name, Flags);
-                if (property != null && property.CanWrite)
-                {
-                    var converted = value != null && property.PropertyType.IsEnum
-                        ? Enum.ToObject(property.PropertyType, value)
-                        : value;
-                    property.SetValue(target, converted);
-                    return;
-                }
-                var field = targetType.GetField(name, Flags);
-                if (field != null)
-                {
-                    var converted = value != null && field.FieldType.IsEnum
-                        ? Enum.ToObject(field.FieldType, value)
-                        : value;
-                    field.SetValue(target, converted);
-                }
-            }
-            catch (Exception error)
-            {
-                MelonLogger.Msg("[OFChannelLogin][diag] set " + name + " " + error.GetType().Name);
-            }
         }
 
         private static object? GetMember(object? target, string name)
@@ -315,10 +206,10 @@ namespace OFChannelLogin
         }
 
         /// <summary>
-        /// Suppress publisher-SDK role upload, desktop heartbeat/window callbacks, and Steam
-        /// restart-via-client checks while a realm ticket session is active. Without a live
-        /// QuickSDK/BiliBili/Steam login session, SDKHandler.UploadRoleInfo_EnterGame throws
-        /// inside QuickSDKImp.updateRole during AccountSystem.LoginCallbackNew, aborting
+        /// Suppress publisher-SDK role upload and desktop heartbeat/window callbacks
+        /// while a realm ticket session is active. Without a live QuickSDK/BiliBili
+        /// login session, SDKHandler.UploadRoleInfo_EnterGame throws inside
+        /// QuickSDKImp.updateRole during AccountSystem.LoginCallbackNew, aborting
         /// ReddotSystem.Init and initial PackNotice sync.
         /// Every method below has its own IFix wrapper ID or unique body (shared=1).
         /// </summary>
@@ -343,12 +234,6 @@ namespace OFChannelLogin
                 .FirstOrDefault(m => m.Name == "SetSDKWindowsMode_bilibili" && m.GetParameters().Length == 1);
             if (setWinMode != null)
                 Patch(harmony, setWinMode, nameof(SuppressPublisherSdkPrefix));
-            if (IsSteam)
-            {
-                var steamMgrAwake = Resolve("Il2Cpp.SteamManager")?.GetMethod("Awake", Flags, null, Type.EmptyTypes, null);
-                if (steamMgrAwake != null)
-                    Patch(harmony, steamMgrAwake, nameof(SuppressPublisherSdkPrefix));
-            }
         }
 
         private static bool SuppressPublisherSdkPrefix()
@@ -359,7 +244,7 @@ namespace OFChannelLogin
         /// <summary>
         /// The realm serves its calendar / plaza resource patch from the loopback gateway.
         /// CoroutineStartHotUpdate.MoveNext inlines OnHotUpdateFoundUpdateFiles and calls
-        /// UIHotUpdateBoxSystem.ShowMessageBox (shared=1 in both TapTap and Steam) right after
+        /// UIHotUpdateBoxSystem.ShowMessageBox (shared=1 in CN 1.1.12) right after
         /// setting _totalDownloadCount &gt; 0 and _response = HotUpdateResponse.None (0).
         /// Accept that one-time local download automatically; failure / retry dialogs keep stock behaviour.
         /// </summary>
@@ -530,9 +415,6 @@ namespace OFChannelLogin
                         return true;
                     }
                 }
-
-                if (IsSteam)
-                    return false;
 
                 // BiliBili's PCGameSDK (or TapTap when external QuickSDK init is offline)
                 // does not rely on QuickSDK's MainSDK login state.
