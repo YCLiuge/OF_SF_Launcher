@@ -428,6 +428,14 @@ def _is_real_il2cpp_client(client):
     return asm.is_file() and meta.is_file() and asm.stat().st_size >= 1024 * 1024
 
 
+def generated_assemblies_present(client):
+    """Cheap preflight to decide whether a launch needs setup before issuing a ticket."""
+    if not _is_real_il2cpp_client(client):
+        return True
+    config = client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator/Config.cfg"
+    return bool(_read_config_hash(config)) and _assemblies_complete(client / "MelonLoader/Il2CppAssemblies")
+
+
 def ensure_il2cpp_assemblies(client):
     """Ensure Il2CppAssemblies are valid or pre-generated cleanly before launching Unity."""
     gen_dir = client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"

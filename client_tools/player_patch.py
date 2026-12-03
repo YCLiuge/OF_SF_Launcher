@@ -290,18 +290,7 @@ def launch(home, prefs, account, relaunch=False):
     verify_channel_mode(source, private_channel=enabled)
     real_home = Path(home).absolute()
     client_dir = real_home / "Client"
-    if not enabled:
-        if client_dir.is_dir():
-            retire_channel_login(client_dir)
-    elif client_dir.is_dir() and not channel_login_ready(real_home):
-        from channel_login import ensure as ensure_channel_login
-
-        ensure_channel_login(client_dir)
     melon_loaded = (client_dir / "version.dll").is_file()
-    if melon_loaded:
-        from channel_login import repair_runtime
-
-        repair_runtime(client_dir)
     private_channel = bool(enabled)
     home, drive = ascii_home(real_home) if (enabled or melon_loaded) else (real_home, None)
     ports = endpoints(home)
@@ -421,11 +410,23 @@ def uninstall(home):
         (home / WORK_STAMP).unlink(missing_ok=True)
 
 
+def can_defer_preparation(home, private_channel):
+    """Decide whether to defer setup until launch. Launch still validates and repairs the copy."""
+    client = home / "Client"
+    if not (client / ".of-private-client.json").is_file() or not (home / "client-config.json").is_file():
+        return False
+    if not private_channel:
+        return True
+    from channel_login import generated_assemblies_present
+
+    return channel_login_ready(home) and generated_assemblies_present(client)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "action",
-        choices=("inspect", "check-launch", "prepare", "save", "launch", "relaunch", "uninstall", "watch"),
+        choices=("inspect", "check-launch", "prepare", "prepare-launch", "save", "launch", "relaunch", "uninstall", "watch"),
     )
     parser.add_argument("--pid", type=int)
     parser.add_argument("--drive")
@@ -480,7 +481,7 @@ def main():
     home = choose_home(ROOT, source, data.get("base", ""))
     enabled = channel_login_enabled(data, prefs, home, source)
     manual = bool(data.get("channelLoginManual", prefs.get("channelLoginManual", False)))
-    if args.action in ("prepare", "launch", "relaunch"):
+    if args.action in ("prepare", "prepare-launch", "launch", "relaunch"):
         verify_channel_mode(source, private_channel=enabled)
     else:
         verify_channel_source(source)
@@ -512,21 +513,24 @@ def main():
         save(ROOT / PREFS, record)
         print("设置已保存。")
         return
+    if args.action == "prepare-launch" and can_defer_preparation(home, enabled):
+        print("已找到客户端副本，启动时将核对完整性。")
+        return
     stage(ROOT, home)
     with changing(home):
         own_work(home, create=True)
     save(ROOT / PREFS, record)
     if home != ROOT:
         save(home / PREFS, record)
-    if args.action == "prepare":
-        from prepare_client import prepare
+    if args.action in ("prepare", "prepare-launch"):
+        from prepare_client import prepare_installed
 
         with changing(home):
             if is_running(home):
                 print("当前游戏客户端正在运行。")
                 return
             port = endpoints(home)["http"]
-            result = prepare(source, home, "http://127.0.0.1:" + str(port), compact_only=True)
+            result = prepare_installed(source, home, "http://127.0.0.1:" + str(port), compact_only=True)
             if enabled:
                 from channel_login import ensure as ensure_channel_login
 

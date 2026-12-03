@@ -72,6 +72,10 @@ class LauncherProbe {
         page.Width=360;page.Height=420;Pump();page.UpdateLayout();
         Assert(((Grid)view).ColumnDefinitions[0].ActualWidth==0,"compact layout");
         VisibleAction("Help");VisibleAction("Primary");
+        var firstLoginTip=UI<TextBlock>("FirstLoginTip");
+        var tipPosition=firstLoginTip.TranslatePoint(new Point(0,0),view);
+        Assert(firstLoginTip.IsVisible&&firstLoginTip.Text.Contains("角色数据包")&&firstLoginTip.Text.Contains("短暂卡顿")&&
+               tipPosition.Y>=0&&tipPosition.Y+firstLoginTip.ActualHeight<=view.ActualHeight+1,"first-login content notice fits");
         NavigationKey(Key.F1);VisibleAction("ReturnHelp");Assert(!UI<Button>("Primary").IsVisible&&!UI<Button>("Primary").IsDefault,"help cannot submit login");
         Assert(UI<Expander>("HelpAccount").IsExpanded,"account guide");
         NavigationKey(Key.Escape);Assert(UI<ComboBox>("Endpoint").Text==endpoint,"address retained");

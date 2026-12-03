@@ -366,7 +366,7 @@ namespace OfSfPlayer {
                     Status(C<CheckBox>("ChannelLogin").IsChecked==true
                         ?"正在准备隔离副本与区服直连环境（首次初始化约需 1–3 分钟）…"
                         :"正在准备隔离客户端副本…");
-                    await Execute("player_patch.py","prepare",Config(),false);
+                    await Execute("player_patch.py","prepare-launch",Config(),false);
                     Status("客户端副本已就绪，正在验证区服账号…");
                 }
                 if(!await Auth(action))return;

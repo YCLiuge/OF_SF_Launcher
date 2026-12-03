@@ -1,6 +1,6 @@
 """Exercise CN 1.1.12 dual-channel launcher policies (TapTap native/direct, BiliBili direct) and Steam rejection."""
 import argparse
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from hashlib import sha256
 from io import BytesIO, StringIO, TextIOWrapper
 import json
@@ -145,6 +145,7 @@ def run(root):
     for cmd in observed:
         assert account["ticket"] not in " ".join(cmd)
 
+    preparation_before_auth(root, tap, bili, realm)
     native_handoff(root, tap, realm, local, dict(account))
     direct_handoff(root, tap, "taptap", realm, local, dict(account))
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
@@ -204,6 +205,59 @@ def native_handoff(root, source, realm, local, account):
         assert config["privateAccountLogin"] is True and config["privateChannelLogin"] is False
 
 
+def preparation_before_auth(root, tap, bili, realm):
+    import channel_login
+    import player_patch as launcher
+    import prepare_client
+
+    home = (root / "setup").resolve()
+    client = home / "Client"
+    client.mkdir(parents=True)
+    root_patch = {"source": str(tap), "publicTls": realm}
+    ready = {"sharedBytes": 0, "privateBytes": 0}
+    with ExitStack() as mocks:
+        mocks.enter_context(patch.object(launcher, "ROOT", home))
+        mocks.enter_context(patch.object(launcher, "known_root"))
+        install = mocks.enter_context(patch.object(launcher, "installed_source", side_effect=Path))
+        mocks.enter_context(patch.object(launcher, "choose_home", return_value=home))
+        stage = mocks.enter_context(patch.object(launcher, "stage"))
+        mocks.enter_context(patch.object(launcher, "changing", side_effect=lambda *_: nullcontext()))
+        mocks.enter_context(patch.object(launcher, "own_work"))
+        mocks.enter_context(patch.object(launcher, "is_running", return_value=False))
+        mocks.enter_context(patch.object(launcher, "endpoints", return_value={"http": 18881}))
+        prepare = mocks.enter_context(patch.object(prepare_client, "prepare_installed", return_value=ready))
+        ensure = mocks.enter_context(patch.object(channel_login, "ensure"))
+        mocks.enter_context(patch.object(launcher, "retire_channel_login"))
+        mocks.enter_context(patch.object(sys, "argv", ["player_patch", "prepare-launch"]))
+        mocks.enter_context(redirect_stdout(StringIO()))
+
+        def setup(prefs):
+            with patch.object(sys, "stdin", fixture_input(prefs)):
+                launcher.main()
+
+        setup(root_patch)
+        install.assert_called_once_with(str(tap))
+        prepare.assert_called_once()
+        stage.assert_called_once()
+
+        (client / ".of-private-client.json").write_bytes(b"{}")
+        (home / "client-config.json").write_bytes(b"{}")
+        setup(root_patch)
+        assert prepare.call_count == stage.call_count == 1, "an existing TapTap copy was prepared twice"
+
+        direct_patch = dict(root_patch, source=str(bili))
+        setup(direct_patch)
+        assert prepare.call_count == stage.call_count == 2, "an unprepared direct login must finish setup before authentication"
+        ensure.assert_called_once_with(client)
+        for name in ("version.dll", "MelonLoader/net6/MelonLoader.dll", "Mods/OFChannelLogin.dll"):
+            file = client / name
+            file.parent.mkdir(exist_ok=True, parents=True)
+            file.touch()
+        with patch.object(channel_login, "generated_assemblies_present", return_value=True):
+            setup(direct_patch)
+        assert prepare.call_count == stage.call_count == 2, "an existing BiliBili runtime was prepared twice"
+
+
 def direct_handoff(root, source, expected_channel, realm, local, account):
     import channel_login
     import native_launch as native
@@ -239,7 +293,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         mocks.enter_context(patch.object(native, "recent"))
         mocks.enter_context(patch.object(native, "prepare", return_value={}))
         mocks.enter_context(patch.object(native, "is_running", return_value=False))
-        mocks.enter_context(patch.object(channel_login, "sync_module", side_effect=lambda *_: calls.append("sync")))
+        mocks.enter_context(patch.object(channel_login, "ensure", side_effect=lambda *_: calls.append("prepare-runtime")))
         mocks.enter_context(patch.object(native, "local_start", side_effect=lambda *_, **__: calls.append("gateway")))
         mocks.enter_context(patch.object(native, "preflight", side_effect=lambda *_: calls.append("preflight")))
         mocks.enter_context(patch.object(native.subprocess, "Popen", side_effect=launch_game))
@@ -247,7 +301,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         mocks.enter_context(patch.object(native.time, "sleep"))
         native.main()
 
-    assert calls == ["sync", "gateway", "preflight", "prepare-ticket", "open"], calls
+    assert calls == ["prepare-runtime", "gateway", "preflight", "prepare-ticket", "open"], calls
     config = json.loads((home / "client-config.json").read_bytes())
     assert config["privateAccountLogin"] is True and config["privateChannelLogin"] is True
 

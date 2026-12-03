@@ -557,6 +557,13 @@ def _install_media(media,home,endpoint,progress):
     return meta
 
 
+def prepare_installed(source, home, endpoint, progress=print, *, compact_only=False):
+    """Prepare from the verified installation returned by installed_source."""
+    result = _from_installed(source, home, endpoint, progress, compact_only=compact_only)
+    protect_private_channel_log(Path(home).resolve())
+    return result
+
+
 def prepare(source,home,endpoint,progress=print,*,compact_only=False):
     from client_media import locate
     src=plain_path(source)
@@ -572,15 +579,14 @@ def prepare(source,home,endpoint,progress=print,*,compact_only=False):
             missing_original=not src.exists() and isinstance(last_source,str) and Path(last_source)==src
             if not missing_original and locate(src,home)!=src:
                 raise ValueError("所选位置没有经过校验的客户端。请选择原游戏的实体目录或此副本的工作目录。")
-        result=_from_installed(retail or dest,home,endpoint,progress,compact_only=compact_only)
-    elif retail is not None:
-        result=_from_installed(retail,home,endpoint,progress,compact_only=compact_only)
-    else:
-        if compact_only:
-            raise ValueError("轻量玩家补丁需要本机已安装的国服 PC 1.1.12。请选择原游戏目录。")
-        media=locate(src,home)
-        if media is None:
-            raise ValueError("请选择兼容的游戏安装目录、渠道启动器目录或配套原版 ISO / ZIP 安装媒体。")
-        result=_install_media(media,home,endpoint,progress)
+        return prepare_installed(retail or dest, home, endpoint, progress, compact_only=compact_only)
+    if retail is not None:
+        return prepare_installed(retail, home, endpoint, progress, compact_only=compact_only)
+    if compact_only:
+        raise ValueError("轻量玩家补丁需要本机已安装的国服 PC 1.1.12。请选择原游戏目录。")
+    media=locate(src,home)
+    if media is None:
+        raise ValueError("请选择兼容的游戏安装目录、渠道启动器目录或配套原版 ISO / ZIP 安装媒体。")
+    result=_install_media(media,home,endpoint,progress)
     protect_private_channel_log(home)
     return result

@@ -502,12 +502,17 @@ def main():
         if args.action == "prepare":
             print("区服地址已保存：" + url)
             return
+        client = home / "Client"
         if private_channel:
-            from channel_login import sync_module
+            from channel_login import ensure
 
-            sync_module(home / "Client")
+            ensure(client)
         else:
-            retire_channel_login(home / "Client")
+            retire_channel_login(client)
+            if (client / "version.dll").is_file():
+                from channel_login import repair_runtime
+
+                repair_runtime(client)
         if args.local_server or remote:
             print("正在启动本机区服连接服务…" if remote else "正在启动本机区服…", flush=True)
             local_start(

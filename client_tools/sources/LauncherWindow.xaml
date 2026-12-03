@@ -330,6 +330,7 @@
         <StackPanel x:Name="AccountActions">
           <Button x:Name="Primary" Content="登录并进入游戏" Style="{StaticResource Primary}" IsDefault="True"/>
           <Button x:Name="ImportSave" Content="继承已有存档" Style="{StaticResource Secondary}" ToolTip="仅限新账号首次进图前，从全进度备份导入角色存档" Margin="0,7,0,0"/>
+          <TextBlock x:Name="FirstLoginTip" Style="{StaticResource Note}" Margin="0,7,0,0" Text="首次登录区服时，游戏会接收并加载角色数据包等自定义内容，可能短暂卡顿。请等待加载完成。"/>
         </StackPanel>
         <Button x:Name="AcceptSettings" Content="保存并返回" Visibility="Collapsed" Style="{StaticResource Primary}"/>
         <Button x:Name="ReturnHelp" Content="返回登录" Visibility="Collapsed" Style="{StaticResource Primary}"/>
