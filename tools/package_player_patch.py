@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
-PLAYER_MODULES = {"player_patch.py", "player_connection.py", "player_mod.py", "channel_login.py"}
+PLAYER_MODULES = {"player_patch.py", "player_connection.py", "player_mod.py", "channel_login.py", "player_update.py", "player_local_server.py"}
 
 
 def server_inputs(checkout):
@@ -49,7 +49,7 @@ MARKER=".of-player-patch.json"
 INDEX="player-files.json"
 CLIENT=("native_endpoint.py","client_media.py","native_launch.py","prepare_client.py","realm_addresses.py",
         "private_account_api.py","private_channel_privacy.py","player_patch.py","player_connection.py","player_mod.py",
-        "channel_login.py")
+        "channel_login.py","player_update.py","player_local_server.py")
 
 
 def build(repo, output, *, artwork, server_checkout=None):
@@ -106,6 +106,11 @@ def build(repo, output, *, artwork, server_checkout=None):
             if "__pycache__" not in path.parts:
                 entries[path.relative_to(checkout).as_posix()]=(path,None)
         entries[SERVER+"/app/channel_policy.py"]=entries["client_tools/channel_policy.py"]
+        manager_dir = server / "OF_SF_Manager"
+        if manager_dir.is_dir():
+            for path in manager_dir.rglob("*"):
+                if path.is_file() and "__pycache__" not in path.parts:
+                    entries[path.relative_to(checkout).as_posix()] = (path, None)
         for name, record in records.items():
             if name.startswith(("resources/","runtime-win64/","vendor/common/","vendor/win64/")) or name==SERVER_TEMPLATE:
                 entries[SERVER+"/"+name]=(inputs.local_path(server,name),record["sha256"])

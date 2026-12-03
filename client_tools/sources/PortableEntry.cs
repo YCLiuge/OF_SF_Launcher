@@ -51,11 +51,24 @@ namespace OfSfPortable {
             return doc.files;
         }
         sealed class ManifestData { public int version {get;set;} public Dictionary<string,string> files {get;set;} }
+        static Version InstalledVersion(string exePath) {
+            try {
+                if(!File.Exists(exePath))return null;
+                var info=FileVersionInfo.GetVersionInfo(exePath);
+                return new Version(info.FileMajorPart,info.FileMinorPart,info.FileBuildPart,info.FilePrivatePart);
+            } catch { return null; }
+        }
+        static bool InstalledIsNewer(string root) {
+            var installed=InstalledVersion(Path.Combine(root,Exe));
+            var self=Assembly.GetExecutingAssembly().GetName().Version;
+            return installed!=null && self!=null && installed>self && Owned(root) && File.Exists(Path.Combine(root,Index));
+        }
         static void Install(string root){
             CheckOrdinary(root);Directory.CreateDirectory(root);
             string marker=Target(root,Marker),index=Target(root,Index);
             if(Directory.EnumerateFileSystemEntries(root).Any()&&!Owned(root))
                 throw new IOException("同目录已有名为「OF_SF 登陆器」的其他文件夹。请把 EXE 放在另一位置。");
+            if(InstalledIsNewer(root))return;
             using(var payload=Assembly.GetExecutingAssembly().GetManifestResourceStream("OF_SF.zip"))
             using(var archive=new ZipArchive(payload,ZipArchiveMode.Read)){
                 var desired=Manifest(Read(archive.GetEntry(Index)));

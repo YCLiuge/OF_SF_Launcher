@@ -1,0 +1,256 @@
+"""End-to-end verification for GitHub auto-update, one-click local OF_SF server, and upgraded Mod tools."""
+import argparse
+import hashlib
+import http.server
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+import zipfile
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "client_tools"))
+
+import player_mod
+import player_update
+
+
+def _free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class AutoUpdateTests(unittest.TestCase):
+    def test_version_parsing(self):
+        self.assertEqual(player_update.parse_version("v1.1.12-r18"), (1, 1, 12, 18))
+        self.assertEqual(player_update.parse_version("1.1.12.17"), (1, 1, 12, 17))
+        self.assertTrue(player_update.is_newer("v1.1.12-r19", "1.1.12-r18"))
+        self.assertFalse(player_update.is_newer("v1.1.12-r18", "1.1.12-r18"))
+        self.assertFalse(player_update.is_newer("v1.1.12-r17", "1.1.12-r18"))
+        self.assertFalse(player_update.is_newer("draft-tag", "1.1.12-r18"))
+
+    def test_check_and_verified_stage(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # Create a minimal valid launcher update ZIP
+            exe_data = b"MZ-FAKE-LAUNCHER-R19"
+            exe_sha = hashlib.sha256(exe_data).hexdigest()
+            stamp = b'{"product":"OF_SF-Player-1.1.12"}\n'
+            index = json.dumps({"version": 1, "files": {player_update.EXE_NAME: exe_sha}}).encode()
+            zpath = root / "update.zip"
+            with zipfile.ZipFile(zpath, "w") as zf:
+                zf.writestr(player_update.EXE_NAME, exe_data)
+                zf.writestr(player_update.STAMP, stamp)
+                zf.writestr(player_update.INDEX, index)
+            zbytes = zpath.read_bytes()
+            zsha = hashlib.sha256(zbytes).hexdigest()
+            good_sums = f"{zsha}  {player_update.ZIP_ASSET}\n".encode()
+            bad_sums = f"{'0'*64}  {player_update.ZIP_ASSET}\n".encode()
+
+            state = {"sums": good_sums}
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def do_GET(self):
+                    base = f"http://127.0.0.1:{self.server.server_port}"
+                    if self.path == "/latest":
+                        body = json.dumps({
+                            "tag_name": "v1.1.12-r19",
+                            "html_url": "https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/v1.1.12-r19",
+                            "published_at": "2026-12-03T12:00:00Z",
+                            "body": "Test release notes",
+                            "draft": False,
+                            "prerelease": False,
+                            "assets": [
+                                {"name": player_update.ZIP_ASSET, "size": len(zbytes), "browser_download_url": base + "/zip"},
+                                {"name": player_update.SUMS_ASSET, "size": len(state["sums"]), "browser_download_url": base + "/sums"},
+                            ],
+                        }).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    elif self.path == "/zip":
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(zbytes)))
+                        self.end_headers()
+                        self.wfile.write(zbytes)
+                    elif self.path == "/sums":
+                        data = state["sums"]
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(data)))
+                        self.end_headers()
+                        self.wfile.write(data)
+                    else:
+                        self.send_response(404)
+                        self.end_headers()
+
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                api = f"http://127.0.0.1:{srv.server_port}/latest"
+                info = player_update.check_update("1.1.12-r18", {"apiUrl": api})
+                self.assertTrue(info["ok"] and info["updateAvailable"])
+                self.assertEqual(info["latestVersion"], "v1.1.12-r19")
+
+                same = player_update.check_update("1.1.12-r19", {"apiUrl": api})
+                self.assertTrue(same["ok"] and not same["updateAvailable"])
+
+                # Bad checksum must be rejected
+                state["sums"] = bad_sums
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    player_update.apply_update(root / "install", "1.1.12-r18", os.getpid(), {"apiUrl": api}, spawn=False)
+
+                # Valid checksum stages cleanly
+                state["sums"] = good_sums
+                (root / "install").mkdir()
+                res = player_update.apply_update(root / "install", "1.1.12-r18", os.getpid(), {"apiUrl": api}, spawn=False)
+                self.assertTrue(res["ok"] and res["updated"])
+                self.assertEqual(res["sha256"], zsha)
+                self.assertTrue(Path(res["stagedFile"]).is_file())
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
+class UpgradedModTests(unittest.TestCase):
+    def test_import_extra_and_uninstall(self):
+        with tempfile.TemporaryDirectory() as td:
+            client = Path(td) / "Client"
+            (client / "Mods").mkdir(parents=True)
+            (client / "UserLibs").mkdir(parents=True)
+            (client / "MelonLoader/net6").mkdir(parents=True)
+            (client / "version.dll").write_bytes(b"v")
+            (client / "MelonLoader/net6/MelonLoader.dll").write_bytes(b"m")
+            (client / "Mods/mod.dll").write_bytes(b"host")
+            (client / "UserLibs/Chat.Client.dll").write_bytes(b"chat")
+            (client / "Mods/cache").mkdir(parents=True)
+            (client / "Mods/cache/ofsf_catalog.dll").write_bytes(b"cat")
+            (client / "Mods/cache/manifest.json").write_text(
+                json.dumps({"modules": [{"id": "ofsf_catalog", "enabled": True}, {"id": "custom", "enabled": True}]}),
+                encoding="utf-8",
+            )
+
+            dll_src = Path(td) / "LocalHomeModule.dll"
+            dll_src.write_bytes(b"fake-dll")
+            added = player_mod.import_extra(client, dll_src)
+            self.assertEqual(added, ["Mods/LocalHomeModule.dll"])
+
+            # Reject overriding OFChannelLogin.dll
+            bad_src = Path(td) / "OFChannelLogin.dll"
+            bad_src.write_bytes(b"bad")
+            with self.assertRaisesRegex(ValueError, "OFChannelLogin"):
+                player_mod.import_extra(client, bad_src)
+
+            # Import zip with UserLibs + Mods + UserData
+            zsrc = Path(td) / "bundle.zip"
+            with zipfile.ZipFile(zsrc, "w") as zf:
+                zf.writestr("UserLibs/HelperLib.dll", b"lib")
+                zf.writestr("Mods/DrawGuessModule.dll", b"dg")
+                zf.writestr("UserData/GameOptimizer.json", b'{"Enabled":true}')
+            added_zip = player_mod.import_extra(client, zsrc)
+            self.assertIn("UserLibs/HelperLib.dll", added_zip)
+            self.assertIn("Mods/DrawGuessModule.dll", added_zip)
+            self.assertIn("UserData/GameOptimizer.json", added_zip)
+
+            st = player_mod.inspect_client_mods(client)
+            self.assertTrue(st["installed"])
+            self.assertIn("LocalHomeModule.dll", st["extraMods"])
+            self.assertIn("DrawGuessModule.dll", st["extraMods"])
+
+            # Uninstall preserves loader when keep_loader=True (or extra DLLs exist)
+            removed = player_mod.uninstall_mods(client, keep_loader=True)
+            self.assertIn("Mods/mod.dll", removed)
+            self.assertTrue((client / "version.dll").is_file())
+            manifest = json.loads((client / "Mods/cache/manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual([m["id"] for m in manifest["modules"]], ["custom"])
+
+
+def run_local_server_e2e(unpacked_root):
+    """Run real local OF_SF server start -> TLS probe (CA + fingerprint) -> Admin Web -> backup -> stop."""
+    py = unpacked_root / "OverField-Server/runtime-win64/python.exe"
+    script = unpacked_root / "client_tools/player_local_server.py"
+    assert py.is_file() and script.is_file(), f"Missing runtime or script under {unpacked_root}"
+    import subprocess
+
+    def call(payload):
+        res = subprocess.run(
+            [str(py), "-B", str(script)],
+            input=json.dumps(payload).encode("utf-8"),
+            cwd=str(unpacked_root),
+            capture_output=True,
+            check=True,
+        )
+        out = json.loads(res.stdout.decode("utf-8"))
+        assert out.get("ok") is True, f"Action {payload.get('action')} failed: {out}"
+        return out
+
+    with tempfile.TemporaryDirectory(prefix="ofsf-local-srv-test-") as td:
+        port = _free_port()
+        try:
+            started = call({"action": "start", "port": port, "stateDir": td, "registration": "open"})
+            assert started["running"] is True
+            assert len(started["certFingerprint"]) == 64
+            assert Path(started["caPath"]).is_file()
+            assert started["managerAvailable"] is True
+
+            # 1. Verify player_connection.probe with generated ca.pem over real TLS!
+            probe_script = unpacked_root / "client_tools/player_connection.py"
+            pr = subprocess.run(
+                [str(py), "-B", str(probe_script)],
+                input=json.dumps({"address": started["localUrl"], "caFile": started["caPath"], "probe": True}).encode(),
+                cwd=str(unpacked_root),
+                capture_output=True,
+                check=True,
+            )
+            probe_doc = json.loads(pr.stdout.decode("utf-8"))
+            assert probe_doc.get("ok") is True and probe_doc.get("nicknameCheck") is True, f"Probe failed: {probe_doc}"
+
+            # 2. Verify fingerprint-based connect flow (without ca.pem) returns matching SHA-256!
+            fp_req = subprocess.run(
+                [str(py), "-B", str(probe_script)],
+                input=json.dumps({"address": started["localUrl"]}).encode(),
+                cwd=str(unpacked_root),
+                capture_output=True,
+                check=True,
+            )
+            fp_doc = json.loads(fp_req.stdout.decode("utf-8"))
+            assert fp_doc.get("code") == "fingerprint_required" and fp_doc.get("fingerprint") == started["certFingerprint"], f"Fingerprint mismatch: {fp_doc}"
+
+            # 3. Verify bundled OF_SF_Manager Web UI responds HTTP 200 on loopback admin port!
+            with urllib.request.urlopen(started["adminUrl"], timeout=5) as resp:
+                html = resp.read().decode("utf-8", errors="replace")
+                assert resp.status == 200 and "<html" in html.lower(), "Admin UI not served"
+
+            # 4. Verify backup stops -> archives -> restarts cleanly!
+            bak = call({"action": "backup", "stateDir": td})
+            assert Path(bak["backupPath"]).is_file() and bak["restarted"] is True
+            assert call({"action": "status", "stateDir": td})["running"] is True
+            print("PASS one-click local OF_SF server: TLS CA + fingerprint, probe, OF_SF_Manager Web UI, backup & restart")
+        finally:
+            call({"action": "stop", "stateDir": td})
+        stopped = call({"action": "status", "stateDir": td})
+        assert stopped["running"] is False, f"Server still running: {stopped}"
+        print("PASS one-click local OF_SF server clean stop")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--unpacked-root", type=Path, help="Optional unpacked launcher root to run live local server E2E")
+    args, remaining = parser.parse_known_args()
+    suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    if args.unpacked_root:
+        run_local_server_e2e(args.unpacked_root.resolve())

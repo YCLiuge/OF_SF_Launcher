@@ -25,19 +25,19 @@ namespace OfSfPlayer {
         readonly string root = AppDomain.CurrentDomain.BaseDirectory;
         readonly bool picker, reconnect, demo;
         readonly FrameworkElement view;
-        bool busy, registering, inSettings, normalizingEndpoint;
+        bool busy, registering, inSettings, inLocalServer, normalizingEndpoint;
         bool inHelp;
-        double accountOffset,settingsOffset,helpReturnOffset;
+        double accountOffset,settingsOffset,localServerOffset,helpReturnOffset;
         IInputElement helpReturnFocus;
         string caOverride="", verifiedInput="", proof="", challenge="", purpose="", pending="";
-        Data connection, session;
+        Data connection, session, latestUpdate, localServerState;
         readonly RealmAccounts accounts;
-        bool filling, changingPassword, syncingChannel, channelLoginManual;
+        bool filling, changingPassword, syncingChannel, channelLoginManual, updateDismissed;
         string shownRealm="",filledUser="",lastDetectedChannel="";
         string probedEndpoint="",probedCa="";
         bool probedNicknameCheck,nicknameBlocked;
         DateTime playUntil, importUntil;
-        CancellationTokenSource pendingProbe, pendingNicknameCheck;
+        CancellationTokenSource pendingProbe, pendingNicknameCheck, pendingUpdateCheck;
 
         internal PlayerWindow(bool selectRealm, bool reconnecting, bool demonstration)
             : this(selectRealm,reconnecting,demonstration,@"Software\OF_SF\RealmAccounts") {}
@@ -62,10 +62,22 @@ namespace OfSfPlayer {
             PreviewKeyDown+=HandleNavigation;
             Click("Help",()=>ShowHelp(!inHelp)); Click("ReturnHelp",()=>ShowHelp(false));
             Click("Options",()=>ShowSettings(!inSettings)); Click("AcceptSettings",()=>Run("save"));
+            Click("LocalServerBtn",()=>ShowLocalServer(!inLocalServer)); Click("ReturnLocalServer",()=>ShowLocalServer(false));
+            Click("StartLocalServer",()=>Run("server-start")); Click("StopLocalServer",()=>Run("server-stop"));
+            Click("BackupLocalServer",()=>Run("server-backup")); Click("AllowLocalFirewall",()=>Run("server-firewall"));
+            Click("UseLocalServer",UseLocalServerEndpoint); Click("CopyServerInvite",CopyLocalServerInvite);
+            Click("OpenLocalAdmin",OpenLocalServerAdmin);
+            Click("OpenCertFolder",()=>OpenLocalFolder("certsDir")); Click("OpenServerFolder",()=>OpenLocalFolder("stateDir"));
+            Click("CheckUpdateBtn",()=>Run("update-check")); Click("ApplyUpdateBtn",()=>Run("update-apply"));
+            Click("ApplyUpdateBanner",()=>Run("update-apply"));
+            Click("DismissUpdate",()=>{updateDismissed=true;C<Border>("UpdateBanner").Visibility=Visibility.Collapsed;});
+            Click("OpenReleasesBtn",()=>OpenPage("https://github.com/YCLiuge/OF_SF_Launcher/releases"));
             Click("InspectSource",()=>Run("inspect")); Click("SourceBrowse",()=>Browse("Source")); Click("BaseBrowse",()=>Browse("Work"));
             Click("SelectCa",SelectCa); Click("Test",()=>Run("test")); Click("Reverify",()=>Run("renew"));
             Click("ModProject",()=>OpenPage("https://github.com/jianx14/overfiled-mod"));
             Click("InstallMod",()=>Run("mod")); Click("LocalMod",()=>Run("mod-local"));
+            Click("ImportExtraMod",()=>Run("mod-import")); Click("UninstallMod",()=>Run("mod-uninstall"));
+            Click("OpenModsDir",OpenModsFolder);
             Click("ClearWork",()=>Run("uninstall")); Click("CheckAccount",()=>Run("check"));
             Click("RefreshCaptcha",()=>Run("refresh")); Click("ImportSave",()=>Run("import"));
             Click("Primary",()=>Run(changingPassword?"change-password":pending!=""?pending:registering?"register":"play"));
@@ -102,8 +114,9 @@ namespace OfSfPlayer {
                 }
             }));
             Closing+=delegate(object s,System.ComponentModel.CancelEventArgs e){if(busy)e.Cancel=true;};
-            Closed+=delegate{if(pendingProbe!=null)pendingProbe.Cancel();if(pendingNicknameCheck!=null)pendingNicknameCheck.Cancel();};
-            Loaded+=delegate{QueueProbe(Address);};
+            Closed+=delegate{if(pendingProbe!=null)pendingProbe.Cancel();if(pendingNicknameCheck!=null)pendingNicknameCheck.Cancel();if(pendingUpdateCheck!=null)pendingUpdateCheck.Cancel();};
+            Loaded+=delegate{QueueProbe(Address);QueueStartupUpdateCheck();};
+            InitVersionLabels();
             SetMode(false,true); if(!demo){Restore();FillAccount(RealmAccounts.Endpoint(Address));}
             if(reconnect) Status("登录已过期或连接已中断。请重新登录当前区服以返回游戏。");
         }
@@ -305,12 +318,26 @@ namespace OfSfPlayer {
                 cts.Dispose();
             }
         }
+        static string CurrentVersion(){
+            var asm=Assembly.GetExecutingAssembly();
+            var attr=Attribute.GetCustomAttribute(asm,typeof(AssemblyInformationalVersionAttribute)) as AssemblyInformationalVersionAttribute;
+            if(attr!=null&&!String.IsNullOrWhiteSpace(attr.InformationalVersion))return attr.InformationalVersion.Trim();
+            var v=asm.GetName().Version;
+            return v==null?"1.1.12":v.Major+"."+v.Minor+"."+v.Build+"-r"+v.Revision;
+        }
+        void InitVersionLabels(){
+            string ver=CurrentVersion();
+            int dash=ver.IndexOf("-r",StringComparison.OrdinalIgnoreCase);
+            C<TextBlock>("HeaderVersion").Text=dash>=0?ver.Substring(dash+1):"v"+ver;
+            C<TextBlock>("CurrentVersionText").Text="v"+ver;
+        }
         void FitLayout(){
             bool compact=ActualWidth<740;
             var columns=((Grid)view).ColumnDefinitions;
             columns[0].Width=compact?new GridLength(0):new GridLength(1,GridUnitType.Star);
             columns[1].Width=compact?new GridLength(1,GridUnitType.Star):new GridLength(452);
             C<Grid>("Form").Margin=ActualWidth<440?new Thickness(14,12,12,12):new Thickness(24,16,20,16);
+            C<TextBlock>("HeaderVersion").Visibility=ActualWidth<410?Visibility.Collapsed:Visibility.Visible;
         }
         void HandleNavigation(object sender,KeyEventArgs e){
             if(busy)return;
@@ -318,15 +345,19 @@ namespace OfSfPlayer {
             else if(e.Key==Key.Escape&&inHelp){ShowHelp(false);e.Handled=true;}
         }
         void UpdatePage(){
-            C<StackPanel>("AccountPanel").Visibility=C<StackPanel>("AccountActions").Visibility=!inSettings&&!inHelp?Visibility.Visible:Visibility.Collapsed;
+            bool onAccount=!inSettings&&!inLocalServer&&!inHelp;
+            C<StackPanel>("AccountPanel").Visibility=C<StackPanel>("AccountActions").Visibility=onAccount?Visibility.Visible:Visibility.Collapsed;
             C<StackPanel>("SettingsPanel").Visibility=C<Button>("AcceptSettings").Visibility=inSettings&&!inHelp?Visibility.Visible:Visibility.Collapsed;
+            C<StackPanel>("LocalServerPanel").Visibility=C<Button>("ReturnLocalServer").Visibility=inLocalServer&&!inHelp?Visibility.Visible:Visibility.Collapsed;
             C<StackPanel>("HelpPanel").Visibility=C<Button>("ReturnHelp").Visibility=inHelp?Visibility.Visible:Visibility.Collapsed;
             C<Button>("Options").Visibility=inHelp?Visibility.Collapsed:Visibility.Visible;
+            C<Button>("LocalServerBtn").Visibility=inHelp?Visibility.Collapsed:Visibility.Visible;
             C<Button>("Help").Content=inHelp?"关闭帮助":"使用帮助";
             C<Button>("Help").ToolTip=inHelp?"返回表单（Esc）":"打开使用帮助（F1）";
             C<Button>("Options").Content=inSettings?"返回":"设置";
-            C<Button>("ReturnHelp").Content=inSettings?"返回设置":changingPassword?"返回修改密码":registering?"返回注册":"返回登录";
-            C<Button>("Primary").IsDefault=!inSettings&&!inHelp;
+            C<Button>("LocalServerBtn").Content=inLocalServer?"返回":"本地开服";
+            C<Button>("ReturnHelp").Content=inSettings?"返回设置":inLocalServer?"返回本地开服":changingPassword?"返回修改密码":registering?"返回注册":"返回登录";
+            C<Button>("Primary").IsDefault=onAccount;
             C<Button>("AcceptSettings").IsDefault=inSettings&&!inHelp;
             Status(C<TextBlock>("Status").Text);
         }
@@ -336,9 +367,10 @@ namespace OfSfPlayer {
             if(show){
                 helpReturnFocus=Keyboard.FocusedElement;
                 helpReturnOffset=scroll.VerticalOffset;
-                C<Expander>("HelpAccount").IsExpanded=!inSettings;
+                C<Expander>("HelpAccount").IsExpanded=!inSettings&&!inLocalServer;
                 C<Expander>("HelpGame").IsExpanded=inSettings;
-                foreach(var topic in new[]{"HelpLaunch","HelpImport","HelpTrust","HelpIssues"})C<Expander>(topic).IsExpanded=false;
+                C<Expander>("HelpLocalServer").IsExpanded=inLocalServer;
+                foreach(var topic in new[]{"HelpLaunch","HelpImport","HelpTrust","HelpIssues","HelpModUpdate"})C<Expander>(topic).IsExpanded=false;
             }
             inHelp=show;UpdatePage();view.UpdateLayout();
             if(show){
@@ -396,13 +428,29 @@ namespace OfSfPlayer {
         string Address { get { return C<ComboBox>("Endpoint").Text.Trim(); } }
         void ShowSettings(bool show){
             var scroll=C<ScrollViewer>("ContentScroll");
-            if(inSettings!=show){
-                if(inSettings)settingsOffset=scroll.VerticalOffset;else accountOffset=scroll.VerticalOffset;
+            if(inSettings!=show||inLocalServer){
+                if(inSettings)settingsOffset=scroll.VerticalOffset;
+                else if(inLocalServer)localServerOffset=scroll.VerticalOffset;
+                else accountOffset=scroll.VerticalOffset;
+                inLocalServer=false;
                 inSettings=show;UpdatePage();view.UpdateLayout();
                 scroll.ScrollToVerticalOffset(show?settingsOffset:accountOffset);
             }
             UpdateChannelHint();
             C<TextBlock>("TrustLabel").Text=Flag(connection,"bundledPublicCa")?"已通过登陆器内置的公有根证书验证。":caOverride!=""?"已选择本地 CA 文件":connection!=null&&Get(connection,"caFile")!=""?"此区服使用已核对的专用证书。":"优先使用系统及已保存的可信证书。";
+            if(show)RefreshModStatusAsync();
+        }
+        void ShowLocalServer(bool show){
+            var scroll=C<ScrollViewer>("ContentScroll");
+            if(inLocalServer!=show||inSettings){
+                if(inSettings)settingsOffset=scroll.VerticalOffset;
+                else if(inLocalServer)localServerOffset=scroll.VerticalOffset;
+                else accountOffset=scroll.VerticalOffset;
+                inSettings=false;
+                inLocalServer=show;UpdatePage();view.UpdateLayout();
+                scroll.ScrollToVerticalOffset(show?localServerOffset:accountOffset);
+            }
+            if(show)RefreshLocalServerStatusAsync();
         }
         void SetMode(bool reg,bool keep){
             if(!keep&&registering!=reg)ResetIdentity();
@@ -496,6 +544,7 @@ namespace OfSfPlayer {
                                      File.Exists(Path.Combine(home,"Client","Mods","OFChannelLogin.dll"));
                     }
                     C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
+                    C<CheckBox>("AutoUpdate").IsChecked=!saved.ContainsKey("autoUpdate")||Flag(saved,"autoUpdate");
                 }finally{syncingChannel=false;}
                 UpdateChannelHint();
                 object history;var box=C<ComboBox>("Endpoint");
@@ -580,7 +629,7 @@ namespace OfSfPlayer {
         }
         internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);else if(mode=="help")ShowHelp(true);}
         internal bool Check(){
-            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<CheckBox>("ChannelLogin")!=null&&C<TextBlock>("ChannelLoginHint")!=null&&OfSfImport.ImportWindow.CheckLayout();
+            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<CheckBox>("ChannelLogin")!=null&&C<TextBlock>("ChannelLoginHint")!=null&&C<Button>("LocalServerBtn")!=null&&C<Button>("CheckUpdateBtn")!=null&&C<Button>("ImportExtraMod")!=null&&OfSfImport.ImportWindow.CheckLayout();
         }
     }
 

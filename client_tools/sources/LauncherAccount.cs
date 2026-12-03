@@ -75,7 +75,8 @@ namespace OfSfPlayer {
             var mode=(ComboBoxItem)C<ComboBox>("DisplayMode").SelectedItem;
             return new Data{{"source",TextOf("Source")},{"base",TextOf("Work")},{"publicTls",Get(connection,"publicTls")},
                             {"caFile",Get(connection,"caFile")},{"display",(string)mode.Tag},
-                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},{"channelLoginManual",channelLoginManual}};
+                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},{"channelLoginManual",channelLoginManual},
+                            {"autoUpdate",C<CheckBox>("AutoUpdate").IsChecked==true}};
         }
         async Task<Data> Api(string action,Data data){
             data["server"]=Config();data["action"]=action;
@@ -277,8 +278,208 @@ namespace OfSfPlayer {
             if(C<CheckBox>("Remember").IsChecked==true)C<PasswordBox>("Secret").Password=next;
             Status("密码已修改，请用新密码重新登录。");
         }
+        async void QueueStartupUpdateCheck(){
+            if(demo||C<CheckBox>("AutoUpdate").IsChecked!=true)return;
+            if(Environment.GetEnvironmentVariable("OF_DISABLE_UPDATE_CHECK")=="1")return;
+            var cts=new CancellationTokenSource();
+            pendingUpdateCheck=cts;
+            try{
+                await Task.Delay(1500,cts.Token);
+                cts.CancelAfter(12000);
+                var raw=await Execute("player_update.py","",new Data{{"action","check"},{"currentVersion",CurrentVersion()}},true,cts.Token);
+                if(cts.IsCancellationRequested||!IsLoaded)return;
+                var info=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Data>(raw);
+                if(Flag(info,"ok"))ApplyUpdateInfo(info,true);
+            }catch(Exception){
+            }finally{
+                if(pendingUpdateCheck==cts)pendingUpdateCheck=null;
+                cts.Dispose();
+            }
+        }
+        void ApplyUpdateInfo(Data info,bool silent){
+            bool avail=Flag(info,"updateAvailable");
+            string latest=Get(info,"latestVersion");
+            if(avail){
+                latestUpdate=info;
+                C<Button>("ApplyUpdateBtn").IsEnabled=true;
+                C<TextBlock>("UpdateSettingsText").Text="发现新版本 "+latest+"（当前 v"+CurrentVersion()+"），点击「立即更新」即可校验 SHA-256 并原位升级。";
+                C<TextBlock>("UpdateBannerText").Text="发现新版本 "+latest+"，支持一键自动更新";
+                if(!updateDismissed)C<Border>("UpdateBanner").Visibility=Visibility.Visible;
+                if(!silent)Status("发现新版本 "+latest+"，可点击「立即更新」升级。");
+            }else{
+                latestUpdate=null;
+                C<Button>("ApplyUpdateBtn").IsEnabled=false;
+                C<Border>("UpdateBanner").Visibility=Visibility.Collapsed;
+                C<TextBlock>("UpdateSettingsText").Text="当前已是最新版本（v"+CurrentVersion()+"）。";
+                if(!silent)Status("当前已是最新版本（v"+CurrentVersion()+"）。");
+            }
+        }
+        async Task CheckUpdatesManual(){
+            Status("正在连接 GitHub 检查最新版本…");
+            var info=await Json("player_update.py",new Data{{"action","check"},{"currentVersion",CurrentVersion()}});
+            if(!Flag(info,"ok"))throw new IOException(Error(info));
+            updateDismissed=false;
+            ApplyUpdateInfo(info,false);
+        }
+        async Task ApplyUpdateAction(){
+            if(latestUpdate==null){
+                Status("正在核对 GitHub 最新版本…");
+                var info=await Json("player_update.py",new Data{{"action","check"},{"currentVersion",CurrentVersion()}});
+                if(!Flag(info,"ok"))throw new IOException(Error(info));
+                ApplyUpdateInfo(info,true);
+                if(latestUpdate==null){Status("当前已是最新版本（v"+CurrentVersion()+"）。");return;}
+            }
+            string latest=Get(latestUpdate,"latestVersion");
+            string notes=Get(latestUpdate,"notes");
+            string summary=notes.Length>260?notes.Substring(0,260)+"…":notes;
+            if(MessageBox.Show(this,"即将从 GitHub 下载并校验 "+latest+"，自动原位更新并重启登陆器（已有连接设置、游戏副本与本地服务器存档均会保留）。\n\n"+summary,
+                "自动更新至 "+latest,MessageBoxButton.YesNo,MessageBoxImage.Information)!=MessageBoxResult.Yes)return;
+            Status("正在从 GitHub 下载并校验 "+latest+"（请稍候，约 60 MB）…");
+            var res=await Json("player_update.py",new Data{
+                {"action","apply"},{"currentVersion",CurrentVersion()},
+                {"pid",System.Diagnostics.Process.GetCurrentProcess().Id}
+            });
+            if(!Flag(res,"ok"))throw new IOException(Error(res));
+            if(!Flag(res,"updated")){Status(Get(res,"message"));return;}
+            Status("更新包校验通过，正在关闭并重启至 "+latest+"…");
+            busy=false;
+            Application.Current.Shutdown();
+        }
+        async void RefreshLocalServerStatusAsync(){
+            if(demo)return;
+            try{
+                var info=await Json("player_local_server.py",new Data{{"action","status"}});
+                if(Flag(info,"ok")&&IsLoaded)ApplyLocalServerState(info);
+            }catch(Exception){}
+        }
+        void ApplyLocalServerState(Data info){
+            localServerState=info;
+            bool running=Flag(info,"running");
+            string port=Get(info,"port");if(port=="")port="18443";
+            C<Border>("ServerBadge").Background=Brush(running?"#E3F4EC":"#EAF2EE");
+            C<TextBlock>("ServerBadgeText").Foreground=Brush(running?"#126B57":"#4A6357");
+            C<TextBlock>("ServerBadgeText").Text=running?"运行中 · 端口 "+port:"未启动";
+            C<Button>("StartLocalServer").IsEnabled=!running;
+            C<Button>("StopLocalServer").IsEnabled=running;
+            C<Button>("OpenLocalAdmin").IsEnabled=running;
+            if(!running&&TextOf("ServerPort")=="")C<TextBox>("ServerPort").Text=port;
+            else if(running)C<TextBox>("ServerPort").Text=port;
+            string customHost=Get(info,"customHost");
+            if(running||TextOf("ServerCustomHost")=="")C<TextBox>("ServerCustomHost").Text=customHost;
+            C<CheckBox>("ServerOpenReg").IsChecked=Get(info,"registration")!="closed";
+            var urls=new List<string>();
+            object rawUrls;
+            if(info.TryGetValue("friendUrls",out rawUrls)&&rawUrls is System.Collections.IEnumerable)
+                foreach(var u in (System.Collections.IEnumerable)rawUrls){string s=Convert.ToString(u);if(!String.IsNullOrEmpty(s))urls.Add(s);}
+            C<TextBox>("FriendServerUrls").Text=urls.Count>0?String.Join("  |  ",urls):Get(info,"localUrl");
+            string short8=Get(info,"certShort8");
+            C<TextBlock>("LocalCertShort8").Text=short8!=""?short8:"—";
+            bool hasCert=Get(info,"caPath")!="";
+            C<Button>("UseLocalServer").IsEnabled=running&&hasCert;
+            C<Button>("CopyServerInvite").IsEnabled=Get(info,"shareText")!="";
+        }
+        async Task HandleLocalServerAction(string action){
+            int port;
+            if(!Int32.TryParse(TextOf("ServerPort"),out port)||port<1024||port>65535)port=18443;
+            var payload=new Data{{"action",action},{"port",port},{"customHost",TextOf("ServerCustomHost")},
+                                 {"registration",C<CheckBox>("ServerOpenReg").IsChecked==true?"open":"closed"}};
+            if(action=="start")Status("正在生成 TLS 证书并启动本地 OF_SF 服务器与加密网关…");
+            else if(action=="stop")Status("正在安全停止本地服务器…");
+            else if(action=="backup")Status("正在停服备份本地存档（备份完成后自动恢复运行）…");
+            else if(action=="firewall")Status("正在请求 Windows 防火墙放行 TCP 端口 "+port+"…");
+            var res=await Json("player_local_server.py",payload);
+            if(!Flag(res,"ok"))throw new IOException(Error(res));
+            if(action=="backup"){
+                Status("存档已备份至："+Get(res,"backupPath"));
+                RefreshLocalServerStatusAsync();
+                return;
+            }
+            if(action=="firewall"){
+                Status("已发起防火墙规则添加（TCP "+port+"），请在系统权限弹窗点击确认。");
+                return;
+            }
+            ApplyLocalServerState(res);
+            Status(action=="start"?"本地服务器已启动！可点击「一键填入本机地址」直接进入，或「复制联机邀请给朋友」。":"本地服务器已安全停止。");
+        }
+        void UseLocalServerEndpoint(){
+            if(localServerState==null||!Flag(localServerState,"running")){Status("请先启动本地服务器。",true);return;}
+            string url=Get(localServerState,"localUrl");
+            string ca=Get(localServerState,"caPath");
+            if(url==""||ca==""){Status("本机证书尚未就绪。",true);return;}
+            var box=C<ComboBox>("Endpoint");
+            normalizingEndpoint=true;
+            try{
+                if(!box.Items.Contains(url))box.Items.Add(url);
+                box.Text=url;
+            }finally{normalizingEndpoint=false;}
+            InvalidateConnection();
+            caOverride=ca;
+            ShowLocalServer(false);
+            QueueProbe(url);
+            Status("已填入本机区服地址并加载本机证书，可直接注册或登录进入游戏。");
+        }
+        void CopyLocalServerInvite(){
+            string share=Get(localServerState,"shareText");
+            if(share==""){Status("请先启动本地服务器生成证书与联机信息。",true);return;}
+            Clipboard.SetText(share);
+            Status("已复制朋友联机地址与证书指纹末 8 位，可直接发送给朋友。");
+        }
+        void OpenLocalServerAdmin(){
+            string url=Get(localServerState,"adminUrl");
+            if(url=="")url="http://127.0.0.1:18991/admin/";
+            OpenPage(url);
+            Status("已打开本机 Web 管理台（默认初始账号 root，密码 OverField1314Nya）。");
+        }
+        void OpenLocalFolder(string key){
+            string dir=Get(localServerState,key);
+            if(dir=="")dir=Path.Combine(root,"LocalServer");
+            try{
+                Directory.CreateDirectory(dir);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",dir){UseShellExecute=true});
+            }catch(Exception){Status("目录位置："+dir);}
+        }
+        async void RefreshModStatusAsync(){
+            if(demo)return;
+            try{
+                var info=await Json("player_mod.py",new Data{{"action","status"},{"source",TextOf("Source")},{"base",TextOf("Work")}});
+                if(Flag(info,"ok")&&IsLoaded)ApplyModStatus(info);
+            }catch(Exception){}
+        }
+        void ApplyModStatus(Data info){
+            bool installed=Flag(info,"installed");
+            bool melon=Flag(info,"melonReady");
+            bool dotnet=Flag(info,"dotnetReady");
+            var extras=new List<string>();
+            object rawExtras;
+            if(info.TryGetValue("extraMods",out rawExtras)&&rawExtras is System.Collections.IEnumerable)
+                foreach(var x in (System.Collections.IEnumerable)rawExtras)extras.Add(Convert.ToString(x));
+            var badge=C<Border>("ModBadge");
+            var label=C<TextBlock>("ModBadgeText");
+            var note=C<TextBlock>("ModStatusNote");
+            if(installed&&!dotnet){
+                badge.Background=Brush("#FDF3E1");label.Foreground=Brush("#9C5E14");label.Text="需 .NET 6+";
+                note.Text="扩展文件已安装，但未检测到 64 位 .NET 6.0+ 桌面运行时，请安装后再启动游戏。";
+            }else if(installed){
+                badge.Background=Brush("#E3F4EC");label.Foreground=Brush("#126B57");label.Text=extras.Count>0?"已就绪 · +"+extras.Count+" 模块":"已就绪";
+                note.Text="已部署 MelonLoader + overfiled-mod 宿主 + OF_Contracts 目录"+(extras.Count>0?"，及额外模块："+String.Join("、",extras):"")+"；进图按 Alt+9 输入 ofcatalog 使用。";
+            }else if(melon||extras.Count>0){
+                badge.Background=Brush("#EAF2EE");label.Foreground=Brush("#2E5C4E");label.Text="部分就绪";
+                note.Text="检测到已安装加载器或自定义模块"+(extras.Count>0?"（"+String.Join("、",extras)+"）":"")+"，可点击「一键在线部署 Mod」补齐核心扩展。";
+            }else{
+                badge.Background=Brush("#EAF2EE");label.Foreground=Brush("#4A6357");label.Text="未安装";
+                note.Text="一键部署 MelonLoader、离线生成组件、overfiled-mod 宿主与 OF_Contracts 区服目录；进图按 Alt+9 输入 ofcatalog 使用。";
+            }
+        }
+        void OpenModsFolder(){
+            try{
+                string home=TextOf("Work")!=""?Path.Combine(TextOf("Work"),"OF_SF-Player-1.1.12"):root;
+                string modsDir=Path.Combine(home,"Client","Mods");
+                if(!Directory.Exists(modsDir)){Status("尚未创建游戏副本或未部署 Mod，请先点击「一键在线部署 Mod」。",true);return;}
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",modsDir){UseShellExecute=true});
+            }catch(Exception error){Status(error.Message,true);}
+        }
         async Task InstallMod(bool offline){
-            var files=new Data();
+            var files=new Data{{"action","install"}};
             if(offline){
                 foreach(var pair in new[]{new[]{"package","选择独立的 OF_SF-ModCatalog-0.1.0-Windows.zip"},new[]{"host","选择上游的 mod.zip（已有宿主可取消）"}}){
                     var box=new Microsoft.Win32.OpenFileDialog{Title=pair[1],Filter="ZIP 安装包|*.zip"};
@@ -288,7 +489,10 @@ namespace OfSfPlayer {
                 files["offline"]=true;
             }
             files["source"]=TextOf("Source");files["base"]=TextOf("Work");
-            Status("正在准备游戏副本并检查 Mod 文件…");
+            string curUrl=connection!=null?Get(connection,"publicTls"):probedEndpoint;
+            string curCa=connection!=null?Get(connection,"caFile"):probedCa;
+            if(curUrl!=""){files["publicTls"]=curUrl;files["caFile"]=curCa;}
+            Status("正在准备游戏副本、部署 MelonLoader 与核心 Mod 组件（首次生成约需 1–2 分钟）…");
             var result=await Json("player_mod.py",files);
             if(Get(result,"code")=="loader_required"){
                 var target=Get(result,"client");
@@ -301,13 +505,51 @@ namespace OfSfPlayer {
                 return;
             }
             if(!Flag(result,"ok"))throw new IOException(Error(result));
-            Status("扩展已就绪。进入游戏后按 Alt+9，输入 ofcatalog 查看区服内容。");
+            object stObj;
+            if(result.TryGetValue("status",out stObj)&&stObj is Data)ApplyModStatus((Data)stObj);
+            if(Flag(result,"dotnetMissing")){
+                Status("Mod 已部署，但本机缺少 64 位 .NET 6.0+ 桌面运行时。",true);
+                if(MessageBox.Show(this,"Mod 文件已部署完成，但未检测到 64 位 .NET 6.0+ 桌面运行时（MelonLoader 必需）。\n\n是否打开微软官方下载页安装 .NET Desktop Runtime (x64)？",
+                    "缺少 .NET 桌面运行时",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes)
+                    OpenPage("https://dotnet.microsoft.com/download/dotnet/6.0");
+                return;
+            }
+            Status("一键 Mod 部署完成！进入游戏后按 Alt+9，输入 ofcatalog 查看区服内容与小游戏。");
+        }
+        async Task ImportExtraModAction(){
+            var box=new Microsoft.Win32.OpenFileDialog{Title="选择要导入的 Mod 文件（.dll 或 .zip）",Filter="Mod 模块或安装包|*.dll;*.zip"};
+            if(box.ShowDialog(this)!=true)return;
+            Status("正在导入自定义 Mod 模块…");
+            var res=await Json("player_mod.py",new Data{{"action","import-extra"},{"source",TextOf("Source")},{"base",TextOf("Work")},{"file",box.FileName}});
+            if(!Flag(res,"ok"))throw new IOException(Error(res));
+            object stObj;
+            if(res.TryGetValue("status",out stObj)&&stObj is Data)ApplyModStatus((Data)stObj);
+            var added=new List<string>();
+            object rawAdded;
+            if(res.TryGetValue("added",out rawAdded)&&rawAdded is System.Collections.IEnumerable)
+                foreach(var x in (System.Collections.IEnumerable)rawAdded)added.Add(Convert.ToString(x));
+            Status("已导入 Mod 文件："+String.Join("、",added));
+        }
+        async Task UninstallModAction(){
+            if(MessageBox.Show(this,"卸载本机游戏副本中的可选社区 Mod（overfiled-mod 与目录扩展）？\n不会删除游戏副本或影响区服存档；若启用了直连模式会保留其加载器。",
+                "卸载可选 Mod",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            Status("正在卸载可选 Mod…");
+            var res=await Json("player_mod.py",new Data{{"action","uninstall"},{"source",TextOf("Source")},{"base",TextOf("Work")}});
+            if(!Flag(res,"ok"))throw new IOException(Error(res));
+            object stObj;
+            if(res.TryGetValue("status",out stObj)&&stObj is Data)ApplyModStatus((Data)stObj);
+            Status("已卸载可选社区 Mod。");
         }
         async void Run(string action) {
             if(busy)return;
             busy=true;view.IsEnabled=false;
             try{
                 if(action=="mod"||action=="mod-local"){await InstallMod(action=="mod-local");return;}
+                if(action=="mod-import"){await ImportExtraModAction();return;}
+                if(action=="mod-uninstall"){await UninstallModAction();return;}
+                if(action=="update-check"){await CheckUpdatesManual();return;}
+                if(action=="update-apply"){await ApplyUpdateAction();return;}
+                if(action.StartsWith("server-")){await HandleLocalServerAction(action.Substring(7));return;}
                 if(action=="inspect"){
                     Status("正在检查客户端版本和安装文件…");
                     string msg=(await Execute("player_patch.py","inspect",new Data{{"source",TextOf("Source")}},false)).Trim();

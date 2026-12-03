@@ -506,6 +506,7 @@ def main():
         "display": display,
         "channelLogin": enabled,
         "channelLoginManual": manual,
+        "autoUpdate": bool(data.get("autoUpdate", prefs.get("autoUpdate", True))),
     }
     rows = [row for row in prefs.get("servers", []) if row.get("publicTls") != address]
     record["servers"] = [{"publicTls": address, "caFile": ca_file}, *rows[:23]]

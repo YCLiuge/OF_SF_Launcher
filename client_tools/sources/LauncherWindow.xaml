@@ -210,14 +210,25 @@
       <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,4,10">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <TextBlock Text="OF_SF" FontSize="13.5" FontWeight="Bold" Foreground="#185949" VerticalAlignment="Center"/>
-          <TextBlock Text="登陆器" FontSize="13" Foreground="#5B7066" Margin="6,0,0,0" VerticalAlignment="Center"/>
+          <TextBlock Text="登陆器" FontSize="13" Foreground="#5B7066" Margin="5,0,0,0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="HeaderVersion" Text="" FontSize="11" Foreground="#7A8F84" Margin="6,1,0,0" VerticalAlignment="Center"/>
         </StackPanel>
-        <Button x:Name="Help" DockPanel.Dock="Right" Content="使用帮助" ToolTip="打开使用帮助（F1）" Padding="10,5" FontSize="12" AutomationProperties.HelpText="按 F1 打开使用帮助"/>
-        <Button x:Name="Options" Margin="0,0,6,0" DockPanel.Dock="Right" Content="设置" Padding="11,5" FontSize="12" AutomationProperties.Name="游戏和连接设置"/>
+        <Button x:Name="Help" DockPanel.Dock="Right" Content="使用帮助" ToolTip="打开使用帮助（F1）" Padding="9,5" FontSize="12" AutomationProperties.HelpText="按 F1 打开使用帮助"/>
+        <Button x:Name="Options" Margin="0,0,5,0" DockPanel.Dock="Right" Content="设置" Padding="10,5" FontSize="12" AutomationProperties.Name="游戏和连接设置"/>
+        <Button x:Name="LocalServerBtn" Margin="0,0,5,0" DockPanel.Dock="Right" Content="本地开服" ToolTip="一键部署本地 OF_SF 区服，便于向朋友开放" Padding="9,5" FontSize="12" AutomationProperties.Name="本地服务器部署与管理"/>
       </DockPanel>
       <ScrollViewer x:Name="ContentScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
         <Grid Margin="0,2,6,8">
           <StackPanel x:Name="AccountPanel">
+            <Border x:Name="UpdateBanner" Visibility="Collapsed" Background="#E3F4EC" BorderBrush="#9ED4BC" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,10">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                  <Button x:Name="ApplyUpdateBanner" Content="立即更新" Background="#126B57" Foreground="White" BorderThickness="0" Padding="10,4" FontSize="12" Margin="6,0,4,0"/>
+                  <Button x:Name="DismissUpdate" Style="{StaticResource Ghost}" Content="稍后" Padding="5,4" FontSize="11.5"/>
+                </StackPanel>
+                <TextBlock x:Name="UpdateBannerText" Text="发现新版本" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="12" FontWeight="SemiBold" Foreground="#125543"/>
+              </DockPanel>
+            </Border>
             <TextBlock x:Name="Heading" Text="账号登录" FontSize="26" FontWeight="SemiBold" Foreground="#162A24" Margin="0,0,0,12"/>
             <Border Background="#E4ECE7" CornerRadius="9" Padding="3" Margin="0,0,0,6">
               <UniformGrid Rows="1"><Button x:Name="LoginTab" Content="登录" Style="{StaticResource TabButton}"/><Button x:Name="RegisterTab" Content="注册" Style="{StaticResource TabButton}"/></UniformGrid>
@@ -293,11 +304,35 @@
             </StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
               <DockPanel>
+                <Border x:Name="ModBadge" DockPanel.Dock="Right" Background="#EAF2EE" CornerRadius="10" Padding="8,2" VerticalAlignment="Center" Margin="6,0,0,0">
+                  <TextBlock x:Name="ModBadgeText" Text="未检查" FontSize="11" FontWeight="SemiBold" Foreground="#4A6357"/>
+                </Border>
                 <Button x:Name="ModProject" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="上游项目 ↗" Padding="4,1" FontSize="11.5"/>
-                <TextBlock Text="游戏内扩展（可选）" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
+                <TextBlock Text="一键 Mod 部署（可选）" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
               </DockPanel>
-              <TextBlock Style="{StaticResource Note}" Margin="0,5,0,9" Text="安装区服指南与小游戏目录扩展（overfiled-mod），进入场景后按 Alt+9 输入 ofcatalog 即可查看。"/>
-              <WrapPanel><Button x:Name="InstallMod" Content="在线安装" Margin="0,0,8,0" Padding="12,6" FontSize="12.5"/><Button x:Name="LocalMod" Style="{StaticResource Secondary}" Content="本地 ZIP 安装" Padding="12,6" FontSize="12.5" MinHeight="30"/></WrapPanel>
+              <TextBlock x:Name="ModStatusNote" Style="{StaticResource Note}" Margin="0,5,0,9" Text="一键部署 MelonLoader、离线生成组件、overfiled-mod 宿主与 OF_Contracts 区服目录；进图按 Alt+9 输入 ofcatalog 使用。"/>
+              <WrapPanel>
+                <Button x:Name="InstallMod" Content="一键在线部署 Mod" Margin="0,0,6,6" Padding="11,6" FontSize="12"/>
+                <Button x:Name="LocalMod" Style="{StaticResource Secondary}" Content="本地 ZIP 安装" Margin="0,0,6,6" Padding="10,6" FontSize="12" MinHeight="30"/>
+                <Button x:Name="ImportExtraMod" Style="{StaticResource Secondary}" Content="导入额外 DLL/ZIP" Margin="0,0,6,6" Padding="10,6" FontSize="12" MinHeight="30"/>
+                <Button x:Name="OpenModsDir" Style="{StaticResource Ghost}" Content="打开 Mods 目录" Margin="0,0,6,6" Padding="8,5" FontSize="12"/>
+                <Button x:Name="UninstallMod" Style="{StaticResource Danger}" Content="卸载扩展" Margin="0,0,0,6" Padding="10,5" FontSize="12"/>
+              </WrapPanel>
+            </StackPanel></Border>
+            <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
+              <DockPanel>
+                <Border DockPanel.Dock="Right" Background="#E6F3EC" CornerRadius="10" Padding="8,2" VerticalAlignment="Center" Margin="6,0,0,0">
+                  <TextBlock x:Name="CurrentVersionText" Text="v1.1.12" FontSize="11" FontWeight="SemiBold" Foreground="#176953"/>
+                </Border>
+                <Button x:Name="OpenReleasesBtn" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Content="GitHub 发布页 ↗" Padding="4,1" FontSize="11.5"/>
+                <TextBlock Text="版本与自动更新" Style="{StaticResource CardTitle}" VerticalAlignment="Center"/>
+              </DockPanel>
+              <CheckBox x:Name="AutoUpdate" IsChecked="True" Margin="0,8,0,0" Content="启动时自动检查 GitHub 新版本"/>
+              <TextBlock x:Name="UpdateSettingsText" Style="{StaticResource Note}" Margin="0,5,0,9" Text="支持自动从 GitHub Releases 下载并校验 SHA-256，原位升级且保留已有连接与副本。"/>
+              <WrapPanel>
+                <Button x:Name="CheckUpdateBtn" Content="检查更新" Margin="0,0,8,0" Padding="12,6" FontSize="12.5"/>
+                <Button x:Name="ApplyUpdateBtn" Style="{StaticResource Secondary}" Content="立即更新" IsEnabled="False" Padding="12,6" FontSize="12.5" MinHeight="30"/>
+              </WrapPanel>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
               <Expander Header="连接与证书"><StackPanel Margin="0,6,0,0">
@@ -315,6 +350,55 @@
               </StackPanel></Expander>
             </StackPanel></Border>
           </StackPanel>
+          <StackPanel x:Name="LocalServerPanel" Visibility="Collapsed">
+            <DockPanel Margin="0,0,0,10">
+              <Border x:Name="ServerBadge" DockPanel.Dock="Right" Background="#EAF2EE" CornerRadius="10" Padding="9,3" VerticalAlignment="Center">
+                <TextBlock x:Name="ServerBadgeText" Text="未启动" FontSize="11.5" FontWeight="SemiBold" Foreground="#4A6357"/>
+              </Border>
+              <TextBlock Text="本地服务器" FontSize="26" FontWeight="SemiBold" Foreground="#162A24"/>
+            </DockPanel>
+            <Border Style="{StaticResource Card}"><StackPanel>
+              <TextBlock Text="一键部署本机 OF_SF 区服" Style="{StaticResource CardTitle}"/>
+              <TextBlock Style="{StaticResource Note}" Margin="0,4,0,8" Text="使用登陆器内置服务端在当前电脑直接开服（自动生成本机/局域网 TLS 证书与加密玩家网关），无需额外下载或配置 OpenSSL。"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0">
+                  <TextBlock Text="对外 TLS 端口" Style="{StaticResource Field}" Margin="0,4,0,4"/>
+                  <TextBox x:Name="ServerPort" Text="18443" MaxLength="5" Tag="18443"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="公网/穿透域名或 IP（选填）" Style="{StaticResource Field}" Margin="0,4,0,4"/>
+                  <TextBox x:Name="ServerCustomHost" MaxLength="128" Tag="局域网留空；用 FRP/DDNS 可填域名"/>
+                </StackPanel>
+              </Grid>
+              <CheckBox x:Name="ServerOpenReg" IsChecked="True" Margin="0,10,0,10" Content="允许朋友自助注册新账号"/>
+              <UniformGrid Rows="1">
+                <Button x:Name="StartLocalServer" Content="一键部署并启动" Style="{StaticResource Primary}" MinHeight="38" FontSize="13.5" Margin="0,0,6,0"/>
+                <Button x:Name="StopLocalServer" Content="停止服务器" Style="{StaticResource Danger}" IsEnabled="False" FontSize="13" Margin="6,0,0,0"/>
+              </UniformGrid>
+              <WrapPanel Margin="0,10,0,0">
+                <Button x:Name="OpenLocalAdmin" Style="{StaticResource Secondary}" Content="打开 Web 管理台" Margin="0,0,6,6" Padding="10,5" FontSize="12" MinHeight="28"/>
+                <Button x:Name="BackupLocalServer" Style="{StaticResource Secondary}" Content="备份存档" Margin="0,0,6,6" Padding="10,5" FontSize="12" MinHeight="28"/>
+                <Button x:Name="AllowLocalFirewall" Style="{StaticResource Secondary}" Content="放行防火墙端口" Margin="0,0,0,6" Padding="10,5" FontSize="12" MinHeight="28"/>
+              </WrapPanel>
+            </StackPanel></Border>
+            <Border x:Name="ServerShareCard" Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
+              <TextBlock Text="本机游玩与分享给朋友" Style="{StaticResource CardTitle}"/>
+              <TextBlock Text="朋友连接地址（局域网 / 自定义域名）" Style="{StaticResource Field}" Margin="0,8,0,4"/>
+              <TextBox x:Name="FriendServerUrls" IsReadOnly="True" Tag="启动服务器后自动生成连接地址"/>
+              <DockPanel Margin="0,8,0,4">
+                <TextBlock x:Name="LocalCertShort8" DockPanel.Dock="Right" Text="—" FontFamily="Consolas" FontWeight="Bold" FontSize="13" Foreground="#126B57"/>
+                <TextBlock Text="证书 SHA-256 指纹末 8 位" FontSize="12" FontWeight="SemiBold" Foreground="#3D544A"/>
+              </DockPanel>
+              <TextBlock x:Name="LocalServerHint" Style="{StaticResource Note}" Margin="0,2,0,9" Text="关闭登陆器后本地服务器仍会在后台保持运行；朋友连入局域网前请确保已放行防火墙端口。Web 管理台初始账号 root，密码 OverField1314Nya。"/>
+              <WrapPanel>
+                <Button x:Name="UseLocalServer" Content="一键填入本机地址" Margin="0,0,6,6" Padding="11,5" FontSize="12"/>
+                <Button x:Name="CopyServerInvite" Style="{StaticResource Secondary}" Content="复制联机邀请给朋友" Margin="0,0,6,6" Padding="10,5" FontSize="12" MinHeight="28"/>
+                <Button x:Name="OpenCertFolder" Style="{StaticResource Ghost}" Content="证书目录" Margin="0,0,4,6" Padding="7,5" FontSize="12"/>
+                <Button x:Name="OpenServerFolder" Style="{StaticResource Ghost}" Content="存档目录" Margin="0,0,0,6" Padding="7,5" FontSize="12"/>
+              </WrapPanel>
+            </StackPanel></Border>
+          </StackPanel>
           <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
             <TextBlock Text="使用帮助" FontSize="26" FontWeight="SemiBold" Foreground="#162A24" Margin="0,0,0,12"/>
             <Expander x:Name="HelpAccount" Header="如何连接区服并注册账号？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="在「服务器地址」填写服主提供的域名或 IP（默认端口 18443，非默认端口请填 域名:端口）。下方指示灯变为绿色「在线」后，老玩家直接登录，新玩家切换到「注册」。&#10;&#10;区服账号与原平台账号相互独立：账号长度为 3–40 位（支持汉字、字母、数字及 _ . -），密码为 8–128 位字符；角色名全服唯一，输入时会自动连服查重，留空则由区服自动生成。首次进图前可确认队长昵称并设置生日。"/></Expander>
@@ -323,6 +407,8 @@
             <Expander x:Name="HelpImport" Header="怎样导入或继承已有存档？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="仅限新账号首次进入场景前使用。请先注册并登录区服账号，点击「继承已有存档」，选择全进度备份工具导出的 ZIP、snapshot.json 或备份目录。&#10;&#10;在预览窗口核对 UID、角色名、探索员与物品无误后再确认导入；首次进入场景前可随时在同一窗口撤销导入。建议妥善保留原始备份文件。"/></Expander>
             <Expander x:Name="HelpTrust" Header="出现证书核对提示怎么处理？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="使用受信任公有证书的区服会自动完成校验。若区服使用自签私有证书，请通过群公告等可信渠道向服主核对完整 SHA-256 指纹，输入指纹末 8 位确认；也可在「设置 → 连接与证书」直接导入服主提供的 PEM/CRT 证书文件。"/></Expander>
             <Expander x:Name="HelpIssues" Header="连不上区服、忘记密码或黑屏怎么排查？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="连不上区服时，请核对域名与端口，在「设置 → 连接与证书」点击「测试区服连接」并确认区服已开放；图形验证码失效请点「换一张」。&#10;&#10;记得旧密码可在登录页点「修改密码」，忘记密码请联系服主管理员重置。若启动游戏出现黑屏，先退出游戏，在「设置 → 游戏显示模式」切换为「窗口模式（1280 × 720，黑屏恢复）」，保存后重试。"/></Expander>
+            <Expander x:Name="HelpLocalServer" Header="怎样一键本地开服并开放给朋友？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="点击顶部「本地开服 → 一键部署并启动」，登陆器会自动使用内置服务端启动区服与 TLS 玩家网关，并自动签发覆盖本机与局域网 IP 的自签证书。&#10;&#10;• 自己游玩：点击「一键填入本机地址」即可自动填好地址与证书并返回登录页注册进图。&#10;• 局域网朋友：先点「放行防火墙端口」，再点「复制联机邀请给朋友」发给朋友；朋友首次连接输入指纹末 8 位即可。&#10;• 外网联机：使用 SakuraFrp / Tailscale / 公网域名时，在「公网/穿透域名或 IP」填入域名后重启服务器即可自动签发对应证书。"/></Expander>
+            <Expander x:Name="HelpModUpdate" Header="如何自动更新登陆器与一键部署 Mod？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="• 自动更新：默认每次启动自动查询 GitHub 最新正式版，有新版时顶部会弹出更新横幅；也可在「设置 → 版本与自动更新」手动检查，下载后会自动校验 SHA-256 并原位升级，不会丢失配置与副本。&#10;• 一键部署 Mod：在「设置 → 一键 Mod 部署」点击「一键在线部署 Mod」，会自动安装 MelonLoader、离线生成组件、overfiled-mod 宿主与区服扩展目录并配置当前区服地址；也支持一键导入额外 .dll/.zip 模块或安全卸载扩展。"/></Expander>
           </StackPanel>
         </Grid>
       </ScrollViewer>
@@ -333,6 +419,7 @@
           <TextBlock x:Name="FirstLoginTip" Style="{StaticResource Note}" Margin="0,7,0,0" Text="首次登录区服时，游戏会接收并加载角色数据包等自定义内容，可能短暂卡顿。请等待加载完成。"/>
         </StackPanel>
         <Button x:Name="AcceptSettings" Content="保存并返回" Visibility="Collapsed" Style="{StaticResource Primary}"/>
+        <Button x:Name="ReturnLocalServer" Content="返回登录" Visibility="Collapsed" Style="{StaticResource Primary}"/>
         <Button x:Name="ReturnHelp" Content="返回登录" Visibility="Collapsed" Style="{StaticResource Primary}"/>
       </Grid>
       <Border x:Name="Feedback" Grid.Row="3" Visibility="Collapsed" Background="#EAF3EE" BorderBrush="#CBE0D5" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,8,4,0"><TextBlock x:Name="Status" Text="" TextWrapping="Wrap" Foreground="#284B3E" FontSize="12" LineHeight="17" AutomationProperties.LiveSetting="Polite"/></Border>
