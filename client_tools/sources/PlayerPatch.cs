@@ -32,8 +32,8 @@ namespace OfSfPlayer {
         string caOverride="", verifiedInput="", proof="", challenge="", purpose="", pending="";
         Data connection, session, latestUpdate, localServerState;
         readonly RealmAccounts accounts;
-        bool filling, changingPassword, syncingChannel, channelLoginManual, updateDismissed;
-        string shownRealm="",filledUser="",lastDetectedChannel="";
+        bool filling, changingPassword, updateDismissed;
+        string shownRealm="",filledUser="";
         string probedEndpoint="",probedCa="";
         bool probedNicknameCheck,nicknameBlocked;
         DateTime playUntil, importUntil;
@@ -84,9 +84,7 @@ namespace OfSfPlayer {
             Click("Primary",()=>Run(changingPassword?"change-password":pending!=""?pending:registering?"register":"play"));
             Click("Forgot",()=>Status("请联系管理员修改密码"));
             Click("ChangePassword",()=>{SetMode(false,true);SetPasswordMode(!changingPassword);});
-            C<CheckBox>("ChannelLogin").Checked+=delegate{if(!syncingChannel){channelLoginManual=true;UpdateChannelHint();}};
-            C<CheckBox>("ChannelLogin").Unchecked+=delegate{if(!syncingChannel){channelLoginManual=true;UpdateChannelHint();}};
-            C<TextBox>("Source").TextChanged+=delegate{OnSourceChanged();};
+            C<TextBox>("Source").TextChanged+=delegate{UpdateChannelHint();};
             C<CheckBox>("Remember").Unchecked+=delegate{
                 if(!filling){
                     try{
@@ -182,50 +180,29 @@ namespace OfSfPlayer {
             }
             return found;
         }
-        void OnSourceChanged(){
-            if(syncingChannel)return;
-            string ch=DetectChannel(TextOf("Source"));
-            if(lastDetectedChannel!=""&&ch!=""&&ch!=lastDetectedChannel)
-                channelLoginManual=false;
-            if(ch!="")lastDetectedChannel=ch;
-            if(!channelLoginManual){
-                syncingChannel=true;
-                try{C<CheckBox>("ChannelLogin").IsChecked=(ch=="taptap"||ch=="bilibili");}
-                finally{syncingChannel=false;}
-            }
-            UpdateChannelHint();
-        }
         void UpdateChannelHint(){
             string ch=DetectChannel(TextOf("Source"));
-            bool direct=C<CheckBox>("ChannelLogin").IsChecked==true;
             var badge=C<TextBlock>("ChannelBadgeText");
             var hint=C<TextBlock>("ChannelLoginHint");
             bool unsupported=ch=="steam";
-            bool warn=!direct&&(ch=="taptap"||ch=="bilibili");
-            C<Border>("ChannelBadge").Background=Brush(unsupported?"#FDEEEC":warn?"#FDF3E1":"#E6F3EC");
-            badge.Foreground=Brush(unsupported?"#9A2F26":warn?"#9C5E14":"#176953");
+            C<Border>("ChannelBadge").Background=Brush(unsupported?"#FDEEEC":"#E6F3EC");
+            badge.Foreground=Brush(unsupported?"#9A2F26":"#176953");
             switch(ch){
                 case "taptap":
-                    badge.Text=direct?"TapTap · 区服直连":"TapTap · 需开启直连";
-                    hint.Text=direct
-                        ?"已识别 TapTap 国服 1.1.12 并启用 MelonLoader 区服直连：自动跳过已停服的官服验证直接进服（首次约需 1–3 分钟初始化，缺 .NET 6.0 时自动补全）。"
-                        :"提示：官服渠道验证已下线，取消勾选直连会卡在官服验证；请勾选上方「启用 MelonLoader 区服直连」。";
+                    badge.Text="TapTap · 区服直连";
+                    hint.Text="已识别 TapTap 国服 1.1.12。使用 OF_SF 区服账号进入游戏。";
                     break;
                 case "bilibili":
-                    badge.Text=direct?"B 站 · 区服直连":"B 站 · 需开启直连";
-                    hint.Text=direct
-                        ?"已识别 B 站国服 1.1.12 并启用 MelonLoader 区服直连：无需打开 B 站原启动器即可直接进服（首次约需 1–3 分钟初始化，缺 .NET 6.0 时自动补全）。"
-                        :"提示：B 站与官服渠道验证已不可用，请勾选上方「启用 MelonLoader 区服直连」后再进入游戏。";
+                    badge.Text="B 站 · 区服直连";
+                    hint.Text="已识别 B 站国服 1.1.12。使用 OF_SF 区服账号进入游戏。";
                     break;
                 case "steam":
                     badge.Text="Steam · 不支持";
                     hint.Text="暂不支持 Steam 国际版（1.0.9，与国服 1.1.12 活动、卡池及配置表差异较大），请改用 TapTap 或 B 站国服 1.1.12 客户端。";
                     break;
                 default:
-                    badge.Text=direct?"区服直连":"待检查";
-                    hint.Text=direct
-                        ?"已默认启用 MelonLoader 区服直连模式。请选择 TapTap 或 B 站国服 1.1.12 游戏目录，并可点击「检查客户端版本」核对文件。"
-                        :"官服验证已下线，建议保持勾选上方 MelonLoader 直连模式并选择 TapTap 或 B 站国服 1.1.12 游戏目录。";
+                    badge.Text="待检查";
+                    hint.Text="请选择 TapTap 或 B 站国服 1.1.12 游戏目录，可点击「检查客户端版本」核对。";
                     break;
             }
         }
@@ -527,21 +504,10 @@ namespace OfSfPlayer {
                 var file=Path.Combine(root,"player-settings.json");
                 Data saved=File.Exists(file)?new JavaScriptSerializer().Deserialize<Data>(File.ReadAllText(file,Encoding.UTF8)):new Data();
                 if(!File.Exists(file))saved=LegacyPreset()??saved;
-                syncingChannel=true;
-                try{
-                    C<TextBox>("Source").Text=Get(saved,"source");C<TextBox>("Work").Text=Get(saved,"base");
-                    foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
-                        if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
-                    channelLoginManual=Flag(saved,"channelLoginManual");
-                    bool channelLogin=saved.ContainsKey("channelLogin")?Flag(saved,"channelLogin"):true;
-                    string detected=DetectChannel(TextOf("Source"));
-                    lastDetectedChannel=detected;
-                    if(!channelLoginManual&&(detected=="bilibili"||detected=="taptap"||detected=="")){
-                        channelLogin=true;
-                    }
-                    C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
-                    C<CheckBox>("AutoUpdate").IsChecked=!saved.ContainsKey("autoUpdate")||Flag(saved,"autoUpdate");
-                }finally{syncingChannel=false;}
+                C<TextBox>("Source").Text=Get(saved,"source");C<TextBox>("Work").Text=Get(saved,"base");
+                foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
+                    if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
+                C<CheckBox>("AutoUpdate").IsChecked=!saved.ContainsKey("autoUpdate")||Flag(saved,"autoUpdate");
                 UpdateChannelHint();
                 object history;var box=C<ComboBox>("Endpoint");
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)
@@ -625,7 +591,7 @@ namespace OfSfPlayer {
         }
         internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);else if(mode=="help")ShowHelp(true);}
         internal bool Check(){
-            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<CheckBox>("ChannelLogin")!=null&&C<TextBlock>("ChannelLoginHint")!=null&&C<Button>("LocalServerBtn")!=null&&C<Button>("CheckUpdateBtn")!=null&&C<Button>("ImportExtraMod")!=null&&OfSfImport.ImportWindow.CheckLayout();
+            return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<TextBlock>("ChannelLoginHint")!=null&&C<Button>("LocalServerBtn")!=null&&C<Button>("CheckUpdateBtn")!=null&&C<Button>("ImportExtraMod")!=null&&OfSfImport.ImportWindow.CheckLayout();
         }
     }
 

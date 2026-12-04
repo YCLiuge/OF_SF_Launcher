@@ -1,4 +1,4 @@
-"""Exercise CN 1.1.12 dual-channel launcher policies (TapTap native/direct, BiliBili direct) and Steam rejection."""
+"""Exercise CN 1.1.12 realm login, legacy settings, and unsupported channel handling."""
 import argparse
 from contextlib import ExitStack, nullcontext, redirect_stdout
 from hashlib import sha256
@@ -60,28 +60,16 @@ def run(root):
         invalid(lambda: native.verify_channel_mode(bad, private_channel=False), "无法确认")
         invalid(lambda: native.verify_channel_mode(bad, private_channel=True), "无法确认")
 
-    # Smart defaults in channel_login_enabled.
-    assert launcher.channel_login_enabled({}, {}, None, tap) is True
-    assert launcher.channel_login_enabled({}, {}, None, bili) is True
-    assert launcher.channel_login_enabled({}, {}, None, steam) is True
-    assert launcher.channel_login_enabled({"channelLogin": False, "channelLoginManual": True}, {}, None, tap) is False
-    assert launcher.channel_login_enabled({"channelLogin": False, "channelLoginManual": True}, {}, None, bili) is False
-
-    # Manually disabling direct mode on TapTap/BiliBili, or attempting any launch on Steam/unknown, blocks cleanly before touching workspace.
-    for source, detail, enable in (
-        (tap, "官服", False),
-        (bili, "B 站", False),
-        (steam, "暂不支持 Steam", False),
-        (steam, "暂不支持 Steam", True),
-        (unknown, "无法确认", False),
-        (absent, "无法确认", False),
+    # Unsupported sources must be rejected before allocating ports or launching a child.
+    for source, detail in (
+        (steam, "暂不支持 Steam"),
+        (unknown, "无法确认"),
+        (absent, "无法确认"),
     ):
         pref = {
             "source": str(source),
             "publicTls": realm,
             "caFile": "",
-            "channelLogin": enable,
-            "channelLoginManual": True,
         }
         with patch.object(launcher, "endpoints", side_effect=AssertionError("allocated a gateway port")), \
              patch.object(launcher.subprocess, "run", side_effect=AssertionError("started a launcher child")):
@@ -94,14 +82,13 @@ def run(root):
          patch.object(launcher, "endpoints", side_effect=AssertionError("allocated a gateway port")), \
          patch.object(launcher, "launch", side_effect=AssertionError("started the game")):
         for ch_src in (tap, bili):
+            legacy = {"source": str(ch_src), "channelLogin": False, "channelLoginManual": True}
             with patch.object(sys, "argv", ["player_patch", "check-launch"]), \
-                 patch.object(sys, "stdin", fixture_input({"source": str(ch_src)})), \
+                 patch.object(sys, "stdin", fixture_input(legacy)), \
                  redirect_stdout(StringIO()) as output:
                 launcher.main()
-                assert "登录" in output.getvalue() or "直连" in output.getvalue()
+                assert "直连" in output.getvalue()
         for ch_src, detail, ch_flag in (
-            (tap, "官服", False),
-            (bili, "B 站", False),
             (steam, "暂不支持 Steam", False),
             (steam, "暂不支持 Steam", True),
         ):
@@ -115,7 +102,14 @@ def run(root):
                 invalid(launcher.main, "旧版 B 站")
     assert not home.exists()
 
-    # Verify launcher.launch command flags for TapTap native/direct vs BiliBili direct.
+    for action in ("launch", "relaunch"):
+        args = ["native_launch", action, "--source", str(tap), "--home", str(home),
+                "--endpoint", local, "--local-server", "--private-channel-login"]
+        with patch.object(sys, "argv", args), \
+             patch.object(native, "changing", side_effect=AssertionError("prepared a workspace without login")):
+            invalid(native.main, "先在 OF_SF 登陆器登录区服账号")
+
+    # Legacy off preferences must still hand off a realm login on both supported channels.
     observed = []
 
     def run_child(command, **kwargs):
@@ -130,11 +124,11 @@ def run(root):
          patch.object(launcher, "ascii_home", side_effect=lambda path: (path, None)) as ascii_path, \
          patch.object(launcher.subprocess, "run", side_effect=run_child):
         tap_prefs = {"source": str(tap), "publicTls": realm, "caFile": "", "display": "window",
-                     "channelLogin": False, "channelLoginManual": False}
+                     "channelLogin": False, "channelLoginManual": True}
         tap_direct_prefs = {"source": str(tap), "publicTls": realm, "caFile": "", "display": "window",
                             "channelLogin": True, "channelLoginManual": True}
         bili_prefs = {"source": str(bili), "publicTls": realm, "caFile": "", "display": "window",
-                      "channelLogin": True, "channelLoginManual": False}
+                      "channelLogin": False, "channelLoginManual": True}
         launcher.launch(home, tap_prefs, account, False)
         launcher.launch(home, tap_direct_prefs, account, False)
         launcher.launch(home, bili_prefs, account, True)
@@ -148,11 +142,23 @@ def run(root):
         assert account["ticket"] not in " ".join(cmd)
 
     preparation_before_auth(root, tap, bili, realm)
+    launch_stage_timeout(local, account)
     direct_handoff(root, tap, "taptap", realm, local, dict(account))
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
     revision_follows_source(root, tap, realm, local)
     cleanup_keeps_unrelated_mods(root)
     print("PASS dual-channel launch policies (TapTap & BiliBili MelonLoader direct default, Steam rejected), ticket handoff, and gateway revision.")
+
+
+def launch_stage_timeout(url, account):
+    import native_launch as native
+
+    with patch.object(native.http.client, "HTTPConnection") as connection:
+        connection.return_value.getresponse.side_effect = TimeoutError("timed out")
+        invalid(lambda: native.preflight(url), "准备区服游戏资源超过 30 秒")
+        invalid(lambda: native.remote_pending_ticket(url, account), "等待区服启动凭证超过 30 秒")
+        assert native.endpoint_status(url) == {}
+        assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 30, 4]
 
 
 def native_handoff(root, source, realm, local, account):
@@ -214,7 +220,7 @@ def preparation_before_auth(root, tap, bili, realm):
     home = (root / "setup").resolve()
     client = home / "Client"
     client.mkdir(parents=True)
-    root_patch = {"source": str(tap), "publicTls": realm}
+    root_patch = {"source": str(tap), "publicTls": realm, "channelLogin": False, "channelLoginManual": True}
     ready = {"sharedBytes": 0, "privateBytes": 0}
     with ExitStack() as mocks:
         mocks.enter_context(patch.object(launcher, "ROOT", home))
@@ -241,6 +247,9 @@ def preparation_before_auth(root, tap, bili, realm):
         prepare.assert_called_once()
         stage.assert_called_once()
         ensure.assert_called_once_with(client)
+        saved = json.loads((home / launcher.PREFS).read_bytes())
+        assert saved["channelLogin"] is True and saved["channelLoginManual"] is False
+        assert saved["publicTls"] == realm
 
         (client / ".of-private-client.json").write_bytes(b"{}")
         (home / "client-config.json").write_bytes(b"{}")
@@ -270,12 +279,16 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     home = root / ("direct-" + expected_channel)
     home.mkdir()
     game = home / "Client" / "launcher.exe"
+    game.parent.mkdir()
+    (game.parent / "version.dll").touch()
+    dotnet_root = home / "dotnet"
     pid = 5201
     pending_ticket = "ofh_" + "b" * 43
 
-    def prepare_ticket(url, path, method, payload):
+    def prepare_ticket(url, path, method, payload, *, timeout):
         assert (url, path, method) == (local, "/local/v1/accounts/prepare", "POST")
         assert payload == {"slot": account["slot"], "ticket": account["ticket"]}
+        assert timeout == 30
         calls.append("prepare-ticket")
         return {"ok": True, "pending": pending_ticket}
 
@@ -285,6 +298,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         assert env["OF_SF_TICKET"] == pending_ticket
         assert env["OF_SF_CHANNEL"] == expected_channel
         assert "OF_SF_LOGIN" not in env
+        assert env["DOTNET_ROOT_X64"] == env["DOTNET_ROOT"] == str(dotnet_root)
         calls.append("open")
         return SimpleNamespace(pid=pid, poll=lambda: None)
 
@@ -298,6 +312,8 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         mocks.enter_context(patch.object(native, "prepare", return_value={}))
         mocks.enter_context(patch.object(native, "is_running", return_value=False))
         mocks.enter_context(patch.object(channel_login, "ensure", side_effect=lambda *_: calls.append("prepare-runtime")))
+        mocks.enter_context(patch.object(channel_login, "find_dotnet_root", return_value=(dotnet_root / "dotnet.exe", dotnet_root)))
+        mocks.enter_context(patch.dict(os.environ, {"DOTNET_ROOT_X64": str(home / "stale-sdk")}))
         mocks.enter_context(patch.object(native, "local_start", side_effect=lambda *_, **__: calls.append("gateway")))
         mocks.enter_context(patch.object(native, "preflight", side_effect=lambda *_: calls.append("preflight")))
         mocks.enter_context(patch.object(native.subprocess, "Popen", side_effect=launch_game))

@@ -75,7 +75,6 @@ namespace OfSfPlayer {
             var mode=(ComboBoxItem)C<ComboBox>("DisplayMode").SelectedItem;
             return new Data{{"source",TextOf("Source")},{"base",TextOf("Work")},{"publicTls",Get(connection,"publicTls")},
                             {"caFile",Get(connection,"caFile")},{"display",(string)mode.Tag},
-                            {"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},{"channelLoginManual",channelLoginManual},
                             {"autoUpdate",C<CheckBox>("AutoUpdate").IsChecked==true}};
         }
         async Task<Data> Api(string action,Data data){
@@ -438,14 +437,11 @@ namespace OfSfPlayer {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",dir){UseShellExecute=true});
             }catch(Exception){Status("目录位置："+dir);}
         }
-        string CurrentClientDirForEnv(){
-            string home=TextOf("Work")!=""?Path.Combine(TextOf("Work"),"OF_SF-Player-1.1.12"):root;
-            return Path.Combine(home,"Client");
-        }
+        Data DotnetRequest(string action){return new Data{{"action",action},{"source",TextOf("Source")},{"base",TextOf("Work")}};}
         async void RefreshDotnetStatusAsync(){
             if(demo)return;
             try{
-                var info=await Json("channel_login.py",new Data{{"action","check-env"},{"client",CurrentClientDirForEnv()}});
+                var info=await Json("channel_login.py",DotnetRequest("check-env"));
                 if(Flag(info,"ok")&&IsLoaded)ApplyDotnetStatus(info);
             }catch(Exception){}
         }
@@ -471,7 +467,7 @@ namespace OfSfPlayer {
         }
         async Task InstallDotnetAction(){
             Status("正在检测并自动补全微软官方 .NET 6.0 便携运行环境（约 26 MB，免管理员）…");
-            var res=await Json("channel_login.py",new Data{{"action","install-dotnet"},{"client",CurrentClientDirForEnv()}});
+            var res=await Json("channel_login.py",DotnetRequest("install-dotnet"));
             if(!Flag(res,"ok"))throw new IOException(Error(res));
             ApplyDotnetStatus(res);
             RefreshModStatusAsync();
@@ -498,8 +494,8 @@ namespace OfSfPlayer {
             var label=C<TextBlock>("ModBadgeText");
             var note=C<TextBlock>("ModStatusNote");
             if(installed&&!dotnet){
-                badge.Background=Brush("#FDF3E1");label.Foreground=Brush("#9C5E14");label.Text="需 .NET 6+";
-                note.Text="扩展文件已安装，但未检测到 64 位 .NET 6.0+ 桌面运行时，请安装后再启动游戏。";
+                badge.Background=Brush("#FDF3E1");label.Foreground=Brush("#9C5E14");label.Text="需 .NET 6.0";
+                note.Text="扩展文件已安装。请先补全 64 位 .NET 6.0 运行时。";
             }else if(installed){
                 badge.Background=Brush("#E3F4EC");label.Foreground=Brush("#126B57");label.Text=extras.Count>0?"已就绪 · +"+extras.Count+" 模块":"已就绪";
                 note.Text="已部署 MelonLoader + overfiled-mod 宿主 + OF_Contracts 目录"+(extras.Count>0?"，及额外模块："+String.Join("、",extras):"")+"；进图按 Alt+9 输入 ofcatalog 使用。";
@@ -549,9 +545,9 @@ namespace OfSfPlayer {
             object stObj;
             if(result.TryGetValue("status",out stObj)&&stObj is Data)ApplyModStatus((Data)stObj);
             if(Flag(result,"dotnetMissing")){
-                Status("Mod 已部署，但本机缺少 64 位 .NET 6.0+ 桌面运行时。",true);
-                if(MessageBox.Show(this,"Mod 文件已部署完成，但未检测到 64 位 .NET 6.0+ 桌面运行时（MelonLoader 必需）。\n\n是否打开微软官方下载页安装 .NET Desktop Runtime (x64)？",
-                    "缺少 .NET 桌面运行时",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes)
+                Status("Mod 已部署，请补全 64 位 .NET 6.0 运行时。",true);
+                if(MessageBox.Show(this,"Mod 已部署。是否打开微软官方下载页安装 .NET 6.0 Runtime (x64)？",
+                    "缺少 .NET 6.0 运行时",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes)
                     OpenPage("https://dotnet.microsoft.com/download/dotnet/6.0");
                 return;
             }
@@ -610,9 +606,7 @@ namespace OfSfPlayer {
                     if(!Directory.Exists(source)){ShowSettings(true);throw new IOException("请先在「设置 → 原游戏目录」选择已安装的客户端目录。");}
                     Status("正在核对客户端版本与启动方式…");
                     try{
-                        await Execute("player_patch.py","check-launch",new Data{
-                            {"source",source},{"channelLogin",C<CheckBox>("ChannelLogin").IsChecked==true},{"channelLoginManual",channelLoginManual}
-                        },false);
+                        await Execute("player_patch.py","check-launch",new Data{{"source",source}},false);
                     }catch(Exception){
                         ShowSettings(true);
                         throw;
@@ -647,9 +641,7 @@ namespace OfSfPlayer {
                     Status(exists?"账号已注册，输入密码即可登录。":"账号可用，设置密码后即可注册。");return;
                 }
                 if(action=="play"){
-                    Status(C<CheckBox>("ChannelLogin").IsChecked==true
-                        ?"正在检查 .NET 6.0 运行环境、隔离副本与 MelonLoader 直连组件（首次约需 1–3 分钟）…"
-                        :"正在准备隔离客户端副本…");
+                    Status("正在检查 .NET 6.0 运行环境、隔离副本与 MelonLoader 直连组件（首次约需 1–3 分钟）…");
                     await Execute("player_patch.py","prepare-launch",Config(),false);
                     Status("客户端副本与运行环境已就绪，正在验证区服账号…");
                 }
@@ -671,7 +663,7 @@ namespace OfSfPlayer {
                 }
                 var config=Config();
                 config["account"]=new Data{{"slot",Get(session,"slot")},{"ticket",Get(session,"ticket")},{"nickname",Get(session,"nickname")}};
-                session=null;Status("正在启动游戏客户端…");
+                session=null;Status("正在准备区服游戏资源与启动凭证…");
                 await Execute("player_patch.py",picker?"relaunch":"launch",config,false);busy=false;Close();
             }
             catch(Exception error){Status(error.Message,true);}

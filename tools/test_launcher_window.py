@@ -120,7 +120,10 @@ def exercise_window(root,temp,cert,key):
         url="https://localhost:"+str(http.server_port)
         prefs=root/"player-settings.json"
         original=prefs.read_bytes() if prefs.is_file() else None
-        prefs.write_text(json.dumps({"source":str(temp/"Original"),"base":"","publicTls":url,"caFile":str(cert),
+        source=temp/"Original"
+        (source/"version").write_text("2026-10-21-14-05-50\n",encoding="ascii")
+        prefs.write_text(json.dumps({"source":str(source),"base":"","publicTls":url,"caFile":str(cert),
+                         "channelLogin":False,"channelLoginManual":True,"autoUpdate":False,
                          "servers":[{"publicTls":url,"caFile":str(cert)},{"publicTls":alternate,"caFile":str(cert)}]}),encoding="utf8")
         try:
             rotation=temp/"rotation-profile";rotation.mkdir()

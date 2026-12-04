@@ -14,14 +14,13 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "client_tools"))
 sys.path.insert(0, str(ROOT / "OverField-Server/app"))
-from channel_policy import CHANNEL_INSPECT_NOTES, for_build, requires_direct_login
+from channel_policy import CHANNEL_INSPECT_NOTES, requires_direct_login
 from native_launch import (
     changing,
     display_arguments,
     is_running,
     retire_channel_login,
     stop_owned,
-    verify_channel_mode,
     verify_channel_source,
 )
 from player_tls_channels import player_address
@@ -262,37 +261,13 @@ def channel_login_ready(home):
     )
 
 
-def requires_channel_login_mod(source):
-    if not source:
-        return False
-    return requires_direct_login(for_build(short_text(Path(source) / "version")))
-
-
-def channel_login_enabled(data, prefs, home=None, source=None):
-    """Default all supported CN 1.1.12 channels (TapTap & BiliBili) to MelonLoader direct login."""
-    manual = data.get("channelLoginManual")
-    value = data.get("channelLogin")
-    if manual is False and requires_channel_login_mod(source):
-        return True
-    if isinstance(value, bool):
-        return value
-    if prefs.get("channelLoginManual") is not True and requires_channel_login_mod(source):
-        return True
-    value = prefs.get("channelLogin")
-    if isinstance(value, bool):
-        return value
-    return True
-
-
 def launch(home, prefs, account, relaunch=False):
     source = prefs.get("source") or ""
-    enabled = channel_login_enabled({}, prefs, home, source)
-    verify_channel_mode(source, private_channel=enabled)
+    private_channel = requires_direct_login(verify_channel_source(source))
     real_home = Path(home).absolute()
     client_dir = real_home / "Client"
     melon_loaded = (client_dir / "version.dll").is_file()
-    private_channel = bool(enabled)
-    home, drive = ascii_home(real_home) if (enabled or melon_loaded) else (real_home, None)
+    home, drive = ascii_home(real_home) if (private_channel or melon_loaded) else (real_home, None)
     ports = endpoints(home)
     url = "http://127.0.0.1:" + str(ports["http"])
     python = home / "OverField-Server/runtime-win64/python.exe"
@@ -453,8 +428,7 @@ def main():
             print(str(recognized))
             return
         if args.action == "check-launch":
-            enabled = channel_login_enabled(data, prefs, None, source)
-            channel = verify_channel_mode(source, private_channel=enabled)
+            channel = verify_channel_source(source)
             print(CHANNEL_INSPECT_NOTES[channel.name])
             return
         patch = short_text(source / MANIFEST_DIR / "PackageManifest_DefaultPackage.version")
@@ -482,13 +456,8 @@ def main():
         print("已停止本机连接服务并清除隔离副本与连接设置，原版游戏与服务器存档不受影响。")
         return
     source = installed_source(data["source"])
+    enabled = requires_direct_login(verify_channel_source(source))
     home = choose_home(ROOT, source, data.get("base", ""))
-    enabled = channel_login_enabled(data, prefs, home, source)
-    manual = bool(data.get("channelLoginManual", prefs.get("channelLoginManual", False)))
-    if args.action in ("prepare", "prepare-launch", "launch", "relaunch"):
-        verify_channel_mode(source, private_channel=enabled)
-    else:
-        verify_channel_source(source)
     address = player_address(data["publicTls"])
     ca_file = data.get("caFile", "").strip()
     if ca_file:
@@ -509,7 +478,7 @@ def main():
         "caFile": ca_file,
         "display": display,
         "channelLogin": enabled,
-        "channelLoginManual": manual,
+        "channelLoginManual": False,
         "autoUpdate": bool(data.get("autoUpdate", prefs.get("autoUpdate", True))),
     }
     rows = [row for row in prefs.get("servers", []) if row.get("publicTls") != address]

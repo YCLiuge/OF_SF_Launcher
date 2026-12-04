@@ -12,6 +12,7 @@ import threading
 import unittest
 import urllib.request
 import zipfile
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "client_tools"))
@@ -181,45 +182,54 @@ class DotnetAutoProvisionTests(unittest.TestCase):
     def test_net6_strict_detection_and_portable_install(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # .NET 9 only (missing Microsoft.NETCore.App 6.0.x) must NOT pass require_net6=True
+            header = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0"
+            x64 = header + (0x8664).to_bytes(2, "little")
+            x86 = header + (0x014C).to_bytes(2, "little")
             net9_only = root / "net9"
             (net9_only / "host/fxr/9.0.0").mkdir(parents=True)
-            (net9_only / "host/fxr/9.0.0/hostfxr.dll").write_bytes(b"fxr9")
+            (net9_only / "host/fxr/9.0.0/hostfxr.dll").write_bytes(x64)
             (net9_only / "shared/Microsoft.NETCore.App/9.0.0").mkdir(parents=True)
-            (net9_only / "shared/Microsoft.NETCore.App/9.0.0/coreclr.dll").write_bytes(b"clr9")
             self.assertTrue(channel_login._has_supported_fxr(net9_only))
             self.assertFalse(channel_login._has_net6_shared_runtime(net9_only))
+            shared = net9_only / "shared/Microsoft.NETCore.App/6.0.36"
+            shared.mkdir()
+            (shared / "coreclr.dll").write_bytes(x86)
+            (shared / "hostpolicy.dll").write_bytes(x64)
+            (shared / "System.Private.CoreLib.dll").touch()
+            (shared / "Microsoft.NETCore.App.deps.json").write_text("{}")
+            if os.name == "nt":
+                self.assertFalse(channel_login._has_net6_shared_runtime(net9_only))
+            (shared / "coreclr.dll").write_bytes(x64)
+            (shared / "hostpolicy.dll").unlink()
+            self.assertFalse(channel_login._has_net6_shared_runtime(net9_only))
 
-            # Build a fake portable .NET 6.0.36 zip and test SHA-512 verification + atomic extract
             zip_path = root / "dotnet-runtime-6.0.36-win-x64.zip"
             with zipfile.ZipFile(zip_path, "w") as zf:
-                zf.writestr("dotnet.exe", b"MZ-DOTNET6")
-                zf.writestr("host/fxr/6.0.36/hostfxr.dll", b"fxr6")
-                zf.writestr("shared/Microsoft.NETCore.App/6.0.36/coreclr.dll", b"clr6")
+                zf.writestr("dotnet.exe" if os.name == "nt" else "dotnet", x64)
+                zf.writestr("host/fxr/6.0.36/hostfxr.dll", x64)
+                for name in ("coreclr.dll", "hostpolicy.dll", "System.Private.CoreLib.dll", "Microsoft.NETCore.App.deps.json"):
+                    zf.writestr("shared/Microsoft.NETCore.App/6.0.36/" + name, x64)
             good_sha512 = hashlib.sha512(zip_path.read_bytes()).hexdigest()
 
             client = root / "LauncherHome/Client"
             client.mkdir(parents=True)
+            cache = client.parent / "dotnet"
+            cache.mkdir()
+            existing = cache / "existing-runtime.txt"
+            existing.write_text("keep")
 
-            # Force isolation from host machine's dotnet by patching find_dotnet_root to return None once
-            old_sha = os.environ.get("OF_DOTNET6_SHA512")
-            os.environ["OF_DOTNET6_SHA512"] = "0" * 128
-            try:
+            with patch.dict(os.environ, {"OF_DOTNET6_SHA512": good_sha512}):
                 with self.assertRaisesRegex(ValueError, "SHA-512"):
                     channel_login._download_dotnet6_zip(local_zip=zip_path)
-                os.environ["OF_DOTNET6_SHA512"] = good_sha512
-                from unittest.mock import patch
-                with patch.object(channel_login, "find_dotnet_root", return_value=(None, None)):
-                    exe, installed_root, downloaded = channel_login.ensure_dotnet_runtime(client, local_zip=zip_path)
-                self.assertTrue(downloaded)
-                self.assertEqual(installed_root, (root / "LauncherHome/dotnet").resolve())
-                self.assertTrue(exe and exe.is_file())
-                self.assertTrue(channel_login._has_net6_shared_runtime(installed_root))
-            finally:
-                if old_sha is None:
-                    os.environ.pop("OF_DOTNET6_SHA512", None)
-                else:
-                    os.environ["OF_DOTNET6_SHA512"] = old_sha
+            with patch.object(channel_login, "DOTNET6_SHA512", good_sha512), \
+                 patch.object(channel_login, "find_dotnet_root", return_value=(None, None)):
+                exe, installed_root, downloaded = channel_login.ensure_dotnet_runtime(client, local_zip=zip_path)
+            self.assertTrue(downloaded)
+            self.assertEqual(installed_root, (cache / "6.0.36").resolve())
+            self.assertTrue(exe and exe.is_file())
+            self.assertEqual(existing.read_text(), "keep")
+            self.assertEqual(channel_login.ensure_dotnet_runtime(client, allow_download=False), (exe, installed_root, False))
+            self.assertTrue(channel_login.dotnet_environment({"client": str(client)})["portable"])
 
 
 def run_local_server_e2e(unpacked_root):

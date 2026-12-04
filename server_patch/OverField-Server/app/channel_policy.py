@@ -31,8 +31,8 @@ CHANNEL_INSPECT_NOTES = {
 }
 
 DIRECT_LOGIN_REQUIRED_ERRORS = {
-    "taptap": "官服渠道验证已下线，请在「设置 → 渠道登录方式」勾选「启用区服直连模式（MelonLoader 免官服验证）」后再进入游戏。",
-    "bilibili": "B 站与官服渠道验证已不可用，请在「设置 → 渠道登录方式」勾选「启用区服直连模式（MelonLoader 免官服验证）」后再进入游戏。",
+    "taptap": "TapTap 国服的官服验证已下线。请从 OF_SF 登陆器登录区服账号后进入游戏。",
+    "bilibili": "B 站国服的渠道验证已下线。请从 OF_SF 登陆器登录区服账号后进入游戏。",
 }
 
 

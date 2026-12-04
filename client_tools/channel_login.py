@@ -74,8 +74,7 @@ DEFAULT_LOADER_CFG = LEGACY_LOADER_CFG + OFFLINE_UNITYENGINE_CFG
 
 AV_BLOCKED_MSG = (
     "安全软件拦截或删除了 Cpp2IL.exe（区服直连与 Mod 加载所需的本地解析组件）。"
-    "请将游戏副本所在目录加入 Windows 安全中心或第三方杀毒软件白名单后重试；"
-    "若使用 TapTap 客户端，也可在「设置 → 渠道登录方式」取消勾选直连模式，改用原版登录方式进入。"
+    "请核对安全软件的拦截记录，确认使用完整登陆器后重试。"
 )
 
 DOTNET6_VERSION = "6.0.36"
@@ -83,8 +82,8 @@ DOTNET6_URL = "https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-
 DOTNET6_SHA512 = "935db5c6cee19f2c016e67168bfae7b491044735de76c673abb3b125dd325fd5e779d7efe12ba80178d46689ae70a25e558a3fa846417d44c5f4ca256e7f4bf2"
 DOTNET6_MAX_BYTES = 64 * 1024 * 1024
 DOTNET_MISSING_MSG = (
-    "未检测到 64 位 .NET 6.0 运行时（MelonLoader 必需组件），且自动补全下载失败。"
-    "请检查网络连接后在「设置 → 运行环境」重试「一键补全 .NET 6.0」，或手动安装 Microsoft .NET 6.0 Runtime (x64)。"
+    "未检测到可用的 64 位 .NET 6.0 运行时。"
+    "请在「设置 → 渠道登录与运行环境」补全 .NET 6.0，或安装 Microsoft .NET 6.0 Runtime (x64)。"
 )
 
 
@@ -316,15 +315,27 @@ def _assemblies_complete(assemblies_dir):
                for name in REQUIRED_INTEROP_FILES)
 
 
+def _is_x64_binary(path):
+    if os.name != "nt":
+        return path.is_file()
+    try:
+        with path.open("rb") as binary:
+            header = binary.read(64)
+            if len(header) != 64 or header[:2] != b"MZ":
+                return False
+            binary.seek(int.from_bytes(header[60:64], "little"))
+            return binary.read(6) == b"PE\0\0\x64\x86"
+    except OSError:
+        return False
+
+
 def _has_supported_fxr(dotnet_root):
     fxr_root = Path(dotnet_root) / "host/fxr"
     if not fxr_root.is_dir():
         return False
     for entry in fxr_root.iterdir():
-        if not entry.is_dir() or not (entry / "hostfxr.dll").is_file():
-            continue
         head = entry.name.split(".", 1)[0]
-        if head.isdigit() and int(head) >= 6:
+        if head.isdigit() and int(head) >= 6 and _is_x64_binary(entry / "hostfxr.dll"):
             return True
     return False
 
@@ -334,22 +345,22 @@ def _has_net6_shared_runtime(dotnet_root):
     shared = Path(dotnet_root) / "shared/Microsoft.NETCore.App"
     if not shared.is_dir():
         return False
-    for entry in shared.iterdir():
-        if not entry.is_dir():
-            continue
-        parts = entry.name.split(".")
-        if len(parts) >= 2 and parts[0] == "6" and parts[1] == "0":
-            if (entry / "System.Private.CoreLib.dll").is_file() or (entry / "coreclr.dll").is_file():
-                return True
-    return False
+    return any(
+        re.fullmatch(r"6\.0\.\d+", entry.name)
+        and _is_x64_binary(entry / "coreclr.dll")
+        and _is_x64_binary(entry / "hostpolicy.dll")
+        and all((entry / name).is_file() for name in ("System.Private.CoreLib.dll", "Microsoft.NETCore.App.deps.json"))
+        for entry in shared.iterdir()
+    )
 
 
-def _portable_dotnet_dir(client):
+def _portable_dotnet_dir(client=None):
     """Store portable .NET 6.0 beside Client (inside launcher home) so Client cleanups keep it cached."""
-    client = Path(client).resolve()
     launcher_root = HERE.parent.resolve()
-    if client.name.lower() == "client":
-        return client.parent / "dotnet"
+    if client is not None:
+        client = Path(client).resolve()
+        if client.name.lower() == "client":
+            return client.parent / "dotnet"
     return launcher_root / "dotnet"
 
 
@@ -361,10 +372,10 @@ def find_dotnet_root(client=None, *, require_net6=True):
         candidates.extend([
             cpath / "dotnet",
             cpath / "MelonLoader/Dependencies/dotnet",
-            _portable_dotnet_dir(cpath),
         ])
-    candidates.append(HERE.parent / "dotnet")
-    for env_key in ("DOTNET_ROOT", "DOTNET_ROOT(x64)"):
+    for cache in (_portable_dotnet_dir(client), _portable_dotnet_dir()):
+        candidates.extend((cache / DOTNET6_VERSION, cache))
+    for env_key in ("DOTNET_ROOT_X64", "DOTNET_ROOT", "DOTNET_ROOT(x64)"):
         val = os.environ.get(env_key, "").strip()
         if val and "program files (x86)" not in val.casefold():
             candidates.append(Path(val))
@@ -400,7 +411,7 @@ def find_dotnet_root(client=None, *, require_net6=True):
         if require_net6 and not _has_net6_shared_runtime(resolved):
             continue
         exe = resolved / ("dotnet.exe" if os.name == "nt" else "dotnet")
-        if exe.is_file():
+        if _is_x64_binary(exe):
             return exe, resolved
         if fxr_only_root is None:
             fxr_only_root = resolved
@@ -413,37 +424,27 @@ def find_dotnet_x64(client):
     return exe, (root is not None)
 
 
-def _download_dotnet6_zip(local_zip=None, url=None):
+def set_dotnet_child_runtime(env, root):
+    env.update(DOTNET_ROOT=str(root), DOTNET_ROOT_X64=str(root), DOTNET_MULTILEVEL_LOOKUP="0")
+    env.pop("DOTNET_ROOT(x86)", None)
+
+
+def _download_dotnet6_zip(local_zip=None):
     if local_zip:
         data = Path(local_zip).read_bytes()
     else:
-        target_url = (url or os.environ.get("OF_DOTNET6_URL", "") or DOTNET6_URL).strip()
-        allow_loopback = target_url.startswith(("http://127.0.0.1:", "http://localhost:"))
-        if not target_url.startswith("https://") and not allow_loopback:
-            raise ValueError(".NET 运行时下载地址必须使用 HTTPS。")
-        req = urllib.request.Request(target_url, headers={"User-Agent": "OF-SF-Launcher"})
+        req = urllib.request.Request(DOTNET6_URL, headers={"User-Agent": "OF-SF-Launcher"})
         try:
             with urllib.request.urlopen(req, timeout=120) as resp:
-                if not allow_loopback and not resp.geturl().startswith("https://"):
-                    raise ValueError(".NET 运行时重定向地址非 HTTPS。")
-                chunks = []
-                total = 0
-                while True:
-                    chunk = resp.read(262144)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > DOTNET6_MAX_BYTES:
-                        raise ValueError(".NET 6.0 运行时安装包超过预期大小。")
-                    chunks.append(chunk)
-                data = b"".join(chunks)
+                if not resp.geturl().startswith("https://"):
+                    raise ValueError(".NET 运行时下载需要 HTTPS。")
+                data = resp.read(DOTNET6_MAX_BYTES + 1)
         except OSError as exc:
             raise ValueError(f"自动下载 .NET 6.0 运行时失败（{exc}）。请检查网络后重试。") from exc
     if len(data) > DOTNET6_MAX_BYTES:
         raise ValueError(".NET 6.0 运行时安装包超过预期大小。")
-    expected = os.environ.get("OF_DOTNET6_SHA512", "").strip().lower() or DOTNET6_SHA512
     actual = hashlib.sha512(data).hexdigest()
-    if actual != expected:
+    if actual != DOTNET6_SHA512:
         raise ValueError(".NET 6.0 运行时安装包 SHA-512 校验不匹配。")
     return zipfile.ZipFile(io.BytesIO(data))
 
@@ -456,12 +457,12 @@ def ensure_dotnet_runtime(client=None, *, local_zip=None, allow_download=True):
     if not allow_download and not local_zip:
         raise ValueError(DOTNET_MISSING_MSG)
 
-    dest = _portable_dotnet_dir(client) if client is not None else (HERE.parent / "dotnet")
+    dest = _portable_dotnet_dir(client) / DOTNET6_VERSION
     dest.parent.mkdir(parents=True, exist_ok=True)
-    staging = dest.with_name(".dotnet-staging-" + str(os.getpid()))
-    _rmtree_best_effort(staging)
-    staging.mkdir(parents=True, exist_ok=True)
-    try:
+    exe_name = "dotnet.exe" if os.name == "nt" else "dotnet"
+    with tempfile.TemporaryDirectory(prefix=".dotnet-", dir=dest.parent) as work:
+        staging = Path(work) / "runtime"
+        staging.mkdir()
         with _download_dotnet6_zip(local_zip=local_zip) as archive:
             for member in archive.infolist():
                 rel = safe_name(member.filename)
@@ -473,16 +474,47 @@ def ensure_dotnet_runtime(client=None, *, local_zip=None, allow_download=True):
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     write_atomic(target, archive.read(member))
-        if not _has_supported_fxr(staging) or not _has_net6_shared_runtime(staging):
+        if not (_is_x64_binary(staging / exe_name) and _has_supported_fxr(staging) and _has_net6_shared_runtime(staging)):
             raise ValueError("解压后的 .NET 6.0 运行时不完整。")
-        if dest.exists():
-            _rmtree_best_effort(dest)
-        os.replace(staging, dest)
-    except Exception:
-        _rmtree_best_effort(staging)
-        raise
-    exe = dest / ("dotnet.exe" if os.name == "nt" else "dotnet")
-    return (exe if exe.is_file() else None), dest, True
+        try:
+            os.rename(staging, dest)
+        except OSError:
+            exe, root = find_dotnet_root(client, require_net6=True)
+            if root is not None:
+                return exe, root, False
+            if dest.exists():
+                raise ValueError(f"便携 .NET 6.0 目录已存在但不可用（{dest}）。请检查目录或安装微软官方运行时。") from None
+            raise
+    return dest / exe_name, dest, True
+
+
+def dotnet_environment(request, *, install=False):
+    client = request.get("client")
+    if "source" in request:
+        from player_patch import ROOT, choose_home, installed_source, stage
+
+        source = request["source"]
+        home = choose_home(ROOT, installed_source(source), request.get("base")) if source else ROOT
+        if install and home != ROOT and not home.exists():
+            stage(ROOT, home)
+        client = home / "Client"
+    if install:
+        from native_launch import changing
+
+        with changing(_portable_dotnet_dir(client).parent):
+            _, root, downloaded = ensure_dotnet_runtime(client, local_zip=request.get("zip"))
+    else:
+        _, root = find_dotnet_root(client)
+        downloaded = False
+    caches = (_portable_dotnet_dir(client), _portable_dotnet_dir())
+    return {
+        "ok": True,
+        "dotnetReady": root is not None,
+        "dotnetRoot": str(root) if root else "",
+        "dotnetVersion": DOTNET6_VERSION,
+        "portable": root is not None and any(root in (cache, cache / DOTNET6_VERSION) for cache in caches),
+        "downloaded": downloaded,
+    }
 
 
 def _is_subst_drive(drive):
@@ -600,10 +632,8 @@ def ensure_il2cpp_assemblies(client):
             TMP=str(temp_dir),
             DOTNET_CLI_TELEMETRY_OPTOUT="1",
             DOTNET_NOLOGO="1",
-            DOTNET_MULTILEVEL_LOOKUP="0",
-            DOTNET_ROOT=str(dotnet_exe.parent),
         )
-        env.pop("DOTNET_ROOT(x86)", None)
+        set_dotnet_child_runtime(env, dotnet_root)
 
         cpp2il_cmd = [
             str(cpp2il_exe),
@@ -793,24 +823,8 @@ if __name__ == "__main__":
         import json
         request = json.loads(sys.stdin.buffer.read(8193) or b"{}")
         action = request.get("action") or "ensure"
-        if action == "check-env":
-            exe, root = find_dotnet_root(request.get("client"), require_net6=True)
-            result = {
-                "ok": True,
-                "dotnetReady": root is not None,
-                "dotnetRoot": str(root) if root else "",
-                "dotnetVersion": DOTNET6_VERSION,
-                "portable": bool(root and (root == (HERE.parent / "dotnet").resolve() or (request.get("client") and root == _portable_dotnet_dir(request["client"]).resolve()))),
-            }
-        elif action == "install-dotnet":
-            exe, root, downloaded = ensure_dotnet_runtime(request.get("client"), local_zip=request.get("zip"), allow_download=True)
-            result = {
-                "ok": True,
-                "dotnetReady": root is not None,
-                "dotnetRoot": str(root) if root else "",
-                "downloaded": downloaded,
-                "dotnetVersion": DOTNET6_VERSION,
-            }
+        if action in ("check-env", "install-dotnet"):
+            result = dotnet_environment(request, install=action == "install-dotnet")
         else:
             result = ensure(request["client"], request.get("zip"), offline=bool(request.get("offline")))
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:

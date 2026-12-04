@@ -51,14 +51,21 @@ def retire_channel_login(client):
         raise ValueError("游戏副本的 Mods 目录中存在未识别的 OFChannelLogin.dll，请先将其移开后再使用原版登录。")
 
 
+LAUNCH_STAGE_TIMEOUT = 30
+
+
 def remote_pending_ticket(url, account):
     """Reserve a single-use realm launch ticket through the local loopback gateway."""
-    receipt = json_call(
-        url,
-        "/local/v1/accounts/prepare",
-        "POST",
-        {"slot": account["slot"], "ticket": account["ticket"]},
-    )
+    try:
+        receipt = json_call(
+            url,
+            "/local/v1/accounts/prepare",
+            "POST",
+            {"slot": account["slot"], "ticket": account["ticket"]},
+            timeout=LAUNCH_STAGE_TIMEOUT,
+        )
+    except TimeoutError:
+        raise ValueError(f"等待区服启动凭证超过 {LAUNCH_STAGE_TIMEOUT} 秒，请重新登录再试。") from None
     pending = receipt.get("pending")
     if receipt.get("ok") is not True or not isinstance(pending, str) or not pending.startswith(("oft_", "ofh_")):
         raise ValueError("本机登录服务未返回有效的区服启动票据，请重新登录后重试。")
@@ -81,11 +88,12 @@ def changing(home):
             msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def json_call(url, path, method, body=None):
+def json_call(url, path, method, body=None, *, timeout=None):
     u = urlsplit(url)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
     extra = {"context": ssl.create_default_context()} if u.scheme == "https" else {}
-    timeout = 20 if path in ("/local/v1/accounts/attach", "/local/v1/accounts/prepare") else 4
+    if timeout is None:
+        timeout = 20 if path == "/local/v1/accounts/attach" else 4
     c = cls(u.hostname, u.port, timeout=timeout, **extra)
     try:
         payload = (json.dumps(body).encode("utf8") if body is not None else b"{}") if method == "POST" else None
@@ -407,7 +415,11 @@ def local_start(home, tools, src, url, remote, account_native=False, private_cha
 
 
 def preflight(url):
-    info = json_call(url, "/dispatch/region_info", "POST")
+    # The first region query can build the selected realm's resource pack.
+    try:
+        info = json_call(url, "/dispatch/region_info", "POST", timeout=LAUNCH_STAGE_TIMEOUT)
+    except TimeoutError:
+        raise ValueError(f"准备区服游戏资源超过 {LAUNCH_STAGE_TIMEOUT} 秒，请稍后重试。") from None
     if (
         not info.get("status")
         or not info.get("is_server_open")
@@ -479,6 +491,8 @@ def main():
             raise ValueError("区服登录会话无效，请重新登录。")
         if remote and not re.fullmatch(r"ofp_[0-9a-f]{32}", str(account.get("slot", ""))):
             raise ValueError("区服账号会话信息不完整，请重新登录。")
+    if args.action in ("launch", "relaunch") and args.private_channel_login and account is None:
+        raise ValueError("请先在 OF_SF 登陆器登录区服账号，再进入游戏。")
     with changing(home):
         if args.action == "bookmark":
             recent(home, url, args.local_server, remote)
@@ -524,6 +538,7 @@ def main():
                 account is not None,
                 private_channel=private_channel,
             )
+        print("正在准备区服游戏资源…", flush=True)
         preflight(url)
         if private_channel and remote:
             account["ticket"] = remote_pending_ticket(url, account)
@@ -535,12 +550,12 @@ def main():
             bundle_dir.mkdir(parents=True, exist_ok=True)
             child_env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(bundle_dir)
             child_env["NO_COLOR"] = "1"
-            child_env.pop("DOTNET_ROOT(x86)", None)
-            from channel_login import find_dotnet_root
+            from channel_login import DOTNET_MISSING_MSG, find_dotnet_root, set_dotnet_child_runtime
             _, dotnet_root = find_dotnet_root(home / "Client", require_net6=True)
             if dotnet_root is not None:
-                child_env["DOTNET_ROOT"] = str(dotnet_root)
-                child_env["DOTNET_MULTILEVEL_LOOKUP"] = "0"
+                set_dotnet_child_runtime(child_env, dotnet_root)
+            elif private_channel:
+                raise ValueError(DOTNET_MISSING_MSG)
             cur_temp = child_env.get("TEMP", "")
             if not cur_temp or not cur_temp.isascii() or not Path(cur_temp).is_dir():
                 temp_dir = home / "State/temp"
