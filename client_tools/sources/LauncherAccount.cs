@@ -487,13 +487,6 @@ namespace OfSfPlayer {
             }catch(Exception){Status("目录位置："+dir);}
         }
         Data DotnetRequest(string action){return new Data{{"action",action},{"source",TextOf("Source")},{"base",TextOf("Work")}};}
-        async void RefreshDotnetStatusAsync(){
-            if(demo)return;
-            try{
-                var info=await Json("channel_login.py",DotnetRequest("check-env"));
-                if(Flag(info,"ok")&&IsLoaded)ApplyDotnetStatus(info);
-            }catch(Exception){}
-        }
         void ApplyDotnetStatus(Data info){
             bool ready=Flag(info,"dotnetReady");
             bool portable=Flag(info,"portable");
@@ -524,11 +517,15 @@ namespace OfSfPlayer {
                 ?"已自动补全 64 位 .NET 6.0 便携运行环境（SHA-512 校验通过），可直接启动游戏或部署 Mod！"
                 :"本机 64 位 .NET 6.0 运行环境已就绪，无需重复下载。");
         }
-        async void RefreshModStatusAsync(){
+        async void RefreshModStatusAsync(bool includeEnvironment=false){
             if(demo)return;
             try{
-                var info=await Json("player_mod.py",new Data{{"action","status"},{"source",TextOf("Source")},{"base",TextOf("Work")}});
-                if(Flag(info,"ok")&&IsLoaded)ApplyModStatus(info);
+                string source=TextOf("Source"),work=TextOf("Work");
+                var info=await Json("player_mod.py",new Data{{"action","status"},{"source",source},{"base",work},{"includeEnvironment",includeEnvironment}});
+                if(!Flag(info,"ok")||!IsLoaded||source!=TextOf("Source")||work!=TextOf("Work"))return;
+                ApplyModStatus(info);
+                object environment;
+                if(info.TryGetValue("dotnetEnvironment",out environment)&&environment is Data)ApplyDotnetStatus((Data)environment);
             }catch(Exception){}
         }
         void ApplyModStatus(Data info){
@@ -578,8 +575,8 @@ namespace OfSfPlayer {
             string curUrl=connection!=null?Get(connection,"publicTls"):probedEndpoint;
             string curCa=connection!=null?Get(connection,"caFile"):probedCa;
             if(curUrl!=""){files["publicTls"]=curUrl;files["caFile"]=curCa;}
-            Status("正在准备游戏副本、部署 MelonLoader 与核心 Mod 组件（首次生成约需 1–2 分钟）…");
-            var result=await Json("player_mod.py",files);
+            Status("正在检查游戏副本与 Mod 安装文件…");
+            var result=await RunModWithProgress(files);
             if(Get(result,"code")=="loader_required"){
                 var target=Get(result,"client");
                 Status("安装 MelonLoader 后返回此处，再点安装。");
@@ -602,11 +599,16 @@ namespace OfSfPlayer {
             }
             Status("一键 Mod 部署完成！进入游戏后按 Alt+9，输入 ofcatalog 查看区服内容与小游戏。");
         }
+        async Task<Data> RunModWithProgress(Data files){
+            bool receiving=true;
+            try{return await Json("player_mod.py",files,message=>{if(receiving&&IsLoaded)Status(message);});}
+            finally{receiving=false;}
+        }
         async Task ImportExtraModAction(){
             var box=new Microsoft.Win32.OpenFileDialog{Title="选择要导入的 Mod 文件（.dll 或 .zip）",Filter="Mod 模块或安装包|*.dll;*.zip"};
             if(box.ShowDialog(this)!=true)return;
             Status("正在导入自定义 Mod 模块…");
-            var res=await Json("player_mod.py",new Data{{"action","import-extra"},{"source",TextOf("Source")},{"base",TextOf("Work")},{"file",box.FileName}});
+            var res=await RunModWithProgress(new Data{{"action","import-extra"},{"source",TextOf("Source")},{"base",TextOf("Work")},{"file",box.FileName}});
             if(!Flag(res,"ok"))throw new IOException(Error(res));
             object stObj;
             if(res.TryGetValue("status",out stObj)&&stObj is Data)ApplyModStatus((Data)stObj);

@@ -156,9 +156,9 @@ def launch_stage_timeout(url, account):
     with patch.object(native.http.client, "HTTPConnection") as connection:
         connection.return_value.getresponse.side_effect = TimeoutError("timed out")
         invalid(lambda: native.preflight(url), "准备区服游戏资源超过 30 秒")
-        invalid(lambda: native.remote_pending_ticket(url, account), "等待区服启动凭证超过 30 秒")
+        invalid(lambda: native.remote_pending_ticket(url, account), "等待区服启动凭证超过 60 秒")
         assert native.endpoint_status(url) == {}
-        assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 30, 4]
+        assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 60, 4]
 
 
 def resource_preflight_retries(url):
@@ -174,6 +174,8 @@ def resource_preflight_retries(url):
         assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 19.5]
         assert [call.args[:2] for call in connection.return_value.request.call_args_list] == [
             ("POST", "/dispatch/region_info"), ("POST", "/dispatch/region_info")]
+        assert all(call.kwargs["headers"]["X-OF-Refresh-Resource-Plan"] == "1"
+                   for call in connection.return_value.request.call_args_list)
 
     with patch.object(native, "json_call", side_effect=native.RealmHttpError(503)) as request, \
          patch.object(native.time, "monotonic", return_value=100), patch.object(native.time, "sleep"):
@@ -362,7 +364,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     def prepare_ticket(url, path, method, payload, *, timeout):
         assert (url, path, method) == (local, "/local/v1/accounts/prepare", "POST")
         assert payload == {"slot": account["slot"], "ticket": account["ticket"]}
-        assert timeout == 30
+        assert timeout == 60
         calls.append("prepare-ticket")
         return {"ok": True, "pending": pending_ticket}
 

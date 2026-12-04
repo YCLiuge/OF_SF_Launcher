@@ -1,4 +1,5 @@
 """Check and apply verified GitHub Release updates for OF_SF_Launcher."""
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -62,7 +63,8 @@ def _allowed_url(url, allow_loopback=False):
     return False
 
 
-def _http_get(url, *, timeout=15, limit=2 * 1024 * 1024, allow_loopback=False):
+@contextmanager
+def _http_open(url, *, timeout, allow_loopback):
     if not _allowed_url(url, allow_loopback=allow_loopback):
         raise ValueError("更新下载地址必须使用 HTTPS。")
     req = urllib.request.Request(
@@ -76,17 +78,30 @@ def _http_get(url, *, timeout=15, limit=2 * 1024 * 1024, allow_loopback=False):
         final_url = resp.geturl()
         if not _allowed_url(final_url, allow_loopback=allow_loopback):
             raise ValueError("更新重定向地址不安全（非 HTTPS）。")
-        chunks = []
-        total = 0
-        while True:
-            chunk = resp.read(262144)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > limit:
-                raise ValueError("下载的更新文件超过允许大小限制。")
-            chunks.append(chunk)
-        return b"".join(chunks)
+        yield resp
+
+
+def _http_get(url, *, timeout=15, limit=2 * 1024 * 1024, allow_loopback=False):
+    with _http_open(url, timeout=timeout, allow_loopback=allow_loopback) as resp:
+        data = resp.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("下载的更新文件超过允许大小限制。")
+        return data
+
+
+def _copy_hashed(source, target=None, limit=None):
+    digest = hashlib.sha256()
+    total = 0
+    while True:
+        chunk = source.read(262144)
+        if not chunk:
+            return digest.hexdigest()
+        total += len(chunk)
+        if limit is not None and total > limit:
+            raise ValueError("下载的更新文件超过允许大小限制。")
+        if target is not None:
+            target.write(chunk)
+        digest.update(chunk)
 
 
 def parse_sha256sums(raw_text):
@@ -191,9 +206,12 @@ def check_update(current_version, form=None):
     }
 
 
-def _verify_zip_manifest(zip_bytes, extraction=None):
-    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-        if INDEX not in zf.namelist() or STAMP not in zf.namelist() or EXE_NAME not in zf.namelist():
+def _verify_zip_manifest(source, extraction=None):
+    if isinstance(source, bytes):
+        source = io.BytesIO(source)
+    with zipfile.ZipFile(source, "r") as zf:
+        names = zf.namelist()
+        if not {INDEX, STAMP, EXE_NAME}.issubset(names):
             raise ValueError("更新 ZIP 缺少必要文件清单或主程序。")
         stamp_doc = json.loads(zf.read(STAMP).decode("utf-8"))
         if stamp_doc.get("product") != PRODUCT:
@@ -202,7 +220,6 @@ def _verify_zip_manifest(zip_bytes, extraction=None):
         files = index_doc.get("files") if isinstance(index_doc, dict) else None
         if index_doc.get("version") != 1 or not isinstance(files, dict) or EXE_NAME not in files:
             raise ValueError("更新 ZIP 文件清单无效。")
-        names = zf.namelist()
         if set(names) != {*files, STAMP, INDEX} or len({name.casefold() for name in names}) != len(names):
             raise ValueError("更新 ZIP 含重复或未列入清单的文件。")
         for key, expected in files.items():
@@ -211,13 +228,16 @@ def _verify_zip_manifest(zip_bytes, extraction=None):
                     or any(ord(c) < 32 or c in '\\:<>|?*"' for c in key)
                     or any(part.endswith((".", " ")) or PureWindowsPath(part).is_reserved() for part in rel.parts)):
                 raise ValueError("更新 ZIP 含非法路径：" + key)
-            data = zf.read(key)
-            if hashlib.sha256(data).hexdigest() != expected:
+            with zf.open(key) as member:
+                if extraction is None:
+                    actual = _copy_hashed(member)
+                else:
+                    target = extraction.joinpath(*rel.parts)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("wb") as output:
+                        actual = _copy_hashed(member, output)
+            if actual != expected:
                 raise ValueError("更新 ZIP 内部文件校验失败：" + key)
-            if extraction is not None:
-                target = extraction.joinpath(*rel.parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
         if extraction is not None:
             for name in (STAMP, INDEX):
                 (extraction / name).write_bytes(zf.read(name))
@@ -295,19 +315,18 @@ def apply_update(root, current_version, parent_pid, form=None, *, spawn=True):
         raise ValueError(f"发布页缺少 {asset_name} 或其 SHA-256 校验记录，已中止更新。")
 
     expected_sha = sums[asset_name]
-    payload = _http_get(assets[asset_name]["url"], timeout=180, limit=MAX_DOWNLOAD_BYTES, allow_loopback=allow_loopback)
-    actual_sha = hashlib.sha256(payload).hexdigest()
-    if actual_sha != expected_sha:
-        raise ValueError("下载的更新包 SHA-256 校验不匹配，已中止更新。")
-
     stage_dir = Path(tempfile.mkdtemp(prefix="ofsf-update-"))
     staged_file = stage_dir / asset_name
     try:
+        with _http_open(assets[asset_name]["url"], timeout=180, allow_loopback=allow_loopback) as response:
+            with staged_file.open("xb") as output:
+                actual_sha = _copy_hashed(response, output, MAX_DOWNLOAD_BYTES)
+        if actual_sha != expected_sha:
+            raise ValueError("下载的更新包 SHA-256 校验不匹配，已中止更新。")
         package_dir = stage_dir / "package" if spawn else None
         if package_dir is not None:
             package_dir.mkdir()
-        _verify_zip_manifest(payload, package_dir)
-        staged_file.write_bytes(payload)
+        _verify_zip_manifest(staged_file, package_dir)
     except Exception:
         shutil.rmtree(stage_dir, ignore_errors=True)
         raise

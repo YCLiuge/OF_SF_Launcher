@@ -297,7 +297,14 @@ def inside(root, temp):
     cpp2il_bin = gen_base / "Cpp2IL/Cpp2IL.exe"
     assert cpp2il_bin.is_file() and channel_login.digest(cpp2il_bin) == channel_login.CPP2IL_SHA256
     assert (gen_base / "Cpp2IL/Plugins/Cpp2IL.Plugin.StrippedCodeRegSupport.dll").is_file()
-    assert len(list((gen_base / "UnityDependencies").glob("*.dll"))) == channel_login.UNITY_DEPS_COUNT
+    unity_deps = gen_base / "UnityDependencies"
+    assert channel_login._unity_deps_ready(unity_deps)
+    with mock_patch.object(channel_login, "write_atomic", side_effect=AssertionError("complete offline components were rewritten")):
+        assert not channel_login.ensure_generator_dependencies(mod_clean_dir)
+    unity_core = unity_deps / "UnityEngine.CoreModule.dll"
+    correct_unity = unity_core.read_bytes()
+    unity_core.write_bytes(bytes([correct_unity[0] ^ 1]) + correct_unity[1:])
+    assert not channel_login._unity_deps_ready(unity_deps)
     assert "force_offline_generation = true" in (mod_clean_dir / "UserData/Loader.cfg").read_text(encoding="utf-8")
     cpp2il_bin.write_bytes(b"truncated-cpp2il-exe")
     stale_temp = gen_base / "Cpp2IL/Cpp2IL_Temp/locked.dll"
@@ -308,6 +315,7 @@ def inside(root, temp):
     with mock_patch("urllib.request.urlopen", side_effect=AssertionError("offline repair contacted network")):
         channel_login.repair_runtime(mod_clean_dir)
     assert channel_login.digest(cpp2il_bin) == channel_login.CPP2IL_SHA256
+    assert unity_core.read_bytes() == correct_unity and channel_login._unity_deps_ready(unity_deps)
     assert not (gen_base / "Cpp2IL/Cpp2IL_Temp").exists()
     assert "force_offline_generation = true" in (mod_clean_dir / "UserData/Loader.cfg").read_text(encoding="utf-8")
     assert remove_channel_login(mod_clean_dir) is True

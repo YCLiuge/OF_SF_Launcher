@@ -20,6 +20,8 @@ sys.path.insert(0, str(ROOT/"OverField-Server"/"app"))
 sys.path.insert(0, str(ROOT/"client_tools"))
 from player_tls_channels import PIN_FILE, PlayerTlsChannels, entered_address, player_address
 
+UNKNOWN_CA = (18, 19, 20, 21)
+
 
 def fingerprint(der):
     return hashlib.sha256(der).hexdigest()
@@ -35,7 +37,8 @@ def settings(root):
 
 def remember(root, address, ca, line=None):
     from prepare_client import save
-    saved = settings(root)
+    previous = settings(root)
+    saved = previous.copy()
     entry = {"publicTls":address, "caFile":ca}
     former = [row for row in saved.get("servers", []) if isinstance(row, dict) and row.get("publicTls") != address]
     if line is None:
@@ -43,7 +46,8 @@ def remember(root, address, ca, line=None):
     else:
         entry["lineProof"] = line
     saved.update(entry, servers=[entry, *former[:23]])
-    save(root/"player-settings.json", saved)
+    if saved != previous:
+        save(root/"player-settings.json", saved)
 
 
 def observed_leaf(channels):
@@ -83,17 +87,6 @@ def configured_public_root(ca):
     path = Path(ca)
     return (path.name == PUBLIC_ROOT.name and path.parent.name == "certificates"
             and path.parent.parent.name == "client_tools")
-
-def verify_public_root(address):
-    anchor = public_root_path()
-    try:
-        with PlayerTlsChannels(address, str(anchor)).verified_socket():
-            return str(anchor)
-    except ssl.SSLCertVerificationError as error:
-        if error.verify_code in (18, 19, 20, 21):
-            return ""
-        raise
-
 
 def read_catalog_page(channels, path, limit):
     with channels.verified_socket() as stream:
@@ -245,7 +238,7 @@ def probe(root, form):
         try:
             return ca, _probe_region(address, ca)
         except ssl.SSLCertVerificationError as error:
-            if ca or getattr(error, "verify_code", None) not in (18, 19, 20, 21):
+            if ca or getattr(error, "verify_code", None) not in UNKNOWN_CA:
                 raise
         anchor = str(public_root_path())
         return anchor, _probe_region(address, anchor)
@@ -298,20 +291,22 @@ def connect(root, form):
         ca = ""
     if configured_public_root(ca) and not Path(ca).exists():
         ca = str(public_root_path())
-    channels = PlayerTlsChannels(address, ca)
     try:
-        with channels.verified_socket():
-            pass
+        region_response = _probe_region(address, ca, expected_leaf)
     except ssl.SSLCertVerificationError as err:
         if expected is not None:
             return line_changed
         if ca:
             return {"ok":False,"code":"trust_changed","message":"此区服与已保存的证书不符。请联系服主核实；证书确已更新时可在设置中重新核对。"}
-        if err.verify_code not in (18,19,20,21):
+        if getattr(err, "verify_code", None) not in UNKNOWN_CA:
             raise
-        ca = verify_public_root(address)
-        if not ca:
-            der = observed_leaf(channels)
+        ca = str(public_root_path())
+        try:
+            region_response = _probe_region(address, ca)
+        except ssl.SSLCertVerificationError as public_error:
+            if getattr(public_error, "verify_code", None) not in UNKNOWN_CA:
+                raise
+            der = observed_leaf(PlayerTlsChannels(address, ""))
             digest = fingerprint(der)
             requested = form.get("fingerprint", "")
             if requested and requested != digest:
@@ -321,12 +316,8 @@ def connect(root, form):
             if not requested:
                 return {"ok":False,"code":"fingerprint_required","fingerprint":digest,"address":address}
             ca = save_verified_leaf(der)
-    try:
-        status, region, _, der = _probe_region(address, ca, expected_leaf)
-    except ssl.SSLCertVerificationError:
-        if expected is not None:
-            return line_changed
-        raise
+            region_response = _probe_region(address, ca)
+    status, region, _, der = region_response
     if status != 200 or region.get("realm") != PRIVATE_REALM:
         return {"ok":False,"code":"wrong_realm","message":"此端口未提供兼容的 OF_SF 玩家区服。"}
     group = _line_group(region)

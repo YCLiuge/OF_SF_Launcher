@@ -13,8 +13,8 @@ $Mutex = $null
 $Locked = $false
 
 function Assert-OrdinaryPath([string]$Path) {
-    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    $attributes = [IO.FileInfo]::new($Path).Attributes
+    if ([int]$attributes -ne -1 -and ($attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw '更新路径包含文件链接，请重新安装登陆器。'
     }
 }
@@ -22,7 +22,7 @@ function Assert-OrdinaryPath([string]$Path) {
 function Update-Target([string]$Relative) {
     $path = $RootDir
     foreach ($part in ($Relative -split '/')) {
-        $path = Join-Path $path $part
+        $path = [IO.Path]::Combine($path, $part)
         Assert-OrdinaryPath $path
     }
     $path = [IO.Path]::GetFullPath($path)
@@ -33,17 +33,18 @@ function Update-Target([string]$Relative) {
 }
 
 function Get-LauncherDigest([string]$Path) {
-    $sha = [Security.Cryptography.SHA256]::Create()
+    $sha = [Security.Cryptography.SHA256Cng]::new()
     try {
         $stream = [IO.File]::OpenRead($Path)
-        try { return [BitConverter]::ToString($sha.ComputeHash($stream)) }
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
         finally { $stream.Dispose() }
     } finally { $sha.Dispose() }
 }
 
-function Set-LauncherFile([string]$Source, [string]$Target) {
+function Set-LauncherFile([string]$Source, [string]$Target, [string]$Expected = '') {
     if ([IO.File]::Exists($Target)) {
-        if ((Get-LauncherDigest $Source) -eq (Get-LauncherDigest $Target)) {
+        $sourceHash = if ($Expected) { $Expected } else { Get-LauncherDigest $Source }
+        if ($sourceHash -eq (Get-LauncherDigest $Target)) {
             return
         }
     }
@@ -53,6 +54,9 @@ function Set-LauncherFile([string]$Source, [string]$Target) {
     $backup = $pending + '.bak'
     try {
         [IO.File]::Copy($Source, $pending)
+        if ($Expected -and (Get-LauncherDigest $pending) -ne $Expected) {
+            throw '暂存的更新文件校验失败，已中止更新。'
+        }
         $existed = [IO.File]::Exists($Target)
         if ($existed) {
             [IO.File]::Replace($pending, $Target, $backup)
@@ -93,7 +97,7 @@ try {
     if (-not $Locked) { throw '另一份登陆器正在准备文件，请稍后再更新。' }
 
     foreach ($file in $index.files.PSObject.Properties) {
-        Set-LauncherFile (Join-Path $Package $file.Name) (Update-Target $file.Name)
+        Set-LauncherFile ([IO.Path]::Combine($Package, $file.Name)) (Update-Target $file.Name) $file.Value
     }
     Set-LauncherFile (Join-Path $Package '.of-player-patch.json') (Update-Target '.of-player-patch.json')
     Set-LauncherFile (Join-Path $Package 'player-files.json') (Update-Target 'player-files.json')

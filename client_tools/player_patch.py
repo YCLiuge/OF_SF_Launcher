@@ -50,9 +50,10 @@ def regular_root(root):
         raise ValueError("请将登陆器放在普通的实体文件夹中运行。")
 
 
-def manifest_entries(root):
-    known_root(root)
-    data = read(root / MANIFEST)
+def manifest_entries(root, data=None):
+    if data is None:
+        known_root(root)
+        data = read(root / MANIFEST)
     if not isinstance(data, dict) or data.get("version") != 1:
         raise ValueError("登陆器文件清单已损坏，请重新解压安装包。")
     for key, value in data["files"].items():
@@ -119,24 +120,25 @@ def stage(root, home):
     if not home.is_dir():
         home.mkdir()
         save(home / STAMP, read(root / STAMP))
-    for name, expected in manifest_entries(root):
+    manifest = read(root / MANIFEST)
+    for name, expected in manifest_entries(root, manifest):
         src, dst = root / name, home / name
         if not dst.resolve().is_relative_to(home) or dst.is_symlink():
             raise ValueError("工作目录包含非预期的符号链接。")
         if dst.is_file() and digest(dst) == expected:
             continue
-        if digest(src) != expected:
-            raise ValueError("登陆器文件校验失败，请重新解压完整安装包。")
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(".of-copy-" + uuid.uuid4().hex)
         try:
             shutil.copyfile(src, tmp)
             if digest(tmp) != expected:
+                if digest(src) != expected:
+                    raise ValueError("登陆器文件校验失败，请重新解压完整安装包。")
                 raise OSError("复制中的登陆器文件校验失败。")
             os.replace(tmp, dst)
         finally:
             tmp.unlink(missing_ok=True)
-    save(home / MANIFEST, read(root / MANIFEST))
+    save(home / MANIFEST, manifest)
 
 
 WORK_STAMP = ".of-player-work.json"

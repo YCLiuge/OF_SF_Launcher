@@ -48,6 +48,8 @@ UNITY_VERSION = "2021.3.45"
 DUMPER_VERSION = "2022.1.0-pre-release.21"
 UNITY_DEPS_COUNT = 64
 UNITY_DEPS_BYTES = 4749824
+# SHA-256 of the sorted lowercase names (NUL terminated) and binary SHA-256 digests of the bundled DLLs.
+UNITY_DEPS_SHA256 = "ce51c506b9bae5c32ba443dda6496a7012846321cb3e6de69f5cf2b5b915aad0"
 REQUIRED_INTEROP_FILES = (
     "Assembly-CSharp.dll",
     "Il2Cppmscorlib.dll",
@@ -201,14 +203,36 @@ def _ensure_melon_host(client, local_zip=None, *, offline=False):
 
 
 def _unity_deps_ready(unity_dir):
-    if not unity_dir.is_dir():
+    total = 0
+    dlls = {}
+    try:
+        with os.scandir(unity_dir) as entries:
+            for entry in entries:
+                name = entry.name.lower() if os.name == "nt" else entry.name
+                if not name.endswith(".dll"):
+                    continue
+                try:
+                    info = entry.stat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    key = name.lower()
+                    if key in dlls:
+                        return False
+                    total += info.st_size
+                    dlls[key] = entry.path
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    dlls = [p for p in unity_dir.glob("*.dll") if p.is_file()]
-    if len(dlls) != UNITY_DEPS_COUNT:
+    if len(dlls) != UNITY_DEPS_COUNT or total != UNITY_DEPS_BYTES:
         return False
-    if not (unity_dir / "mscorlib.dll").is_file() or not (unity_dir / "UnityEngine.CoreModule.dll").is_file():
+    contents = hashlib.sha256()
+    try:
+        for name, path in sorted(dlls.items()):
+            contents.update(name.encode("utf-8") + b"\0")
+            contents.update(bytes.fromhex(digest(path)))
+    except FileNotFoundError:
         return False
-    return sum(p.stat().st_size for p in dlls) == UNITY_DEPS_BYTES
+    return contents.hexdigest() == UNITY_DEPS_SHA256
 
 
 def ensure_generator_dependencies(client):
@@ -261,7 +285,9 @@ def ensure_generator_dependencies(client):
                 if rel.parts[0] == "UnityDependencies" and unity_ok:
                     continue
                 target = gen_dir.joinpath(*rel.parts)
-                write_atomic(target, archive.read(member))
+                data = archive.read(member)
+                if not target.is_file() or target.stat().st_size != len(data) or target.read_bytes() != data:
+                    write_atomic(target, data)
     except PermissionError as error:
         raise ValueError(AV_BLOCKED_MSG) from error
     except OSError as error:
@@ -310,10 +336,14 @@ def _write_generator_config(cfg_path, game_assembly_hash="", old_files=()):
 
 
 def _assemblies_complete(assemblies_dir):
-    if not assemblies_dir.is_dir():
+    try:
+        for name in REQUIRED_INTEROP_FILES:
+            info = (assemblies_dir / name).stat()
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return False
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    return all((assemblies_dir / name).is_file() and (assemblies_dir / name).stat().st_size > 0
-               for name in REQUIRED_INTEROP_FILES)
+    return True
 
 
 def _is_x64_binary(path):
@@ -365,41 +395,44 @@ def _portable_dotnet_dir(client=None):
     return launcher_root / "dotnet"
 
 
-def find_dotnet_root(client=None, *, require_net6=True):
-    """Return (dotnet_exe_or_None, dotnet_root_or_None) for a usable x64 .NET runtime."""
-    candidates = []
+def _dotnet_candidates(client):
     if client is not None:
         cpath = Path(client)
-        candidates.extend([
-            cpath / "dotnet",
-            cpath / "MelonLoader/Dependencies/dotnet",
-        ])
-    for cache in (_portable_dotnet_dir(client), _portable_dotnet_dir()):
-        candidates.extend((cache / DOTNET6_VERSION, cache))
+        yield cpath / "dotnet"
+        yield cpath / "MelonLoader/Dependencies/dotnet"
+        cache = _portable_dotnet_dir(client)
+        yield cache / DOTNET6_VERSION
+        yield cache
+    cache = _portable_dotnet_dir()
+    yield cache / DOTNET6_VERSION
+    yield cache
     for env_key in ("DOTNET_ROOT_X64", "DOTNET_ROOT", "DOTNET_ROOT(x64)"):
         val = os.environ.get(env_key, "").strip()
         if val and "program files (x86)" not in val.casefold():
-            candidates.append(Path(val))
+            yield Path(val)
     prog_files = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles") or r"C:\Program Files"
-    candidates.append(Path(prog_files) / "dotnet")
+    yield Path(prog_files) / "dotnet"
 
     if os.name == "nt":
         try:
             import winreg
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\dotnet\Setup\InstalledVersions\x64") as key:
                 install_loc, _ = winreg.QueryValueEx(key, "InstallLocation")
-                if install_loc:
-                    candidates.append(Path(install_loc))
+            if install_loc:
+                yield Path(install_loc)
         except OSError:
             pass
 
     which_dotnet = shutil.which("dotnet")
     if which_dotnet and "program files (x86)" not in which_dotnet.casefold():
-        candidates.append(Path(which_dotnet).resolve().parent)
+        yield Path(which_dotnet).resolve().parent
 
+
+def find_dotnet_root(client=None, *, require_net6=True):
+    """Return (dotnet_exe_or_None, dotnet_root_or_None) for a usable x64 .NET runtime."""
     seen = set()
     fxr_only_root = None
-    for root in candidates:
+    for root in _dotnet_candidates(client):
         try:
             resolved = root.resolve()
         except OSError:
@@ -532,7 +565,7 @@ def generated_assemblies_present(client):
     return bool(_read_config_hash(config)) and _assemblies_complete(client / "MelonLoader/Il2CppAssemblies")
 
 
-def ensure_il2cpp_assemblies(client):
+def ensure_il2cpp_assemblies(client, *, progress=None):
     """Ensure Il2CppAssemblies are valid or pre-generated cleanly before launching Unity."""
     gen_dir = client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"
     cfg_path = gen_dir / "Config.cfg"
@@ -548,6 +581,8 @@ def ensure_il2cpp_assemblies(client):
         ensure_dotnet_runtime(client, allow_download=True)
         return False
 
+    if progress:
+        progress("正在检查并补全 .NET 6.0 运行时…")
     dotnet_exe, dotnet_root, _ = ensure_dotnet_runtime(client, allow_download=True)
     if dotnet_exe is None and dotnet_root is None:
         raise ValueError(DOTNET_MISSING_MSG)
@@ -595,6 +630,8 @@ def ensure_il2cpp_assemblies(client):
         "--output-to", str(dumped_dir),
     ]
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if progress:
+        progress("正在解析游戏程序集。首次安装需要生成与当前游戏版本匹配的文件…")
     cpp2il_res = None
     for attempt in range(3):
         try:
@@ -635,6 +672,8 @@ def ensure_il2cpp_assemblies(client):
         )
 
     try:
+        if progress:
+            progress("正在生成游戏互操作程序集…")
         interop_cmd = [
             str(dotnet_exe), "exec", str(interop_dll),
             str(net6_dir),
@@ -663,16 +702,18 @@ def ensure_il2cpp_assemblies(client):
             )
 
         assemblies_dir.mkdir(parents=True, exist_ok=True)
+        produced = sorted(p.name for p in stage_out.iterdir() if p.is_file())
+        expected = {name.casefold() if os.name == "nt" else name for name in produced}
+        for name in produced:
+            dst_file = assemblies_dir / name
+            if dst_file.is_file():
+                _make_writable(dst_file)
+            os.replace(stage_out / name, dst_file)
         for existing in assemblies_dir.iterdir():
-            if existing.is_file():
+            name = existing.name.casefold() if os.name == "nt" else existing.name
+            if name not in expected and existing.is_file():
                 _make_writable(existing)
                 existing.unlink(missing_ok=True)
-
-        produced = sorted(p.name for p in stage_out.iterdir() if p.is_file())
-        for name in produced:
-            src_file = stage_out / name
-            dst_file = assemblies_dir / name
-            os.replace(src_file, dst_file)
 
         _write_generator_config(cfg_path, game_assembly_hash=current_hash, old_files=produced)
     finally:
@@ -682,7 +723,7 @@ def ensure_il2cpp_assemblies(client):
     return True
 
 
-def ensure_loader_only(client, local_zip=None, *, offline=False):
+def ensure_loader_only(client, local_zip=None, *, offline=False, progress=None):
     """Install/repair MelonLoader host and offline Cpp2IL environment without adding OFChannelLogin.dll."""
     client = Path(client).absolute()
     if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
@@ -690,11 +731,11 @@ def ensure_loader_only(client, local_zip=None, *, offline=False):
     installed = _ensure_melon_host(client, local_zip, offline=offline)
     ensure_loader_config(client)
     ensure_generator_dependencies(client)
-    generated = ensure_il2cpp_assemblies(client)
+    generated = ensure_il2cpp_assemblies(client, progress=progress)
     return {"ok": True, "installed": installed, "generated": generated, "version": MOD_VERSION}
 
 
-def repair_runtime(client):
+def repair_runtime(client, *, progress=None):
     """Self-heal an existing MelonLoader installation (corrupted Cpp2IL, stale temp, missing assemblies) prior to launch."""
     client = Path(client).absolute()
     if (not (client / "version.dll").is_file()
@@ -704,7 +745,7 @@ def repair_runtime(client):
     _ensure_melon_host(client)
     ensure_loader_config(client)
     ensure_generator_dependencies(client)
-    return ensure_il2cpp_assemblies(client)
+    return ensure_il2cpp_assemblies(client, progress=progress)
 
 
 def sync_module(client):

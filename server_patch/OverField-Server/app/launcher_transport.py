@@ -10,22 +10,24 @@ from player_tls_channels import PlayerTlsChannels
 
 
 TRANSPORT_ERRORS = (OSError, http.client.HTTPException)
-_deadline = ContextVar("launcher_upstream_deadline", default=None)
+_budget = ContextVar("launcher_upstream_budget", default=(None, 6))
 
 
 @contextmanager
-def request_budget(seconds):
+def request_budget(seconds, *, connect_timeout=None):
     end = time.monotonic() + seconds
-    parent = _deadline.get()
-    token = _deadline.set(min(parent, end) if parent is not None else end)
+    parent, parent_connect = _budget.get()
+    deadline = min(parent, end) if parent is not None else end
+    token = _budget.set((deadline, parent_connect if connect_timeout is None else connect_timeout))
     try:
         yield
     finally:
-        _deadline.reset(token)
+        _budget.reset(token)
 
 
 def remaining():
-    timeout = _deadline.get() - time.monotonic()
+    deadline, _ = _budget.get()
+    timeout = deadline - time.monotonic()
     if timeout <= 0:
         raise TimeoutError("区服请求已超过可用等待时间")
     return timeout
@@ -33,14 +35,15 @@ def remaining():
 
 @contextmanager
 def upstream_channel(remote):
-    if _deadline.get() is None:
+    deadline, connect_timeout = _budget.get()
+    if deadline is None:
         with remote.channels.open(remote.http_port) as channel:
             yield channel
         return
 
     timeout = remaining()
     if isinstance(remote.channels, PlayerTlsChannels):
-        stream = remote.channels.open(remote.http_port, timeout=min(6, timeout))
+        stream = remote.channels.open(remote.http_port, timeout=min(connect_timeout, timeout))
     else:
         stream = remote.channels.open(remote.http_port)
     with stream as channel:
@@ -79,9 +82,9 @@ def _read_public(remote, path, limit, headers, require_length):
             conn.close()
 
 
-def public_get(remote, path, limit, *, headers=None, require_length=False):
+def public_get(remote, path, limit, *, headers=None, require_length=False, budget=18):
     """Retry only credential-free reads, with a shared deadline when one is active."""
-    with request_budget(18):
+    with request_budget(budget):
         try:
             return _read_public(remote, path, limit, headers, require_length)
         except ssl.SSLCertVerificationError:

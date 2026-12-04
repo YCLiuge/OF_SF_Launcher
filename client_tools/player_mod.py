@@ -49,21 +49,27 @@ def atomic_write(path, data):
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as output:
-            output.write(data)
+            if isinstance(data, bytes):
+                output.write(data)
+            else:
+                shutil.copyfileobj(data, output, length=1024 * 1024)
         os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
 
 
 def _check_no_reparse(client, paths):
+    checked = set()
     for path in paths:
         for part in (path, *path.parents):
-            if part == client.parent:
+            if part == client.parent or part in checked:
                 break
-            if part.is_symlink() or (
-                part.exists()
-                and part.stat(follow_symlinks=False).st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            ):
+            checked.add(part)
+            try:
+                info = part.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise ValueError("Mod 目录含文件链接，请检查工作副本。")
 
 
@@ -86,6 +92,23 @@ def write_catalog_config(origin, ca_file=""):
     return target
 
 
+def _installed(path, expected, conflict):
+    try:
+        stream = path.open("rb")
+    except FileNotFoundError:
+        return False
+    with stream:
+        if os.fstat(stream.fileno()).st_size > LIMIT or hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+            raise ValueError(conflict)
+    return True
+
+
+def _archive_members(request):
+    url, expected, local, members = request
+    with archive(url, expected, local) as source:
+        return {path: source.read(name) for path, name in members.items()}
+
+
 def install(client, package=None, host=None):
     paths = [
         client / "Mods/mod.dll",
@@ -95,12 +118,19 @@ def install(client, package=None, host=None):
     ]
     mod, chat, catalog, manifest = paths
     _check_no_reparse(client, paths)
+    host_members = {}
     for path, expected in ((mod, MOD_HASH), (chat, CHAT_HASH)):
-        if path.exists() and (path.stat().st_size > LIMIT or digest(path.read_bytes()) != expected):
-            raise ValueError(f"{path.name} 是其他版本，请从项目主页核对兼容性。原文件已保留。")
-    if manifest.exists() and manifest.stat().st_size > 2 * 1024 * 1024:
+        conflict = f"{path.name} 是其他版本，请从项目主页核对兼容性。原文件已保留。"
+        if not _installed(path, expected, conflict):
+            host_members[path] = "桂/" + path.name
+    try:
+        with manifest.open("rb") as stream:
+            previous_manifest = stream.read(2 * 1024 * 1024 + 1)
+    except FileNotFoundError:
+        previous_manifest = None
+    if previous_manifest is not None and len(previous_manifest) > 2 * 1024 * 1024:
         raise ValueError("本机模块清单过大。")
-    state = json.loads(manifest.read_bytes()) if manifest.exists() else {"modules": []}
+    state = json.loads(previous_manifest) if previous_manifest is not None else {"modules": []}
     if not isinstance(state, dict) or not isinstance(state.get("modules"), list) or not all(isinstance(row, dict) for row in state["modules"]):
         raise ValueError("已有模块清单格式错误。")
     entries = [row for row in state["modules"] if row.get("id") == "ofsf_catalog"]
@@ -108,16 +138,18 @@ def install(client, package=None, host=None):
         raise ValueError("已有清单包含重复的目录模块。")
     if entries and (entries[0].get("hash") != CATALOG_HASH or entries[0].get("version") != "0.1.0"):
         raise ValueError("现有目录模块是其他版本。请通过上游更新，已保留原版本。")
-    if catalog.exists() and (catalog.stat().st_size > LIMIT or digest(catalog.read_bytes()) != CATALOG_HASH):
-        raise ValueError("现有目录模块与本版不同，已保留原文件。")
-    files = {}
-    if not mod.exists() or not chat.exists():
-        with archive(HOST_URL, HOST_HASH, host) as source:
-            files[chat] = source.read("桂/Chat.Client.dll")
-            files[mod] = source.read("桂/mod.dll")
-    if not catalog.exists():
-        with archive(PACKAGE_URL, PACKAGE_HASH, package) as source:
-            files[catalog] = source.read("OfContractsModule.dll")
+    requests = []
+    if host_members:
+        requests.append((HOST_URL, HOST_HASH, host, host_members))
+    if not _installed(catalog, CATALOG_HASH, "现有目录模块与本版不同，已保留原文件。"):
+        requests.append((PACKAGE_URL, PACKAGE_HASH, package, {catalog: "OfContractsModule.dll"}))
+    if len(requests) == 2 and not (host or package):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as downloads:
+            contents = list(downloads.map(_archive_members, requests))
+    else:
+        contents = [_archive_members(request) for request in requests]
     module = dict(entries[0]) if entries else {}
     module.update(id="ofsf_catalog", version="0.1.0", hash=CATALOG_HASH, priority=120, enabled=True)
     if entries:
@@ -126,18 +158,21 @@ def install(client, package=None, host=None):
         state["modules"].append(module)
     added = []
     try:
-        for path, data in files.items():
-            if not path.exists():
-                atomic_write(path, data)
-                added.append(path)
-        atomic_write(manifest, json.dumps(state, ensure_ascii=False, indent=2).encode())
+        for files in contents:
+            for path, data in files.items():
+                if not path.exists():
+                    atomic_write(path, data)
+                    added.append(path)
+        updated = json.dumps(state, ensure_ascii=False, indent=2).encode()
+        if updated != previous_manifest:
+            atomic_write(manifest, updated)
     except OSError:
         for path in reversed(added):
             path.unlink(missing_ok=True)
         raise
 
 
-def inspect_client_mods(client):
+def inspect_client_mods(client, dotnet_environment=None):
     client = Path(client)
     melon = (client / "version.dll").is_file() and (client / "MelonLoader/net6/MelonLoader.dll").is_file()
     host = (client / "Mods/mod.dll").is_file() and (client / "UserLibs/Chat.Client.dll").is_file()
@@ -159,13 +194,14 @@ def inspect_client_mods(client):
                     cache_modules.append(str(row["id"]))
         except (OSError, ValueError):
             pass
-    dotnet_ok = False
-    try:
-        import channel_login
-        exe, has_fxr = channel_login.find_dotnet_x64(client)
-        dotnet_ok = bool(exe or has_fxr)
-    except Exception:
-        pass
+    dotnet_ok = bool(dotnet_environment and dotnet_environment.get("dotnetReady"))
+    if dotnet_environment is None:
+        try:
+            import channel_login
+            exe, has_fxr = channel_login.find_dotnet_x64(client)
+            dotnet_ok = bool(exe or has_fxr)
+        except Exception:
+            pass
     return {
         "clientExists": client.is_dir(),
         "clientDir": str(client),
@@ -198,7 +234,8 @@ def import_extra(client, file_path):
         if name.lower() == "ofchannellogin.dll":
             raise ValueError("OFChannelLogin.dll 由登陆器内置维护，请勿手动覆盖。")
         dest = mods_dir / name
-        atomic_write(dest, src.read_bytes())
+        with src.open("rb") as stream:
+            atomic_write(dest, stream)
         added.append(f"Mods/{name}")
     elif suffix == ".zip":
         with zipfile.ZipFile(src, "r") as zf:
@@ -213,24 +250,18 @@ def import_extra(client, file_path):
                 leaf = rel.name
                 if not leaf or leaf.lower() == "ofchannellogin.dll":
                     continue
-                if "userlibs" in low_parts and leaf.lower().endswith(".dll"):
+                if ("userlibs" in low_parts and leaf.lower().endswith(".dll")) or leaf.lower() == "chat.client.dll":
                     dest = libs_dir / leaf
-                    atomic_write(dest, zf.read(member))
-                    added.append(f"UserLibs/{leaf}")
-                elif leaf.lower() == "chat.client.dll":
-                    dest = libs_dir / leaf
-                    atomic_write(dest, zf.read(member))
-                    added.append(f"UserLibs/{leaf}")
                 elif leaf.lower().endswith(".dll"):
                     dest = mods_dir / leaf
-                    atomic_write(dest, zf.read(member))
-                    added.append(f"Mods/{leaf}")
                 elif "userdata" in low_parts:
                     idx = low_parts.index("userdata")
-                    sub = Path(*rel.parts[idx:])
-                    dest = client / sub
-                    atomic_write(dest, zf.read(member))
-                    added.append(sub.as_posix())
+                    dest = client.joinpath(*rel.parts[idx:])
+                else:
+                    continue
+                with zf.open(member) as stream:
+                    atomic_write(dest, stream)
+                added.append(dest.relative_to(client).as_posix())
         if not added:
             raise ValueError("所选 ZIP 中未找到可安装的 .dll 模块或 UserData 配置。")
     else:
@@ -275,41 +306,52 @@ def uninstall_mods(client, keep_loader=False):
     return removed
 
 
-def _resolve_client_home(form):
+def _resolve_client_home(form, root, prefs, *, status_only=False):
     import player_patch
-    root = player_patch.ROOT
-    prefs = player_patch.read(root / player_patch.PREFS, {})
     source_input = (form.get("source") or prefs.get("source") or "").strip()
     base_input = form.get("base", prefs.get("base", ""))
-    if source_input:
-        source = player_patch.installed_source(source_input)
-        home = player_patch.choose_home(root, source, base_input)
-    else:
-        source = None
-        home = Path(prefs.get("home", str(root))).resolve()
-    return root, prefs, source, home
+    saved_home = Path(prefs.get("home") or root).resolve()
+    if not source_input:
+        return saved_home
+    if (status_only and prefs.get("home") and source_input == prefs.get("source")
+            and (base_input or "") == (prefs.get("base") or "")
+            and player_patch.choose_home(root, source_input, base_input) == saved_home):
+        return saved_home
+    source = player_patch.installed_source(source_input)
+    return player_patch.choose_home(root, source, base_input)
 
 
-def apply(form):
+def apply(form, progress=None):
     import player_patch
     from native_launch import changing, is_running
-    from prepare_client import prepare
+    from prepare_client import prepare_installed
 
     action = form.get("action") or "install"
+    update = progress or (lambda message: None)
     root = player_patch.ROOT
     prefs = player_patch.read(root / player_patch.PREFS, {})
 
     if action == "status":
         try:
-            _, _, _, home = _resolve_client_home(form)
+            home = _resolve_client_home(form, root, prefs, status_only=True)
         except ValueError:
             home = Path(prefs.get("home", str(root))).resolve()
-        info = inspect_client_mods(home / "Client")
+        client = home / "Client"
+        environment = None
+        if form.get("includeEnvironment"):
+            import channel_login
+            try:
+                environment = channel_login.dotnet_environment({"client": str(client)})
+            except (OSError, ValueError) as error:
+                environment = {"ok": False, "dotnetReady": False, "message": str(error)}
+        info = inspect_client_mods(client, environment)
+        if environment is not None:
+            info["dotnetEnvironment"] = environment
         info["ok"] = True
         return info
 
     if action == "uninstall":
-        _, _, _, home = _resolve_client_home(form)
+        home = _resolve_client_home(form, root, prefs)
         client = home / "Client"
         if not client.is_dir():
             return {"ok": True, "removed": [], "status": inspect_client_mods(client)}
@@ -320,6 +362,7 @@ def apply(form):
             removed = uninstall_mods(client, keep_loader=keep_loader)
         return {"ok": True, "removed": removed, "status": inspect_client_mods(client)}
 
+    update("正在校验原版游戏和准备副本…")
     source = player_patch.installed_source(form["source"])
     home = player_patch.choose_home(root, source, form.get("base"))
     old_home = Path(prefs.get("home", str(home))).resolve()
@@ -332,39 +375,36 @@ def apply(form):
         if is_running(home):
             raise ValueError("请退出此游戏副本后再安装扩展。")
         port = player_patch.endpoints(home)["http"]
-        prepare(source, home, f"http://127.0.0.1:{port}", progress=lambda *args, **kwargs: None, compact_only=True)
+        prepare_installed(source, home, f"http://127.0.0.1:{port}",
+                          progress=lambda message, **kwargs: update(message), compact_only=True)
         import channel_login
-        if not (client / "MelonLoader/net6/MelonLoader.dll").is_file() or not (client / "version.dll").is_file():
-            if channel_login.BUNDLED.is_file():
-                channel_login.ensure_loader_only(client)
-            else:
-                return {"ok": False, "code": "loader_required", "client": str(client / "launcher.exe")}
-        else:
-            channel_login.repair_runtime(client)
-
-        # Ensure offline Cpp2IL / UnityDependencies and Loader.cfg are also ready so first Mod launch succeeds smoothly.
-        channel_login.ensure_generator_dependencies(client)
-        channel_login.ensure_loader_config(client)
+        loader_present = (client / "MelonLoader/net6/MelonLoader.dll").is_file() and (client / "version.dll").is_file()
+        if not loader_present and not channel_login.BUNDLED.is_file():
+            return {"ok": False, "code": "loader_required", "client": str(client / "launcher.exe")}
+        update("正在检查 MOD 加载器和运行环境…")
+        channel_login.ensure_loader_only(client, progress=progress)
 
         if action == "import-extra":
+            update("正在导入本地 MOD 文件…")
             added = import_extra(client, form["file"])
-            channel_login.ensure_il2cpp_assemblies(client)
             return {"ok": True, "added": added, "status": inspect_client_mods(client)}
 
-        if form.get("offline") and not form.get("host") and not all((client / name).is_file() for name in ("Mods/mod.dll", "UserLibs/Chat.Client.dll")):
+        if (form.get("offline") and not form.get("host")
+                and not all((client / name).is_file() for name in ("Mods/mod.dll", "UserLibs/Chat.Client.dll"))):
             raise ValueError("首次离线安装还需选择上游的 mod.zip。")
+        update("正在读取和校验 MOD 安装包…")
         install(client, form.get("package"), form.get("host"))
 
-        # Ensure 64-bit .NET 6.0 runtime (auto-downloading portable Microsoft runtime if missing) and pre-generate Il2Cpp assemblies.
+        # Full clients check .NET while preparing Il2Cpp. Small test clients do not need Il2Cpp.
         dotnet_missing = False
-        try:
-            channel_login.ensure_dotnet_runtime(client, allow_download=True)
-            channel_login.ensure_il2cpp_assemblies(client)
-        except ValueError:
-            dotnet_exe, has_fxr = channel_login.find_dotnet_x64(client)
-            dotnet_missing = not (dotnet_exe or has_fxr)
-            if not dotnet_missing:
-                raise
+        if not channel_login._is_real_il2cpp_client(client):
+            try:
+                channel_login.ensure_dotnet_runtime(client, allow_download=True)
+            except ValueError:
+                dotnet_exe, has_fxr = channel_login.find_dotnet_x64(client)
+                dotnet_missing = not (dotnet_exe or has_fxr)
+                if not dotnet_missing:
+                    raise
 
         # Sync %LOCALAPPDATA%\OF_SF\mod-catalog.json if a realm endpoint is known.
         origin = form.get("publicTls") or prefs.get("publicTls") or ""
@@ -380,9 +420,14 @@ def apply(form):
     }
 
 
+def _report_progress(message):
+    print("OF_PROGRESS " + json.dumps(message, ensure_ascii=True), file=sys.stderr, flush=True)
+
+
 if __name__ == "__main__":
     try:
-        result = apply(json.loads(sys.stdin.buffer.read(16385)))
+        form = json.loads(sys.stdin.buffer.read(16385))
+        result = apply(form, progress=_report_progress if form.get("progress") is True else None)
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as error:
         result = {"ok": False, "message": str(error)}
     print(json.dumps(result, ensure_ascii=True))

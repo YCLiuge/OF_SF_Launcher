@@ -284,9 +284,9 @@ def shared_bundle(relative):
     return relative.parent == BUILT and re.fullmatch(r"[a-f0-9]{32}\.bundle", relative.name) is not None
 
 
-def compact_space(source, home, inputs, config):
+def compact_space(home, inputs, config, resuming):
     # Probe a real source bundle rather than trusting drive letters or assuming NTFS.
-    bundle = next((path for path in inputs if shared_bundle(path.relative_to(source))), None)
+    bundle = next((path for path, _, _, share in inputs if share), None)
     if bundle is None:
         raise ValueError("轻量补丁未找到此版本的只读资源包。")
     probe = home / (".of-link-check-" + uuid4().hex)
@@ -298,13 +298,11 @@ def compact_space(source, home, inputs, config):
         probe.unlink()
     partial = home / ".client-preparing"
     required = 3 * config.stat().st_size + 64 * 1024 * 1024
-    for path in inputs:
-        relative = path.relative_to(source)
-        if shared_bundle(relative):
+    for _, relative, size, share in inputs:
+        if share:
             continue
         existing = partial / relative
-        size = path.stat().st_size
-        if not existing.is_file() or existing.stat().st_size != size:
+        if not resuming or not existing.is_file() or existing.stat().st_size != size:
             required += size
     if shutil.disk_usage(home).free < required:
         raise ValueError(f"独立的程序和可写缓存需要至少 {required/(1024**3):.2f} GiB 可用空间。")
@@ -404,47 +402,61 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
         return old
     if src==dest:
         raise ValueError("请先选择原版安装目录。")
-    inputs=list(asset_paths(src))
-    if compact_only:
-        compact_space(src,home,inputs,original)
-    original=settings_source()
     partial=home/".client-preparing"
+    resuming=partial.exists()
+    inputs=[]
+    for path in asset_paths(src):
+        relative=path.relative_to(src)
+        inputs.append((path,relative,path.stat().st_size,shared_bundle(relative)))
+    if compact_only:
+        compact_space(home,inputs,original,resuming)
+    original=settings_source()
     owner=partial/".of-private-client.json"
-    if partial.exists():
-        if not owner.is_file() or json.loads(owner.read_bytes()).get("source")!=str(src):
+    if resuming:
+        meta=json.loads(owner.read_bytes()) if owner.is_file() else {}
+        if meta.get("source")!=str(src):
             raise ValueError("暂存目录已存在并属于其他安装。")
-        meta=json.loads(owner.read_bytes())
     else:
         partial.mkdir()
         meta={"format":1,"instance":uuid4().hex,"source":str(src)}
         save(owner,meta)
     shared=copied=0
-    for index,p in enumerate(inputs):
+    created_dirs=set()
+    for index,(p,rel,length,share) in enumerate(inputs):
         if index%1000==0:progress("正在准备原版资源 %d / %d"%(index,len(inputs)),flush=True)
-        rel=p.relative_to(src);out=partial/rel
-        out.parent.mkdir(parents=True,exist_ok=True)
-        if out.is_symlink():raise ValueError("暂存文件不能是符号链接。")
-        length=p.stat().st_size
-        if out.exists() and out.stat().st_size==length:
+        out=partial/rel
+        parent=out.parent
+        if parent not in created_dirs:
+            parent.mkdir(parents=True,exist_ok=True)
+            created_dirs.add(parent)
+        if (resuming or not share) and out.is_symlink():raise ValueError("暂存文件不能是符号链接。")
+        existing=resuming and out.exists()
+        if existing and out.stat().st_size==length:
             if os.path.samefile(p,out):
                 shared+=length
                 continue
-            if not (compact_only and shared_bundle(rel)):
+            if not (compact_only and share):
                 copied+=length
                 continue
-        if shared_bundle(rel):
-            # Replace an interrupted earlier copy without ever writing to an official hard link.
-            link=out.with_name(out.name+".of-link-"+uuid4().hex)
+        if share:
+            # Create missing links directly. Replace a previous copy with a fresh link so
+            # a failed repair cannot overwrite the source or remove a usable file.
+            link=out.with_name(out.name+".of-link-"+uuid4().hex) if existing else out
             try:
                 os.link(p,link)
-                os.replace(link,out)
+                if existing:
+                    os.replace(link,out)
                 shared+=length
                 continue
+            except FileExistsError as error:
+                raise ValueError("暂存文件发生变化，请重试。") from error
             except OSError as error:
                 if compact_only:
                     raise ValueError("此目录无法硬链接原版资源。请在原游戏同一卷选择支持硬链接的目录。") from error
             finally:
-                link.unlink(missing_ok=True)
+                if existing:
+                    link.unlink(missing_ok=True)
+            if not resuming and out.is_symlink():raise ValueError("暂存文件不能是符号链接。")
         # Cache, executables, settings and DLLs are independent files.
         tmp=out.with_name(out.name+".of-partial")
         try:

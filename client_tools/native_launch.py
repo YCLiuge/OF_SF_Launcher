@@ -52,6 +52,8 @@ def retire_channel_login(client):
 
 
 LAUNCH_STAGE_TIMEOUT = 30
+# Resource preflight also uses the initial account ticket's lifetime before reservation.
+LAUNCH_TICKET_TIMEOUT = 60
 
 
 def remote_pending_ticket(url, account):
@@ -62,10 +64,10 @@ def remote_pending_ticket(url, account):
             "/local/v1/accounts/prepare",
             "POST",
             {"slot": account["slot"], "ticket": account["ticket"]},
-            timeout=LAUNCH_STAGE_TIMEOUT,
+            timeout=LAUNCH_TICKET_TIMEOUT,
         )
     except TimeoutError:
-        raise ValueError(f"等待区服启动凭证超过 {LAUNCH_STAGE_TIMEOUT} 秒，请重新登录再试。") from None
+        raise ValueError(f"等待区服启动凭证超过 {LAUNCH_TICKET_TIMEOUT} 秒，请重新登录再试。") from None
     except RealmHttpError as error:
         if error.status < 500:
             raise ValueError("区服没有接受本次启动凭证。请重新登录区服后再启动游戏。") from None
@@ -158,7 +160,7 @@ class RealmResponseError(ValueError):
     pass
 
 
-def json_call(url, path, method, body=None, *, timeout=None):
+def json_call(url, path, method, body=None, *, timeout=None, headers=None):
     u = urlsplit(url)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
     extra = {"context": ssl.create_default_context()} if u.scheme == "https" else {}
@@ -167,7 +169,8 @@ def json_call(url, path, method, body=None, *, timeout=None):
     c = cls(u.hostname, u.port, timeout=timeout, **extra)
     try:
         payload = (json.dumps(body).encode("utf8") if body is not None else b"{}") if method == "POST" else None
-        c.request(method, path, body=payload, headers={"Content-Type": "application/json", "Connection": "close"})
+        request_headers = {"Content-Type": "application/json", "Connection": "close", **(headers or {})}
+        c.request(method, path, body=payload, headers=request_headers)
         response = c.getresponse()
         raw = response.read(65537)
         if response.status != 200:
@@ -506,7 +509,8 @@ def preflight(url):
     timeout = LAUNCH_STAGE_TIMEOUT
     for attempt in range(3):
         try:
-            info = json_call(url, "/dispatch/region_info", "POST", timeout=timeout)
+            info = json_call(url, "/dispatch/region_info", "POST", timeout=timeout,
+                             headers={"X-OF-Refresh-Resource-Plan": "1"})
             break
         except TimeoutError:
             raise ValueError(f"准备区服游戏资源超过 {LAUNCH_STAGE_TIMEOUT} 秒，请稍后重试。") from None

@@ -576,7 +576,7 @@ namespace OfSfPlayer {
             }
             UpdateChannelHint();
             C<TextBlock>("TrustLabel").Text=Flag(connection,"bundledPublicCa")?"已通过登陆器内置的公有根证书验证。":caOverride!=""?"已选择本地 CA 文件":connection!=null&&Get(connection,"caFile")!=""?"此区服使用已核对的专用证书。":"优先使用系统及已保存的可信证书。";
-            if(show){RefreshModStatusAsync();RefreshDotnetStatusAsync();}
+            if(show)RefreshModStatusAsync(true);
         }
         void ShowLocalServer(bool show){
             var scroll=C<ScrollViewer>("ContentScroll");
@@ -729,11 +729,29 @@ namespace OfSfPlayer {
             public IntPtr Handle {get;private set;}
             internal DialogOwner(Window w){Handle=new WindowInteropHelper(w).Handle;}
         }
-        async Task<Data> Json(string module,Data data){
-            string text=await Execute(module,"",data,true);
+        async Task<Data> Json(string module,Data data,Action<string> progress=null){
+            if(progress!=null)data["progress"]=true;
+            string text=await Execute(module,"",data,true,progress:progress);
             return new JavaScriptSerializer().Deserialize<Data>(text);
         }
-        Task<string> Execute(string module,string action,Data data,bool json,CancellationToken cancellation=default(CancellationToken)){
+        async Task<string> ReadProgress(StreamReader stream,Action<string> progress){
+            const string prefix="OF_PROGRESS ";
+            var errors=new StringBuilder();
+            var serializer=new JavaScriptSerializer();
+            string line;
+            while((line=await stream.ReadLineAsync().ConfigureAwait(false))!=null){
+                if(line.StartsWith(prefix,StringComparison.Ordinal)&&line.Length<=4096){
+                    try{
+                        var message=serializer.Deserialize<string>(line.Substring(prefix.Length));
+                        if(!String.IsNullOrEmpty(message))_ = Dispatcher.BeginInvoke(progress,message);
+                        continue;
+                    }catch(ArgumentException){}catch(InvalidOperationException){}
+                }
+                errors.AppendLine(line);
+            }
+            return errors.ToString();
+        }
+        Task<string> Execute(string module,string action,Data data,bool json,CancellationToken cancellation=default(CancellationToken),Action<string> progress=null){
             return Task.Run(delegate{
                 string py=Path.Combine(root,@"OverField-Server\runtime-win64\python.exe"), script=Path.Combine(root,"client_tools",module);
                 if(!File.Exists(py)||!File.Exists(script))throw new IOException("请先完整解压登陆器。");
@@ -746,11 +764,13 @@ namespace OfSfPlayer {
                 using(cancellation.Register(delegate{
                     try{if(!process.HasExited)process.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
                 })){
-                    var output=process.StandardOutput.ReadToEndAsync();var error=process.StandardError.ReadToEndAsync();
+                    var output=process.StandardOutput.ReadToEndAsync();
+                    var error=progress==null?process.StandardError.ReadToEndAsync():ReadProgress(process.StandardError,progress);
                     var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(data));
                     try{process.StandardInput.BaseStream.Write(bytes,0,bytes.Length);}finally{Array.Clear(bytes,0,bytes.Length);process.StandardInput.Close();}
                     process.WaitForExit();
                     cancellation.ThrowIfCancellationRequested();
+                    if(progress!=null)error.GetAwaiter().GetResult();
                     if(process.ExitCode!=0)throw new IOException(json?"账号服务未完成请求。":error.Result.Trim());
                     return output.Result;
                 }

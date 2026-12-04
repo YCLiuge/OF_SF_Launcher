@@ -16,7 +16,7 @@ namespace OfSfPortable {
         const string Product="OF_SF-Player-1.1.12", Marker=".of-player-patch.json", Index="player-files.json", Exe="OF_SF 登陆器.exe";
         static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
         static string Hex(byte[] data){return BitConverter.ToString(data).Replace("-","").ToLowerInvariant();}
-        static string Digest(Stream input){using(var hash=SHA256.Create())return Hex(hash.ComputeHash(input));}
+        static string Digest(Stream input){using(var hash=new SHA256Cng())return Hex(hash.ComputeHash(input));}
         static string Read(ZipArchiveEntry entry){using(var reader=new StreamReader(entry.Open(),Encoding.UTF8))return reader.ReadToEnd();}
         static bool Owned(string root) {
             string path=Path.Combine(root,Marker);
@@ -27,7 +27,8 @@ namespace OfSfPortable {
                 (doc.TryGetValue("channel",out channel)&&channel=="experimental")==BuildChannel.Experimental;
         }
         static void CheckOrdinary(string file) {
-            if((File.Exists(file)||Directory.Exists(file))&&(File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)
+            var attributes=new FileInfo(file).Attributes;
+            if(attributes!=(FileAttributes)(-1)&&(attributes&FileAttributes.ReparsePoint)!=0)
                 throw new IOException("工作目录含重定向链接，请把 EXE 放到独立的普通文件夹。");
         }
         static string Target(string root,string rel){
@@ -42,8 +43,15 @@ namespace OfSfPortable {
             var parent=Path.GetDirectoryName(path);Directory.CreateDirectory(parent);
             var pending=Path.Combine(parent,".of-install-"+Guid.NewGuid().ToString("N"));
             try {
-                using(var raw=member.Open())using(var file=new FileStream(pending,FileMode.CreateNew,FileAccess.Write,FileShare.None))raw.CopyTo(file);
-                using(var file=File.OpenRead(pending))if(Digest(file)!=desired)throw new InvalidDataException("安装文件校验失败。");
+                using(var hash=new SHA256Cng()){
+                    using(var raw=member.Open())
+                    using(var file=new FileStream(pending,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    using(var hashing=new CryptoStream(file,hash,CryptoStreamMode.Write)){
+                        raw.CopyTo(hashing);
+                        hashing.FlushFinalBlock();
+                    }
+                    if(Hex(hash.Hash)!=desired)throw new InvalidDataException("安装文件校验失败。");
+                }
                 if(File.Exists(path))File.Replace(pending,path,null);else File.Move(pending,path);
             } finally {if(File.Exists(pending))File.Delete(pending);}
         }

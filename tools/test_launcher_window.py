@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 def trust_cases(root, temp, address, certificate):
     from player_connection import connect, probe
-    from player_tls_channels import entered_address
+    from player_tls_channels import PlayerTlsChannels, entered_address
     for value,want in (("example.org","https://example.org:18443"),("https://example.org","https://example.org:18443"),
                        ("localhost:443","https://localhost"),("::1","https://[::1]:18443"),("[::1]:1324","https://[::1]:1324")):
         assert entered_address(value)==want
@@ -45,7 +45,10 @@ def trust_cases(root, temp, address, certificate):
         assert (scratch/"player-settings.json").read_bytes() == before
         from player_connection import inspect_catalog
         with patch("player_connection.inspect_catalog", side_effect=AssertionError("Ordinary login read the catalog")):
-            assert connect(scratch,{"address":address})["ok"]
+            with patch.object(PlayerTlsChannels, "verified_socket", autospec=True,
+                              side_effect=PlayerTlsChannels.verified_socket) as tls:
+                assert connect(scratch,{"address":address})["ok"]
+                assert tls.call_count == 1
         assert connect(scratch,{"address":address,"inspectCatalog":True})["catalogItems"] == 0
         assert inspect_catalog(address, str(certificate)) == 0
         try:connect(scratch,{"address":address.replace("localhost","127.0.0.1"),"fingerprint":fingerprint})

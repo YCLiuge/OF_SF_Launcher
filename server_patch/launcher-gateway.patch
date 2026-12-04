@@ -7,7 +7,7 @@
  import io
  from threading import Lock
  import ipaddress
-@@ -7,12 +8,15 @@
+@@ -7,12 +8,15 @@ import os
  from pathlib import Path
  import re
  import socket
@@ -20,34 +20,46 @@
  from channel_policy import for_build
  from local_picker import LABEL as PICKER_LABEL, LocalPicker
 +from launcher_transport import request_budget
- 
- 
+
+
  from client_build_catalog import BUILD, PATCH, NOVEMBER_PATCH, EVENING_PATCH, TAPTAP_RESOURCES, RESOURCE_SERIES, source_edition
-@@ -383,6 +387,8 @@
+@@ -383,6 +387,8 @@ class GameDispatch:
          self.maintenance = None
          self.release_views = {}
          self.release_lock = Lock()
 +        self.resource_plan_lock = Lock()
 +        self.resource_plan = None
- 
+
      def resource_view(self, release):
          from realm_resource_versions import CODE_BUNDLES, ReleaseView
-@@ -396,6 +402,35 @@
-                 code = self.maintenance.resource_delta(PATCH) if release != PATCH else None
+@@ -397,12 +403,55 @@ class GameDispatch:
                  self.release_views[release] = ReleaseView(self.assets, release, self.maintenance.resource_delta(release), code)
              return self.release_views[release]
+
+-    def response(self, route):
++    def cached_resources(self, build, allow_cached):
++        cached = self.resource_plan
++        if cached is not None:
++            cached_build, expires, version, resource_url, prepared = cached
++            if build == cached_build and (allow_cached or prepared) and time.monotonic() < expires:
++                return version, resource_url
++        return None
 +
-+    def prepare_resources(self, build, route):
++    def prepare_resources(self, build, route, *, refresh=False):
++        selected_realm = bool(getattr(self.maintenance, "remote", None))
++        allow_cached = selected_realm or route == "/dispatch/client_hot_update"
++        if not refresh:
++            cached = self.cached_resources(build, allow_cached)
++            if cached is not None:
++                return cached
 +        with request_budget(27):
 +            if not self.resource_plan_lock.acquire(timeout=27):
 +                raise TimeoutError("区服资源准备暂时繁忙")
 +            try:
-+                # Unity asks for the manifest after the launcher has validated discovery.
-+                # Keep those two responses on the same verified version during startup.
-+                if route == "/dispatch/client_hot_update" and self.resource_plan is not None:
-+                    expires, version, resource_url = self.resource_plan
-+                    if time.monotonic() < expires:
-+                        return version, resource_url
++                if not refresh:
++                    cached = self.cached_resources(build, allow_cached)
++                    if cached is not None:
++                        return cached
 +                assets, plan = self.assets, None
 +                resource_url = self.origin + "/Resources"
 +                if build == BUILD and hasattr(self.maintenance, "resource_release") and isinstance(assets, Assets):
@@ -61,14 +73,24 @@
 +                if plan is None:
 +                    plan = self.maintenance.plaza()
 +                version = build + "_" + assets.select_plaza(plan)
-+                self.resource_plan = (time.monotonic() + 60, version, resource_url)
++                # Unity repeats discovery after preflight. Both startup routes should
++                # reuse the same verified plan when the launcher proxies a slow realm.
++                ttl = 180 if selected_realm or refresh else 60
++                self.resource_plan = (build, time.monotonic() + ttl, version, resource_url, refresh)
 +                return version, resource_url
 +            finally:
 +                self.resource_plan_lock.release()
- 
-     def response(self, route):
++
++    def response(self, route, *, refresh_resources=False):
          if route == "/dispatch/get_notice_url_list":
-@@ -424,22 +459,16 @@
+             return 200, {"data": []}
+         if route == "/dispatch/get_notice_list":
+             from realm_maintenance import native_notices
+-            import http.client, sqlite3
+             try:
+                 rows=native_notices(self.maintenance.feed(),self.origin) if self.maintenance else []
+             except (KeyError,TypeError,ValueError,OSError,sqlite3.Error,http.client.HTTPException):
+@@ -424,22 +473,16 @@ class GameDispatch:
          version = build+"_"+getattr(assets,"plaza_version",PATCH)
          if route in ("/dispatch/region_info", "/dispatch/client_hot_update") and self.assets and self.maintenance:
              if hasattr(self.maintenance, "plaza") and hasattr(self.assets, "select_plaza"):
@@ -88,7 +110,7 @@
 -                    version = build + "_" + assets.select_plaza(plan)
 -                except (OSError, ValueError, sqlite3.Error, http.client.HTTPException):
 -                    return 503, {"status": False, "message": "Private resource plan unavailable"}
-+                    version, resource_url = self.prepare_resources(build, route)
++                    version, resource_url = self.prepare_resources(build, route, refresh=refresh_resources)
 +                except ssl.SSLCertVerificationError:
 +                    return 422, {"status": False, "error": "resource_tls_invalid"}
 +                except (OSError, sqlite3.Error, http.client.HTTPException):
@@ -100,6 +122,21 @@
          if route == "/dispatch/region_info":
              return 200, {"status": True, "message": "success", "gate_tcp_ip": self.game_host,
                           "gate_tcp_port": self.game_port, "is_server_open": True, "text": "",
+@@ -565,7 +608,13 @@ def handle_game_dispatch(handler):
+         return True
+     if handler.command == "POST" and route in ROUTES:
+         # The response is server-wide. Don't parse, log, echo, or persist request bodies.
+-        status, response = dispatch.response(route)
++        refresh_resources = (route == "/dispatch/region_info"
++                             and handler.headers.get("X-OF-Refresh-Resource-Plan") == "1"
++                             and ipaddress.ip_address(handler.client_address[0]).is_loopback)
++        if refresh_resources:
++            status, response = dispatch.response(route, refresh_resources=True)
++        else:
++            status, response = dispatch.response(route)
+         if route == "/dispatch/get_login_url_list" and picker and picker.local_client(handler):
+             if picker.preselected:
+                 # The PC launcher already selected and configured FinalLoginServer. An empty list
 --- a/OverField-Server/app/player_tls_channels.py
 +++ b/OverField-Server/app/player_tls_channels.py
 @@ -72,17 +72,17 @@
@@ -262,9 +299,9 @@
 -        return PreparedLogin(slot,300,legacy=self.reserve(slot,ticket))
 +        from launcher_transport import public_get, request_budget
 +        # Only capability discovery is safe to retry; the reservation consumes the ticket.
-+        with request_budget(27):
-+            with request_budget(12):
-+                status, raw = public_get(self, "/local/v1/region", 4096)
++        with request_budget(55, connect_timeout=15):
++            status, raw = public_get(self, "/local/v1/region", 4096,
++                                     budget=30)
 +            if status != 200:
 +                raise ValueError("Private realm capabilities unavailable")
 +            region = json.loads(raw)

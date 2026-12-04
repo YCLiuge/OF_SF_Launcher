@@ -80,9 +80,9 @@ class AutoUpdateTests(unittest.TestCase):
             )
             probe = parent / "probe.exe"
             subprocess.run([str(compiler), "/nologo", "/target:winexe", "/out:" + str(probe), str(test_source)], check=True)
-            for broken in (False, True):
-                with self.subTest(broken=broken), tempfile.TemporaryDirectory(prefix="ofsf-update-") as scratch:
-                    home = parent / str(broken)
+            for case in ("normal", "broken-exe", "tampered-stage"):
+                with self.subTest(case=case), tempfile.TemporaryDirectory(prefix="ofsf-update-") as scratch:
+                    home = parent / case
                     root = home / Path(player_update.EXE_NAME).stem
                     root.mkdir(parents=True)
                     (root / player_update.STAMP).write_text(json.dumps({"product": player_update.PRODUCT}), encoding="utf-8")
@@ -93,7 +93,7 @@ class AutoUpdateTests(unittest.TestCase):
                     entry = home / "原来的启动入口.exe"
                     old_entry = b"MZ" + self.package(b"old-inner")
                     entry.write_bytes(old_entry)
-                    newer = b"MZ" + self.package(b"broken-executable" if broken else probe.read_bytes())
+                    newer = b"MZ" + self.package(b"broken-executable" if case == "broken-exe" else probe.read_bytes())
                     staged = Path(scratch) / player_update.EXE_ASSET
                     staged.write_bytes(newer)
                     package = staged.parent / "package"
@@ -104,6 +104,8 @@ class AutoUpdateTests(unittest.TestCase):
                             worker = player_update._spawn_updater_ps(root, launcher.pid, staged, entry, check_ui=True)
                             self.assertEqual(entry.read_bytes(), old_entry)
                             self.assertEqual(current.read_bytes(), b"old-inner")
+                            if case == "tampered-stage":
+                                (package / "client_tools/test-version.txt").write_bytes(b"bad")
                         finally:
                             launcher.terminate()
                             launcher.wait(timeout=10)
@@ -111,10 +113,11 @@ class AutoUpdateTests(unittest.TestCase):
                     log = staged.parent.resolve().with_suffix(".log")
                     self.addCleanup(log.unlink, missing_ok=True)
                     self.assertEqual(prefs.read_bytes(), b"{}")
-                    if broken:
+                    if case != "normal":
                         self.assertNotEqual(result, 0)
                         self.assertEqual(entry.read_bytes(), old_entry)
                         self.assertEqual(current.read_bytes(), b"old-inner")
+                        self.assertFalse((root / "client_tools/test-version.txt").exists())
                     else:
                         self.assertEqual(result, 0, log.read_bytes().decode("mbcs", "replace"))
                         self.assertEqual(entry.read_bytes(), newer)
@@ -200,7 +203,12 @@ class AutoUpdateTests(unittest.TestCase):
                 # Valid checksum stages cleanly
                 state["sums"] = good_sums
                 (root / "install").mkdir()
-                res = player_update.apply_update(root / "install", "1.1.12-r18", os.getpid(), {"apiUrl": api}, spawn=False)
+                with patch.object(player_update.tempfile, "tempdir", root):
+                    with patch.object(player_update, "MAX_DOWNLOAD_BYTES", len(zbytes) - 1):
+                        with self.assertRaisesRegex(ValueError, "允许大小"):
+                            player_update.apply_update(root / "install", "1.1.12-r18", os.getpid(), {"apiUrl": api}, spawn=False)
+                        self.assertEqual(list(root.glob("ofsf-update-*")), [])
+                    res = player_update.apply_update(root / "install", "1.1.12-r18", os.getpid(), {"apiUrl": api}, spawn=False)
                 self.assertTrue(res["ok"] and res["updated"])
                 self.assertEqual(res["sha256"], zsha)
                 self.assertTrue(Path(res["stagedFile"]).is_file())
