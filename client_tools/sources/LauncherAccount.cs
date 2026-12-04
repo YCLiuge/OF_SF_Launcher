@@ -702,7 +702,7 @@ namespace OfSfPlayer {
                 }
                 var config=Config();
                 config["account"]=new Data{{"slot",Get(session,"slot")},{"ticket",Get(session,"ticket")},{"nickname",Get(session,"nickname")}};
-                session=null;Status("正在准备区服游戏资源与启动凭证…");
+                session=null;Status("正在准备游戏资源，并等待游戏连接所选区服…");
                 await Execute("player_patch.py",picker?"relaunch":"launch",config,false);busy=false;Close();
             }
             catch(Exception error){Status(error.Message,true);}

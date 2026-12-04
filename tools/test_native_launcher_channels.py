@@ -141,6 +141,7 @@ def run(root):
 
     preparation_before_auth(root, tap, bili, realm)
     launch_stage_timeout(local, account)
+    realm_start_diagnostics(root)
     direct_handoff(root, tap, "taptap", realm, local, dict(account))
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
     revision_follows_source(root, tap, realm, local)
@@ -157,6 +158,28 @@ def launch_stage_timeout(url, account):
         invalid(lambda: native.remote_pending_ticket(url, account), "等待区服启动凭证超过 30 秒")
         assert native.endpoint_status(url) == {}
         assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 30, 4]
+
+
+def realm_start_diagnostics(root):
+    import native_launch as native
+
+    log = root / "Latest.log"
+    log.write_bytes(b"old startup\n[OFChannelLogin] Game gateway login requested.\n")
+    previous = native.recent_login_log(log)
+    assert native.realm_start_state(log, previous) == "waiting"
+    with log.open("ab") as file:
+        file.write(b"new work, no handoff\n")
+    assert native.realm_start_state(log, previous) == "waiting"
+    proc = SimpleNamespace(poll=lambda: None)
+    log.write_bytes(b"new startup\n[OFChannelLogin] No realm ticket in environment; stock channel login stays active.\n")
+    invalid(lambda: native.wait_for_realm_start(proc, log, previous), "未收到区服登录会话")
+    log.write_bytes(b"new startup\n[OFChannelLogin] Could not prepare SDK state: test error\n")
+    invalid(lambda: native.wait_for_realm_start(proc, log, previous), "组件启动失败")
+    log.write_bytes(b"new startup\n[OFChannelLogin] Realm ticket installed for channel: taptap.\n")
+    with patch.object(native.time, "monotonic", side_effect=[0, 1, 30]), patch.object(native.time, "sleep"):
+        invalid(lambda: native.wait_for_realm_start(proc, log, previous), "30 秒内还未发起区服连接")
+    log.write_bytes(b"new startup\n[OFChannelLogin] Game gateway login requested.\n")
+    native.wait_for_realm_start(proc, log, previous)
 
 
 def native_handoff(root, source, realm, local, account):
@@ -318,6 +341,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         mocks.enter_context(patch.dict(os.environ, {"DOTNET_ROOT_X64": str(home / "stale-sdk")}))
         gate = mocks.enter_context(patch.object(native, "local_start", side_effect=lambda *_, **__: calls.append("gateway")))
         alias = mocks.enter_context(patch.object(windows_paths, "ascii_directory", return_value=runtime_home))
+        wait_for_start = mocks.enter_context(patch.object(native, "wait_for_realm_start"))
         mocks.enter_context(patch.object(native, "preflight", side_effect=lambda *_: calls.append("preflight")))
         mocks.enter_context(patch.object(native.subprocess, "Popen", side_effect=launch_game))
         mocks.enter_context(patch.object(native, "json_call", side_effect=prepare_ticket))
@@ -327,6 +351,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     assert calls == ["prepare-runtime", "gateway", "preflight", "prepare-ticket", "open"], calls
     assert gate.call_args.args[:3] == (home, home / "OverField-Server", game.parent)
     alias.assert_called_once_with(home)
+    assert wait_for_start.call_args.args[1:] == (game.parent / "MelonLoader/Latest.log", None)
     config = json.loads((home / "client-config.json").read_bytes())
     assert config["privateAccountLogin"] is True and config["privateChannelLogin"] is True
 

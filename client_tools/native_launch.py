@@ -72,6 +72,58 @@ def remote_pending_ticket(url, account):
     return pending
 
 
+def recent_login_log(log):
+    try:
+        with log.open("rb") as file:
+            stat = os.fstat(file.fileno())
+            return stat.st_mtime_ns, stat.st_size, file.read(256)
+    except OSError:
+        return None
+
+
+def realm_start_state(log, previous):
+    current = recent_login_log(log)
+    if current is None or current == previous:
+        return "waiting"
+    try:
+        with log.open("rb") as file:
+            earliest = max(0, current[1] - 131072)
+            if previous and current[1] >= previous[1] and current[2].startswith(previous[2]):
+                earliest = max(earliest, previous[1])
+            file.seek(earliest)
+            data = file.read(131072)
+    except OSError:
+        return "waiting"
+    if b"[OFChannelLogin] Game gateway login requested." in data:
+        return "gateway"
+    if b"[OFChannelLogin] No realm ticket in environment" in data:
+        return "missing-session"
+    if b"[OFChannelLogin] Could not install:" in data or b"[OFChannelLogin] Could not prepare SDK state:" in data:
+        return "component-error"
+    if b"[OFChannelLogin] Realm ticket installed for channel:" in data:
+        return "initializing"
+    return "waiting"
+
+
+def wait_for_realm_start(proc, log, previous):
+    deadline = time.monotonic() + LAUNCH_STAGE_TIMEOUT
+    state = "waiting"
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise ValueError("游戏在连接区服前退出。请在「设置」检查游戏客户端和 .NET 6.0 运行环境后重试。")
+        state = realm_start_state(log, previous)
+        if state == "gateway":
+            return
+        if state == "missing-session":
+            raise ValueError("本次游戏未收到区服登录会话。请关闭游戏白框，再从本启动器重新登录区服。")
+        if state == "component-error":
+            raise ValueError("游戏的区服登录组件启动失败。请退出游戏，再从本启动器登录以重新检查组件。")
+        time.sleep(0.25)
+    if state == "initializing":
+        raise ValueError(f"游戏已启动，{LAUNCH_STAGE_TIMEOUT} 秒内还未发起区服连接。首次加载可继续等候。如果一直停在白框，请退出游戏后再试。")
+    raise ValueError(f"游戏窗口已启动，{LAUNCH_STAGE_TIMEOUT} 秒内未确认区服登录组件加载。若出现白框，请先退出游戏，再从本启动器重新登录区服。")
+
+
 @contextlib.contextmanager
 def changing(home):
     home.mkdir(parents=True, exist_ok=True)
@@ -581,6 +633,8 @@ def main():
                 no_proxy="127.0.0.1,localhost,::1",
             )
             print("已启用区服直连票据，正在直接进入游戏…", flush=True)
+        login_log = client / "MelonLoader/Latest.log"
+        previous_log = recent_login_log(login_log) if private_channel else None
         proc = subprocess.Popen(
             [str(game), *display_arguments(args.display)],
             cwd=game.parent,
@@ -607,10 +661,14 @@ def main():
         elif account is not None:
             account.clear()
         (home / ".launcher.pid").write_text(str(proc.pid), encoding="ascii")
-        time.sleep(0.45)
-        if proc.poll() is not None:
-            raise ValueError("游戏客户端启动后立即退出，请检查是否已有游戏实例正在运行。")
-        print("游戏窗口已打开。", flush=True)
+        if private_channel:
+            wait_for_realm_start(proc, login_log, previous_log)
+            print("游戏窗口已打开，正在连接所选区服。", flush=True)
+        else:
+            time.sleep(0.45)
+            if proc.poll() is not None:
+                raise ValueError("游戏客户端启动后立即退出，请检查是否已有游戏实例正在运行。")
+            print("游戏窗口已打开。", flush=True)
 
 
 if __name__ == "__main__":
