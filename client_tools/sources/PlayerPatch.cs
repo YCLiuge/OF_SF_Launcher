@@ -78,6 +78,7 @@ namespace OfSfPlayer {
             Click("InstallMod",()=>Run("mod")); Click("LocalMod",()=>Run("mod-local"));
             Click("ImportExtraMod",()=>Run("mod-import")); Click("UninstallMod",()=>Run("mod-uninstall"));
             Click("OpenModsDir",OpenModsFolder);
+            Click("InstallDotnetBtn",()=>Run("install-dotnet"));
             Click("ClearWork",()=>Run("uninstall")); Click("CheckAccount",()=>Run("check"));
             Click("RefreshCaptcha",()=>Run("refresh")); Click("ImportSave",()=>Run("import"));
             Click("Primary",()=>Run(changingPassword?"change-password":pending!=""?pending:registering?"register":"play"));
@@ -189,7 +190,7 @@ namespace OfSfPlayer {
             if(ch!="")lastDetectedChannel=ch;
             if(!channelLoginManual){
                 syncingChannel=true;
-                try{C<CheckBox>("ChannelLogin").IsChecked=(ch=="bilibili");}
+                try{C<CheckBox>("ChannelLogin").IsChecked=(ch=="taptap"||ch=="bilibili");}
                 finally{syncingChannel=false;}
             }
             UpdateChannelHint();
@@ -200,21 +201,21 @@ namespace OfSfPlayer {
             var badge=C<TextBlock>("ChannelBadgeText");
             var hint=C<TextBlock>("ChannelLoginHint");
             bool unsupported=ch=="steam";
-            bool warn=!direct&&ch=="bilibili";
+            bool warn=!direct&&(ch=="taptap"||ch=="bilibili");
             C<Border>("ChannelBadge").Background=Brush(unsupported?"#FDEEEC":warn?"#FDF3E1":"#E6F3EC");
             badge.Foreground=Brush(unsupported?"#9A2F26":warn?"#9C5E14":"#176953");
             switch(ch){
                 case "taptap":
-                    badge.Text=direct?"TapTap · 区服直连":"TapTap · 原版登录";
+                    badge.Text=direct?"TapTap · 区服直连":"TapTap · 需开启直连";
                     hint.Text=direct
-                        ?"已启用区服直连：跳过 TapTap 平台登录弹窗直接进入区服（首次准备约需 1–3 分钟初始化本地运行环境）。"
-                        :"默认使用原版登录（无加载器注入）：启动后完成一次 TapTap 登录，点击标题画面即可进入区服；若登录弹窗受阻可勾选上方直连模式。";
+                        ?"已识别 TapTap 国服 1.1.12 并启用 MelonLoader 区服直连：自动跳过已停服的官服验证直接进服（首次约需 1–3 分钟初始化，缺 .NET 6.0 时自动补全）。"
+                        :"提示：官服渠道验证已下线，取消勾选直连会卡在官服验证；请勾选上方「启用 MelonLoader 区服直连」。";
                     break;
                 case "bilibili":
                     badge.Text=direct?"B 站 · 区服直连":"B 站 · 需开启直连";
                     hint.Text=direct
-                        ?"已识别 B 站客户端并启用区服直连：无需打开 B 站原启动器即可直接进入区服（首次准备约需 1–3 分钟初始化本地运行环境）。"
-                        :"提示：B 站客户端无法脱离原平台启动器完成登录校验，请勾选上方「启用区服直连模式」后再进入游戏。";
+                        ?"已识别 B 站国服 1.1.12 并启用 MelonLoader 区服直连：无需打开 B 站原启动器即可直接进服（首次约需 1–3 分钟初始化，缺 .NET 6.0 时自动补全）。"
+                        :"提示：B 站与官服渠道验证已不可用，请勾选上方「启用 MelonLoader 区服直连」后再进入游戏。";
                     break;
                 case "steam":
                     badge.Text="Steam · 不支持";
@@ -223,8 +224,8 @@ namespace OfSfPlayer {
                 default:
                     badge.Text=direct?"区服直连":"待检查";
                     hint.Text=direct
-                        ?"已勾选区服直连模式。请先选择 TapTap 或 B 站国服 1.1.12 原版游戏目录，并可点击「检查客户端版本」核对文件。"
-                        :"选择 TapTap 或 B 站国服 1.1.12 游戏目录后会自动匹配推荐方式；可点击「检查客户端版本」核对安装完整性。";
+                        ?"已默认启用 MelonLoader 区服直连模式。请选择 TapTap 或 B 站国服 1.1.12 游戏目录，并可点击「检查客户端版本」核对文件。"
+                        :"官服验证已下线，建议保持勾选上方 MelonLoader 直连模式并选择 TapTap 或 B 站国服 1.1.12 游戏目录。";
                     break;
             }
         }
@@ -438,7 +439,7 @@ namespace OfSfPlayer {
             }
             UpdateChannelHint();
             C<TextBlock>("TrustLabel").Text=Flag(connection,"bundledPublicCa")?"已通过登陆器内置的公有根证书验证。":caOverride!=""?"已选择本地 CA 文件":connection!=null&&Get(connection,"caFile")!=""?"此区服使用已核对的专用证书。":"优先使用系统及已保存的可信证书。";
-            if(show)RefreshModStatusAsync();
+            if(show){RefreshModStatusAsync();RefreshDotnetStatusAsync();}
         }
         void ShowLocalServer(bool show){
             var scroll=C<ScrollViewer>("ContentScroll");
@@ -532,16 +533,11 @@ namespace OfSfPlayer {
                     foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
                         if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
                     channelLoginManual=Flag(saved,"channelLoginManual");
-                    bool channelLogin=Flag(saved,"channelLogin");
+                    bool channelLogin=saved.ContainsKey("channelLogin")?Flag(saved,"channelLogin"):true;
                     string detected=DetectChannel(TextOf("Source"));
                     lastDetectedChannel=detected;
-                    if(!channelLoginManual&&detected=="bilibili"){
+                    if(!channelLoginManual&&(detected=="bilibili"||detected=="taptap"||detected=="")){
                         channelLogin=true;
-                    }else if(!saved.ContainsKey("channelLogin")){
-                        string home=Get(saved,"home");if(home=="")home=root;
-                        channelLogin=File.Exists(Path.Combine(home,"Client","version.dll"))&&
-                                     File.Exists(Path.Combine(home,"Client","MelonLoader","net6","MelonLoader.dll"))&&
-                                     File.Exists(Path.Combine(home,"Client","Mods","OFChannelLogin.dll"));
                     }
                     C<CheckBox>("ChannelLogin").IsChecked=channelLogin;
                     C<CheckBox>("AutoUpdate").IsChecked=!saved.ContainsKey("autoUpdate")||Flag(saved,"autoUpdate");

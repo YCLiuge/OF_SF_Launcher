@@ -269,7 +269,7 @@ def requires_channel_login_mod(source):
 
 
 def channel_login_enabled(data, prefs, home=None, source=None):
-    """Honor an explicit user choice; default BiliBili to direct login and TapTap to mod-free."""
+    """Default all supported CN 1.1.12 channels (TapTap & BiliBili) to MelonLoader direct login."""
     manual = data.get("channelLoginManual")
     value = data.get("channelLogin")
     if manual is False and requires_channel_login_mod(source):
@@ -281,7 +281,7 @@ def channel_login_enabled(data, prefs, home=None, source=None):
     value = prefs.get("channelLogin")
     if isinstance(value, bool):
         return value
-    return channel_login_ready(home) if home is not None else False
+    return True
 
 
 def launch(home, prefs, account, relaunch=False):
@@ -417,9 +417,13 @@ def can_defer_preparation(home, private_channel):
         return False
     if not private_channel:
         return True
-    from channel_login import generated_assemblies_present
+    from channel_login import find_dotnet_root, generated_assemblies_present
 
-    return channel_login_ready(home) and generated_assemblies_present(client)
+    return (
+        channel_login_ready(home)
+        and generated_assemblies_present(client)
+        and (not (client / "GameAssembly.dll").is_file() or (client / "GameAssembly.dll").stat().st_size < 1024 * 1024 or find_dotnet_root(client, require_net6=True)[1] is not None)
+    )
 
 
 def main():

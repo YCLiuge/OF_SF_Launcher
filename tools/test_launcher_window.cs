@@ -99,10 +99,10 @@ class LauncherProbe {
         string fixture=Path.Combine(dir,"launcher-channel-test");
         Directory.CreateDirectory(fixture);
         var samples=new[]{
-            new[]{"2026-10-21-14-05-50","false","TapTap · 原版登录","原版登录"},
+            new[]{"2026-10-21-14-05-50","true","TapTap · 区服直连","TapTap"},
             new[]{"2026-10-21-14-06-13","true","B 站 · 区服直连","B 站"},
             new[]{"2026-10-24-12-00-58","false","Steam · 不支持","暂不支持 Steam"},
-            new[]{"2026-10-24-12-00-59","false","待检查","检查客户端版本"}
+            new[]{"2026-10-24-12-00-59","false","待检查","MelonLoader"}
         };
         for(int i=0;i<samples.Length;i++){
             string client=Path.Combine(fixture,i.ToString());
@@ -113,14 +113,16 @@ class LauncherProbe {
             Assert(UI<TextBlock>("ChannelBadgeText").Text==samples[i][2],"channel badge "+samples[i][2]+": "+UI<TextBlock>("ChannelBadgeText").Text);
             Assert(UI<TextBlock>("ChannelLoginHint").Text.Contains(samples[i][3]),"channel hint "+samples[i][2]);
         }
-        // Switching back to BiliBili and manually unchecking warns clearly; switching to TapTap resets smart default.
+        // Switching back to BiliBili and manually unchecking warns clearly; switching to TapTap resets smart default to direct login.
         source.Text=Path.Combine(fixture,"1");Pump();
         toggle.IsChecked=false;Pump();
         Assert(UI<TextBlock>("ChannelBadgeText").Text=="B 站 · 需开启直连","manual uncheck warning on BiliBili");
         var manualCfg=(System.Collections.IDictionary)type.GetMethod("Config",P).Invoke(page,null);
         Assert((bool)manualCfg["channelLogin"]==false&&(bool)manualCfg["channelLoginManual"]==true,"manual toggle recorded in Config");
         source.Text=Path.Combine(fixture,"0");Pump();
-        Assert(toggle.IsChecked==false&&UI<TextBlock>("ChannelBadgeText").Text=="TapTap · 原版登录","switching channel resets smart default");
+        Assert(toggle.IsChecked==true&&UI<TextBlock>("ChannelBadgeText").Text=="TapTap · 区服直连","switching channel resets smart default to MelonLoader direct");
+        toggle.IsChecked=false;Pump();
+        Assert(UI<TextBlock>("ChannelBadgeText").Text=="TapTap · 需开启直连","manual uncheck warning on TapTap");
         source.Text=Path.Combine(fixture,"2");Pump();
         Assert(toggle.IsChecked==false&&UI<TextBlock>("ChannelBadgeText").Text=="Steam · 不支持","switching to Steam shows unsupported without enabling direct mode");
         source.Text=selected;toggle.IsChecked=initialChecked;Pump();

@@ -355,11 +355,16 @@ def apply(form):
             raise ValueError("首次离线安装还需选择上游的 mod.zip。")
         install(client, form.get("package"), form.get("host"))
 
-        # Pre-generate Il2Cpp assemblies when a real client + .NET 6+ are present.
-        dotnet_exe, has_fxr = channel_login.find_dotnet_x64(client)
-        dotnet_missing = not (dotnet_exe or has_fxr)
-        if not dotnet_missing:
+        # Ensure 64-bit .NET 6.0 runtime (auto-downloading portable Microsoft runtime if missing) and pre-generate Il2Cpp assemblies.
+        dotnet_missing = False
+        try:
+            channel_login.ensure_dotnet_runtime(client, allow_download=True)
             channel_login.ensure_il2cpp_assemblies(client)
+        except ValueError:
+            dotnet_exe, has_fxr = channel_login.find_dotnet_x64(client)
+            dotnet_missing = not (dotnet_exe or has_fxr)
+            if not dotnet_missing:
+                raise
 
         # Sync %LOCALAPPDATA%\OF_SF\mod-catalog.json if a realm endpoint is known.
         origin = form.get("publicTls") or prefs.get("publicTls") or ""

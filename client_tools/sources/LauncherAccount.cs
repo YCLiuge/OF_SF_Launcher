@@ -438,6 +438,47 @@ namespace OfSfPlayer {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe",dir){UseShellExecute=true});
             }catch(Exception){Status("目录位置："+dir);}
         }
+        string CurrentClientDirForEnv(){
+            string home=TextOf("Work")!=""?Path.Combine(TextOf("Work"),"OF_SF-Player-1.1.12"):root;
+            return Path.Combine(home,"Client");
+        }
+        async void RefreshDotnetStatusAsync(){
+            if(demo)return;
+            try{
+                var info=await Json("channel_login.py",new Data{{"action","check-env"},{"client",CurrentClientDirForEnv()}});
+                if(Flag(info,"ok")&&IsLoaded)ApplyDotnetStatus(info);
+            }catch(Exception){}
+        }
+        void ApplyDotnetStatus(Data info){
+            bool ready=Flag(info,"dotnetReady");
+            bool portable=Flag(info,"portable");
+            string ver=Get(info,"dotnetVersion");if(ver=="")ver="6.0.36";
+            var badge=C<Border>("DotnetBadge");
+            var label=C<TextBlock>("DotnetBadgeText");
+            var hint=C<TextBlock>("DotnetHint");
+            var btn=C<Button>("InstallDotnetBtn");
+            if(ready){
+                badge.Background=Brush("#E3F4EC");label.Foreground=Brush("#126B57");
+                label.Text=portable?"已就绪 · 便携版":"已就绪";
+                hint.Text="已检测到 64 位 .NET 6.0 运行环境（"+Get(info,"dotnetRoot")+"），MelonLoader 可直接启动。";
+                btn.Content="重新检测环境";
+            }else{
+                badge.Background=Brush("#FDF3E1");label.Foreground=Brush("#9C5E14");
+                label.Text="缺失 .NET 6.0";
+                hint.Text="未检测到 64 位 .NET 6.0 运行时；启动游戏时将自动免管理员下载微软官方便携版（"+ver+"，约 26 MB），也可立即点击下方按钮补全。";
+                btn.Content="一键补全 .NET 6.0 环境";
+            }
+        }
+        async Task InstallDotnetAction(){
+            Status("正在检测并自动补全微软官方 .NET 6.0 便携运行环境（约 26 MB，免管理员）…");
+            var res=await Json("channel_login.py",new Data{{"action","install-dotnet"},{"client",CurrentClientDirForEnv()}});
+            if(!Flag(res,"ok"))throw new IOException(Error(res));
+            ApplyDotnetStatus(res);
+            RefreshModStatusAsync();
+            Status(Flag(res,"downloaded")
+                ?"已自动补全 64 位 .NET 6.0 便携运行环境（SHA-512 校验通过），可直接启动游戏或部署 Mod！"
+                :"本机 64 位 .NET 6.0 运行环境已就绪，无需重复下载。");
+        }
         async void RefreshModStatusAsync(){
             if(demo)return;
             try{
@@ -547,6 +588,7 @@ namespace OfSfPlayer {
                 if(action=="mod"||action=="mod-local"){await InstallMod(action=="mod-local");return;}
                 if(action=="mod-import"){await ImportExtraModAction();return;}
                 if(action=="mod-uninstall"){await UninstallModAction();return;}
+                if(action=="install-dotnet"){await InstallDotnetAction();return;}
                 if(action=="update-check"){await CheckUpdatesManual();return;}
                 if(action=="update-apply"){await ApplyUpdateAction();return;}
                 if(action.StartsWith("server-")){await HandleLocalServerAction(action.Substring(7));return;}
@@ -606,10 +648,10 @@ namespace OfSfPlayer {
                 }
                 if(action=="play"){
                     Status(C<CheckBox>("ChannelLogin").IsChecked==true
-                        ?"正在准备隔离副本与区服直连环境（首次初始化约需 1–3 分钟）…"
+                        ?"正在检查 .NET 6.0 运行环境、隔离副本与 MelonLoader 直连组件（首次约需 1–3 分钟）…"
                         :"正在准备隔离客户端副本…");
                     await Execute("player_patch.py","prepare-launch",Config(),false);
-                    Status("客户端副本已就绪，正在验证区服账号…");
+                    Status("客户端副本与运行环境已就绪，正在验证区服账号…");
                 }
                 if(!await Auth(action))return;
                 if(action=="register"){

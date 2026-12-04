@@ -48,11 +48,11 @@ def run(root):
     local = "http://127.0.0.1:18881"
     account = {"slot": "ofp_" + "1" * 32, "ticket": "oft_" + "a" * 43, "nickname": "双端测试"}
 
-    # TapTap allows both native and direct; BiliBili requires direct mode; Steam is rejected in all modes.
-    assert native.verify_channel_mode(tap, private_channel=False) is TAPTAP
+    # Both TapTap and BiliBili now require MelonLoader direct mode (official channel servers shut down); Steam is rejected in all modes.
     assert native.verify_channel_mode(tap, private_channel=True) is TAPTAP
     assert native.verify_channel_mode(bili, private_channel=True) is BILIBILI
 
+    invalid(lambda: native.verify_channel_mode(tap, private_channel=False), "官服")
     invalid(lambda: native.verify_channel_mode(bili, private_channel=False), "B 站")
     invalid(lambda: native.verify_channel_mode(steam, private_channel=False), "暂不支持 Steam")
     invalid(lambda: native.verify_channel_mode(steam, private_channel=True), "暂不支持 Steam")
@@ -61,14 +61,15 @@ def run(root):
         invalid(lambda: native.verify_channel_mode(bad, private_channel=True), "无法确认")
 
     # Smart defaults in channel_login_enabled.
-    assert launcher.channel_login_enabled({}, {}, None, tap) is False
+    assert launcher.channel_login_enabled({}, {}, None, tap) is True
     assert launcher.channel_login_enabled({}, {}, None, bili) is True
-    assert launcher.channel_login_enabled({}, {}, None, steam) is False
-    assert launcher.channel_login_enabled({"channelLogin": True, "channelLoginManual": True}, {}, None, tap) is True
+    assert launcher.channel_login_enabled({}, {}, None, steam) is True
+    assert launcher.channel_login_enabled({"channelLogin": False, "channelLoginManual": True}, {}, None, tap) is False
     assert launcher.channel_login_enabled({"channelLogin": False, "channelLoginManual": True}, {}, None, bili) is False
 
-    # Manually disabling direct mode on BiliBili, or attempting any launch on Steam/unknown, blocks cleanly before touching workspace.
+    # Manually disabling direct mode on TapTap/BiliBili, or attempting any launch on Steam/unknown, blocks cleanly before touching workspace.
     for source, detail, enable in (
+        (tap, "官服", False),
         (bili, "B 站", False),
         (steam, "暂不支持 Steam", False),
         (steam, "暂不支持 Steam", True),
@@ -99,6 +100,7 @@ def run(root):
                 launcher.main()
                 assert "登录" in output.getvalue() or "直连" in output.getvalue()
         for ch_src, detail, ch_flag in (
+            (tap, "官服", False),
             (bili, "B 站", False),
             (steam, "暂不支持 Steam", False),
             (steam, "暂不支持 Steam", True),
@@ -137,21 +139,20 @@ def run(root):
         launcher.launch(home, tap_direct_prefs, account, False)
         launcher.launch(home, bili_prefs, account, True)
 
-    assert ascii_path.call_count == 2
+    assert ascii_path.call_count == 3
     assert all(call.args == (home.absolute(),) for call in ascii_path.call_args_list)
-    assert "--private-channel-login" not in observed[0]
+    assert "--private-channel-login" in observed[0]
     assert "--private-channel-login" in observed[1]
     assert "--private-channel-login" in observed[2] and observed[2][3] == "relaunch"
     for cmd in observed:
         assert account["ticket"] not in " ".join(cmd)
 
     preparation_before_auth(root, tap, bili, realm)
-    native_handoff(root, tap, realm, local, dict(account))
     direct_handoff(root, tap, "taptap", realm, local, dict(account))
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
     revision_follows_source(root, tap, realm, local)
     cleanup_keeps_unrelated_mods(root)
-    print("PASS dual-channel launch policies (TapTap native/direct, BiliBili direct, Steam rejected), process binding, ticket handoff, and gateway revision.")
+    print("PASS dual-channel launch policies (TapTap & BiliBili MelonLoader direct default, Steam rejected), ticket handoff, and gateway revision.")
 
 
 def native_handoff(root, source, realm, local, account):
@@ -239,20 +240,23 @@ def preparation_before_auth(root, tap, bili, realm):
         install.assert_called_once_with(str(tap))
         prepare.assert_called_once()
         stage.assert_called_once()
+        ensure.assert_called_once_with(client)
 
         (client / ".of-private-client.json").write_bytes(b"{}")
         (home / "client-config.json").write_bytes(b"{}")
-        setup(root_patch)
-        assert prepare.call_count == stage.call_count == 1, "an existing TapTap copy was prepared twice"
-
-        direct_patch = dict(root_patch, source=str(bili))
-        setup(direct_patch)
-        assert prepare.call_count == stage.call_count == 2, "an unprepared direct login must finish setup before authentication"
-        ensure.assert_called_once_with(client)
         for name in ("version.dll", "MelonLoader/net6/MelonLoader.dll", "Mods/OFChannelLogin.dll"):
             file = client / name
             file.parent.mkdir(exist_ok=True, parents=True)
             file.touch()
+        with patch.object(channel_login, "generated_assemblies_present", return_value=True):
+            setup(root_patch)
+        assert prepare.call_count == stage.call_count == 1, "an existing TapTap direct runtime was prepared twice"
+
+        direct_patch = dict(root_patch, source=str(bili))
+        with patch.object(channel_login, "generated_assemblies_present", return_value=False):
+            setup(direct_patch)
+        assert prepare.call_count == stage.call_count == 2, "an unprepared direct login must finish setup before authentication"
+        assert ensure.call_count == 2
         with patch.object(channel_login, "generated_assemblies_present", return_value=True):
             setup(direct_patch)
         assert prepare.call_count == stage.call_count == 2, "an existing BiliBili runtime was prepared twice"

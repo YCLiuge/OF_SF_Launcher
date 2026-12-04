@@ -536,6 +536,11 @@ def main():
             child_env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(bundle_dir)
             child_env["NO_COLOR"] = "1"
             child_env.pop("DOTNET_ROOT(x86)", None)
+            from channel_login import find_dotnet_root
+            _, dotnet_root = find_dotnet_root(home / "Client", require_net6=True)
+            if dotnet_root is not None:
+                child_env["DOTNET_ROOT"] = str(dotnet_root)
+                child_env["DOTNET_MULTILEVEL_LOOKUP"] = "0"
             cur_temp = child_env.get("TEMP", "")
             if not cur_temp or not cur_temp.isascii() or not Path(cur_temp).is_dir():
                 temp_dir = home / "State/temp"

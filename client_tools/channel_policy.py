@@ -26,12 +26,13 @@ UNSUPPORTED_CHANNEL_BUILDS = {
 }
 
 CHANNEL_INSPECT_NOTES = {
-    "taptap": "支持原版登录与区服直连两种方式（默认原版登录，无需注入加载器）。",
-    "bilibili": "支持区服直连模式进入区服（自动跳过 B 站启动器登录校验）。",
+    "taptap": "默认启用 MelonLoader 区服直连模式，自动跳过已停服的官服渠道验证直接进服。",
+    "bilibili": "默认启用 MelonLoader 区服直连模式，自动跳过官服与 B 站渠道验证直接进服。",
 }
 
 DIRECT_LOGIN_REQUIRED_ERRORS = {
-    "bilibili": "B 站客户端无法脱离原平台启动器完成登录校验，请在「设置 → 渠道登录方式」勾选「区服直连模式（免渠道登录）」后再进入游戏。",
+    "taptap": "官服渠道验证已下线，请在「设置 → 渠道登录方式」勾选「启用区服直连模式（MelonLoader 免官服验证）」后再进入游戏。",
+    "bilibili": "B 站与官服渠道验证已不可用，请在「设置 → 渠道登录方式」勾选「启用区服直连模式（MelonLoader 免官服验证）」后再进入游戏。",
 }
 
 
@@ -54,4 +55,4 @@ def for_id(channel_id: Optional[str]) -> Optional[Channel]:
 
 
 def requires_direct_login(channel: Optional[Channel]) -> bool:
-    return channel is not None and channel != TAPTAP
+    return channel is not None

@@ -555,6 +555,7 @@ def verify(archive):
             allowed_bundles={
                 "OverField-Server/resources/operator/phone-case-previews.bundle",
                 "OverField-Server/resources/operator/role-portraits.bundle",
+                "OverField-Server/resources/operator/zongzi-wheel.bundle",
             }
             assert not any(p not in allowed_bundles and p.lower().endswith((".bundle",".unity3d",".sqlite",".sqlite3",".log",".pem",".key",".pfx",".pcap",".db",".dmp",".iso")) for p in keys)
             src.extractall(root)
