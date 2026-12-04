@@ -50,6 +50,24 @@ INDEX="player-files.json"
 CLIENT=("native_endpoint.py","client_media.py","native_launch.py","prepare_client.py","realm_addresses.py",
         "private_account_api.py","private_channel_privacy.py","player_patch.py","player_connection.py","player_mod.py",
         "channel_login.py","player_update.py","apply_launcher_update.ps1","player_local_server.py","windows_paths.py")
+BUNDLED_GATEWAY_MODULES=("game_dispatch.py","player_tls_channels.py","private_profiles.py","realm_maintenance.py",
+                         "realm_resource_versions.py","remote_password.py","stage_diagnostics.py")
+
+
+def bundled_gateway_entries(repo, checkout, server_name, temp):
+    """Apply the launcher-only gateway changes to staged copies of the server sources."""
+    relative_app = Path(server_name) / "app"
+    staged = temp / "gateway-overlay"
+    (staged / relative_app).mkdir(parents=True)
+    for name in BUNDLED_GATEWAY_MODULES:
+        source = checkout / relative_app / name
+        (staged / relative_app / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    patch = repo / "server_patch" / "launcher-gateway.patch"
+    subprocess.run(["git", "apply", "--no-index", "--whitespace=error", str(patch)], cwd=staged, check=True)
+    entries = {(relative_app / name).as_posix(): (staged / relative_app / name, None) for name in BUNDLED_GATEWAY_MODULES}
+    helper = relative_app / "launcher_transport.py"
+    entries[helper.as_posix()] = (repo / "server_patch" / helper, None)
+    return entries
 
 
 def build(repo, output, *, artwork, server_checkout=None, experimental=False):
@@ -108,6 +126,7 @@ def build(repo, output, *, artwork, server_checkout=None, experimental=False):
                      *(server/"app/client_builds").glob("*.json"), server/"app/notice_jpeg.ps1"]:
             if "__pycache__" not in path.parts:
                 entries[path.relative_to(checkout).as_posix()]=(path,None)
+        entries.update(bundled_gateway_entries(repo, checkout, SERVER, temp))
         entries[SERVER+"/app/channel_policy.py"]=entries["client_tools/channel_policy.py"]
         manager_dir = server / "OF_SF_Manager"
         if manager_dir.is_dir():

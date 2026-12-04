@@ -141,6 +141,7 @@ def run(root):
 
     preparation_before_auth(root, tap, bili, realm)
     launch_stage_timeout(local, account)
+    resource_preflight_retries(local)
     realm_start_diagnostics(root)
     direct_handoff(root, tap, "taptap", realm, local, dict(account))
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
@@ -158,6 +159,55 @@ def launch_stage_timeout(url, account):
         invalid(lambda: native.remote_pending_ticket(url, account), "等待区服启动凭证超过 30 秒")
         assert native.endpoint_status(url) == {}
         assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 30, 4]
+
+
+def resource_preflight_retries(url):
+    import native_launch as native
+
+    ok = {"status": True, "is_server_open": True, "gate_tcp_ip": "127.0.0.1", "gate_tcp_port": 11033}
+    unavailable = SimpleNamespace(status=503, read=lambda size: b'{"message":"Private resource plan unavailable"}')
+    success = SimpleNamespace(status=200, read=lambda size: json.dumps(ok).encode())
+    with patch.object(native.http.client, "HTTPConnection") as connection, \
+         patch.object(native.time, "monotonic", side_effect=[100, 110, 110.5]), patch.object(native.time, "sleep"):
+        connection.return_value.getresponse.side_effect = [unavailable, success]
+        assert native.preflight(url) == ok
+        assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 19.5]
+        assert [call.args[:2] for call in connection.return_value.request.call_args_list] == [
+            ("POST", "/dispatch/region_info"), ("POST", "/dispatch/region_info")]
+
+    with patch.object(native, "json_call", side_effect=native.RealmHttpError(503)) as request, \
+         patch.object(native.time, "monotonic", return_value=100), patch.object(native.time, "sleep"):
+        invalid(lambda: native.preflight(url), "所选区服的游戏资源暂时无法准备（HTTP 503）")
+        assert request.call_count == 3
+
+    with patch.object(native, "json_call", side_effect=native.RealmHttpError(503)) as request, \
+         patch.object(native.time, "monotonic", side_effect=[100, 129.8]):
+        invalid(lambda: native.preflight(url), "所选区服的游戏资源暂时无法准备（HTTP 503）")
+        request.assert_called_once()
+
+    with patch.object(native, "json_call", side_effect=native.RealmHttpError(404)) as request:
+        invalid(lambda: native.preflight(url), "HTTP 404")
+        request.assert_called_once()
+
+    disconnected = native.http.client.RemoteDisconnected("Remote end closed connection without response")
+    with patch.object(native, "json_call", side_effect=[disconnected, ok]) as request, \
+         patch.object(native.time, "monotonic", return_value=100), patch.object(native.time, "sleep"):
+        assert native.preflight(url) == ok and request.call_count == 2
+
+    with patch.object(native, "json_call", side_effect=disconnected) as request, \
+         patch.object(native.time, "monotonic", return_value=100), patch.object(native.time, "sleep"):
+        invalid(lambda: native.preflight(url), "本机网关连接中断")
+        assert request.call_count == 3
+
+    with patch.object(native, "json_call", side_effect=native.RealmHttpError(422, "resource_plan_invalid")) as request:
+        invalid(lambda: native.preflight(url), "资源方案未通过校验")
+        request.assert_called_once()
+
+    account = {"slot": "test-only-slot", "ticket": "test-only-ticket"}
+    for error in (disconnected, native.RealmHttpError(503, "remote_prepare_transport")):
+        with patch.object(native, "json_call", side_effect=error) as request:
+            invalid(lambda: native.remote_pending_ticket(url, account), "获取区服启动凭证时连接中断")
+            request.assert_called_once()
 
 
 def realm_start_diagnostics(root):

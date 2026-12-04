@@ -70,6 +70,10 @@ namespace OfSfPlayer {
             normalizingEndpoint=true;
             try{if(box.Text!=display)box.Text=display;}finally{normalizingEndpoint=false;}
             verifiedInput=Address;caOverride=Get(result,"caFile");connection=result;
+            var probe=pendingProbe;pendingProbe=null;
+            if(probe!=null)probe.Cancel();
+            probedEndpoint=Get(result,"publicTls");probedCa=caOverride;probedNicknameCheck=Flag(result,"nicknameCheck");
+            if(!C<TextBlock>("ProbeText").Text.StartsWith("在线"))ProbeStatus("在线","#178766");
         }
         Data Config(){
             var mode=(ComboBoxItem)C<ComboBox>("DisplayMode").SelectedItem;

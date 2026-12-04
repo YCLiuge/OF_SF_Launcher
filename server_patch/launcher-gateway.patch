@@ -1,0 +1,335 @@
+--- a/OverField-Server/app/game_dispatch.py
++++ b/OverField-Server/app/game_dispatch.py
+@@ -1,5 +1,6 @@
+ """1.1.12 public game discovery and a read-only, allowlisted local YooAsset mirror."""
+ import hashlib
++import http.client
+ import io
+ from threading import Lock
+ import ipaddress
+@@ -7,12 +8,15 @@
+ from pathlib import Path
+ import re
+ import socket
++import sqlite3
++import ssl
+ import stat
+ import struct
+ import time
+ from urllib.parse import urlsplit
+ from channel_policy import for_build
+ from local_picker import LABEL as PICKER_LABEL, LocalPicker
++from launcher_transport import request_budget
+ 
+ 
+ from client_build_catalog import BUILD, PATCH, NOVEMBER_PATCH, EVENING_PATCH, TAPTAP_RESOURCES, RESOURCE_SERIES, source_edition
+@@ -383,6 +387,8 @@
+         self.maintenance = None
+         self.release_views = {}
+         self.release_lock = Lock()
++        self.resource_plan_lock = Lock()
++        self.resource_plan = None
+ 
+     def resource_view(self, release):
+         from realm_resource_versions import CODE_BUNDLES, ReleaseView
+@@ -396,6 +402,35 @@
+                 code = self.maintenance.resource_delta(PATCH) if release != PATCH else None
+                 self.release_views[release] = ReleaseView(self.assets, release, self.maintenance.resource_delta(release), code)
+             return self.release_views[release]
++
++    def prepare_resources(self, build, route):
++        with request_budget(27):
++            if not self.resource_plan_lock.acquire(timeout=27):
++                raise TimeoutError("区服资源准备暂时繁忙")
++            try:
++                # Unity asks for the manifest after the launcher has validated discovery.
++                # Keep those two responses on the same verified version during startup.
++                if route == "/dispatch/client_hot_update" and self.resource_plan is not None:
++                    expires, version, resource_url = self.resource_plan
++                    if time.monotonic() < expires:
++                        return version, resource_url
++                assets, plan = self.assets, None
++                resource_url = self.origin + "/Resources"
++                if build == BUILD and hasattr(self.maintenance, "resource_release") and isinstance(assets, Assets):
++                    if hasattr(self.maintenance, "resource_settings"):
++                        release, plan = self.maintenance.resource_settings()
++                    else:
++                        release = self.maintenance.resource_release()
++                    if release != "auto":
++                        assets = self.resource_view(release)
++                        resource_url += "/pinned/" + release
++                if plan is None:
++                    plan = self.maintenance.plaza()
++                version = build + "_" + assets.select_plaza(plan)
++                self.resource_plan = (time.monotonic() + 60, version, resource_url)
++                return version, resource_url
++            finally:
++                self.resource_plan_lock.release()
+ 
+     def response(self, route):
+         if route == "/dispatch/get_notice_url_list":
+@@ -424,22 +459,16 @@
+         version = build+"_"+getattr(assets,"plaza_version",PATCH)
+         if route in ("/dispatch/region_info", "/dispatch/client_hot_update") and self.assets and self.maintenance:
+             if hasattr(self.maintenance, "plaza") and hasattr(self.assets, "select_plaza"):
+-                import http.client, sqlite3
+                 try:
+-                    plan = None
+-                    if build == BUILD and hasattr(self.maintenance, "resource_release") and isinstance(assets, Assets):
+-                        if hasattr(self.maintenance, "resource_settings"):
+-                            release, plan = self.maintenance.resource_settings()
+-                        else:
+-                            release = self.maintenance.resource_release()
+-                        if release != "auto":
+-                            assets = self.resource_view(release)
+-                            resource_url += "/pinned/" + release
+-                    if plan is None:
+-                        plan = self.maintenance.plaza()
+-                    version = build + "_" + assets.select_plaza(plan)
+-                except (OSError, ValueError, sqlite3.Error, http.client.HTTPException):
+-                    return 503, {"status": False, "message": "Private resource plan unavailable"}
++                    version, resource_url = self.prepare_resources(build, route)
++                except ssl.SSLCertVerificationError:
++                    return 422, {"status": False, "error": "resource_tls_invalid"}
++                except (OSError, sqlite3.Error, http.client.HTTPException):
++                    return 503, {"status": False, "error": "resource_plan_unavailable"}
++                except (ValueError, TypeError, KeyError, RecursionError):
++                    return 422, {"status": False, "error": "resource_plan_invalid"}
++                except Exception:
++                    return 500, {"status": False, "error": "resource_prepare_error"}
+         if route == "/dispatch/region_info":
+             return 200, {"status": True, "message": "success", "gate_tcp_ip": self.game_host,
+                          "gate_tcp_port": self.game_port, "is_server_open": True, "text": "",
+--- a/OverField-Server/app/player_tls_channels.py
++++ b/OverField-Server/app/player_tls_channels.py
+@@ -72,17 +72,17 @@
+             self.context.load_verify_locations(cafile=str(ca))
+ 
+     @contextmanager
+-    def verified_socket(self):
+-        with socket.create_connection((self.host, self.port), timeout=12) as tcp:
++    def verified_socket(self, *, timeout=12):
++        with socket.create_connection((self.host, self.port), timeout=timeout) as tcp:
+             with self.context.wrap_socket(tcp, server_hostname=self.host) as secured:
+                 if self.pin and hashlib.sha256(secured.getpeercert(True)).hexdigest() != self.pin:
+                     raise ssl.SSLCertVerificationError("区服证书指纹发生变化。")
+                 yield secured
+ 
+     @contextmanager
+-    def open(self, port):
++    def open(self, port, *, timeout=12):
+         route = self.routes[port]
+-        with self.verified_socket() as secured:
++        with self.verified_socket(timeout=timeout) as secured:
+             secured.sendall(route)
+             if route == b"OF-SF/1 GAME\n":
+                 from tls_game_stream import game_stream
+--- a/OverField-Server/app/private_profiles.py
++++ b/OverField-Server/app/private_profiles.py
+@@ -1,5 +1,7 @@
+ """Private OverField profile discovery. Serves the independent local profile realm."""
+ from argparse import ArgumentParser
++from contextlib import nullcontext
++import http.client
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ import ipaddress
+ import json
+@@ -67,6 +69,8 @@
+         self.end_headers()
+         self.wfile.write(data)
+         self.close_connection = True
++        if self.server.stages is not None:
++            self.server.stages.http_result(self.path, status)
+ 
+     def _accept(self):
+         hosts = self.headers.get_all("Host") or []
+@@ -169,7 +173,12 @@
+                     result = prepare_first_launch(self.server.identity, body["ticket"], body["slot"])
+                     self._reply(200, {"ok": True, **result})
+                     return
+-                prepared=remote.channel_pending(remote.prepare(body["slot"],body["ticket"]))
++                stages = self.server.stages
++                try:
++                    with stages.login_step("ticket_prepare") if stages is not None else nullcontext():
++                        prepared = remote.channel_pending(remote.prepare(body["slot"], body["ticket"]))
++                except (OSError, http.client.HTTPException) as error:
++                    raise AccountError(503, "remote_prepare_transport") from error
+                 if prepared.pending is None:
+                     raise AccountError(503,"remote_prepare_unavailable")
+                 self._reply(200,{"ok":True,"slot":prepared.slot,"pending":prepared.pending,
+--- a/OverField-Server/app/realm_maintenance.py
++++ b/OverField-Server/app/realm_maintenance.py
+@@ -408,24 +408,16 @@
+         return remote_read(self.remote, BASE + release, LIMIT)
+ 
+     def plaza(self):
++        from launcher_transport import public_get
+         from realm_blessings import validate_plan
+         from realm_resource_versions import PLAZA_LIMIT
+-        with self.remote.channels.open(self.remote.http_port) as channel:
+-            conn = http.client.HTTPConnection("127.0.0.1", self.remote.http_port, timeout=14)
+-            conn.sock = channel
+-            try:
+-                conn.request("GET", "/private/plaza", headers={"Connection": "close", "X-OF-Activity-Calendar": "2"})
+-                response = conn.getresponse()
+-                if response.status == 404:
+-                    return {}
+-                if response.status != 200:
+-                    raise ValueError("Selected realm plaza schedule unavailable")
+-                data = response.read(PLAZA_LIMIT + 1)
+-                if len(data) > PLAZA_LIMIT:
+-                    raise ValueError("Invalid plaza schedule size")
+-                return validate_plan(json.loads(data))
+-            finally:
+-                conn.close()
++        status, data = public_get(self.remote, "/private/plaza", PLAZA_LIMIT,
++                                  headers={"X-OF-Activity-Calendar": "2"})
++        if status == 404:
++            return {}
++        if status != 200:
++            raise ValueError("Selected realm plaza schedule unavailable")
++        return validate_plan(json.loads(data))
+ 
+     def open_photo(self, code, *, head=False):
+         from photo_media import forwarded_photo
+--- a/OverField-Server/app/realm_resource_versions.py
++++ b/OverField-Server/app/realm_resource_versions.py
+@@ -1,7 +1,6 @@
+ """TapTap resource versions with the verified November 7 InjectFix baseline."""
+ from contextlib import closing
+ import hashlib
+-import http.client
+ import io
+ from pathlib import Path
+ import sqlite3
+@@ -136,25 +135,13 @@
+ 
+ 
+ def remote_read(remote, path, limit, *, headers=None):
+-    with remote.channels.open(remote.http_port) as channel:
+-        conn = http.client.HTTPConnection("127.0.0.1", remote.http_port, timeout=30)
+-        conn.sock = channel
+-        try:
+-            conn.request("GET", path, headers={"Connection": "close", **(headers or {})})
+-            response = conn.getresponse()
+-            if response.status == 404 and path == PLAN:
+-                return b'{"release":"auto"}'
+-            if response.status != 200:
+-                raise ValueError("无法读取区服热更新资源")
+-            length = int(response.getheader("Content-Length", "-1"))
+-            if not 0 <= length <= limit:
+-                raise ValueError("区服热更新响应大小无效")
+-            data = response.read(length + 1)
+-            if len(data) != length:
+-                raise ValueError("区服热更新下载不完整")
+-            return data
+-        finally:
+-            conn.close()
++    from launcher_transport import public_get
++    status, data = public_get(remote, path, limit, headers=headers, require_length=True)
++    if status == 404 and path == PLAN:
++        return b'{"release":"auto"}'
++    if status != 200:
++        raise ValueError("无法读取区服热更新资源")
++    return data
+ 
+ 
+ class ReleaseView(Assets):
+--- a/OverField-Server/app/remote_password.py
++++ b/OverField-Server/app/remote_password.py
+@@ -74,25 +74,19 @@
+     def prepare(self,slot,ticket):
+         if not isinstance(slot,str) or not SLOT.fullmatch(slot) or not isinstance(ticket,str) or not TICKET.fullmatch(ticket):
+             raise ValueError("Invalid private realm ticket")
+-        # Read the capability over the same authenticated transport. Old servers keep
+-        # their existing five-minute reservation and never receive an unsupported form.
+-        with self.channels.open(self.http_port) as channel:
+-            conn=http.client.HTTPConnection("127.0.0.1",self.http_port,timeout=12)
+-            conn.sock=channel
+-            try:
+-                conn.request("GET","/local/v1/region",headers={"Connection":"close"})
+-                response=conn.getresponse()
+-                raw=response.read(4097)
+-                if response.status!=200 or len(raw)>4096:
+-                    raise ValueError("Private realm capabilities unavailable")
+-                region=json.loads(raw)
+-                if not isinstance(region,dict) or region.get("realm")!=REALM:
+-                    raise ValueError("Unexpected private realm capabilities")
+-            finally:
+-                conn.close()
+-        if "first_launch_wait_v1" in (region.get("account_features") or ()):
+-            return self._exchange(slot,{"prepare":ticket})
+-        return PreparedLogin(slot,300,legacy=self.reserve(slot,ticket))
++        from launcher_transport import public_get, request_budget
++        # Only capability discovery is safe to retry; the reservation consumes the ticket.
++        with request_budget(27):
++            with request_budget(12):
++                status, raw = public_get(self, "/local/v1/region", 4096)
++            if status != 200:
++                raise ValueError("Private realm capabilities unavailable")
++            region = json.loads(raw)
++            if not isinstance(region, dict) or region.get("realm") != REALM:
++                raise ValueError("Unexpected private realm capabilities")
++            if "first_launch_wait_v1" in (region.get("account_features") or ()):
++                return self._exchange(slot, {"prepare": ticket})
++            return PreparedLogin(slot, 300, legacy=self.reserve(slot, ticket))
+ 
+     def activate(self,prepared):
+         return prepared.legacy if prepared.legacy is not None else self._exchange(prepared.slot,{"pending":prepared.pending})
+@@ -154,7 +148,8 @@
+         raise BlockingIOError("Previous game connection is still closing")
+ 
+     def _exchange(self,slot,credential):
+-        with self.channels.open(self.http_port) as channel:
++        from launcher_transport import upstream_channel
++        with upstream_channel(self) as channel:
+             conn=http.client.HTTPConnection("127.0.0.1",self.http_port,timeout=12)
+             conn.sock=channel
+             try:
+--- a/OverField-Server/app/stage_diagnostics.py
++++ b/OverField-Server/app/stage_diagnostics.py
+@@ -1,5 +1,6 @@
+ """Bounded, optional stage markers for a single private realm."""
+ from contextlib import contextmanager
++import http.client
+ import json
+ import os
+ import threading
+@@ -12,6 +13,7 @@
+     "/dispatch/get_notice_list": "notices",
+     "/dispatch/get_notice_url_list": "notice_urls",
+     "/local/v1/region": "private_region",
++    "/local/v1/accounts/prepare": "ticket_prepare",
+     "/local/v1/profiles": "private_profiles",
+     "/local/v1/sessions": "private_sessions",
+     "/healthz": "health",
+@@ -67,6 +69,11 @@
+         if label is not None:
+             self._write("http", label)
+ 
++    def http_result(self, target, status):
++        label = _ROUTES.get(target.partition("?")[0])
++        if self.enabled and label in ("region_info", "hot_update", "ticket_prepare"):
++            self._write("http_result", {"stage": label, "status": status}, self.auth, self.old_auth)
++
+     def message(self, msg_id):
+         if self.enabled:
+             if type(msg_id) is int and msg_id in self.ids:
+@@ -97,7 +104,7 @@
+     @contextmanager
+     def login_step(self, stage):
+         # Separate retention keeps movement and heartbeats from evicting launch diagnostics.
+-        if not self.enabled or stage not in ("channel", "local_handoff", "realm_connect"):
++        if not self.enabled or stage not in ("channel", "local_handoff", "realm_connect", "ticket_prepare"):
+             yield
+             return
+         start = time.monotonic()
+@@ -108,7 +115,7 @@
+             cause = error.__cause__ or error
+             if isinstance(cause, TimeoutError):
+                 result = "timeout"
+-            elif isinstance(cause, (OSError, EOFError)):
++            elif isinstance(cause, (OSError, EOFError, http.client.HTTPException)):
+                 result = "transport"
+             elif isinstance(error, ValueError):
+                 result = "not_confirmed"

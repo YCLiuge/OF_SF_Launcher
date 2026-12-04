@@ -66,8 +66,16 @@ def remote_pending_ticket(url, account):
         )
     except TimeoutError:
         raise ValueError(f"等待区服启动凭证超过 {LAUNCH_STAGE_TIMEOUT} 秒，请重新登录再试。") from None
-    pending = receipt.get("pending")
-    if receipt.get("ok") is not True or not isinstance(pending, str) or not pending.startswith(("oft_", "ofh_")):
+    except RealmHttpError as error:
+        if error.status < 500:
+            raise ValueError("区服没有接受本次启动凭证。请重新登录区服后再启动游戏。") from None
+        raise ValueError("获取区服启动凭证时连接中断。请重新登录区服后再启动游戏。") from None
+    except (OSError, http.client.HTTPException):
+        raise ValueError("获取区服启动凭证时连接中断。请重新登录区服后再启动游戏。") from None
+    except RealmResponseError:
+        raise ValueError("本机网关未确认区服启动凭证。请重新登录区服后再启动游戏。") from None
+    pending = receipt.get("pending") if isinstance(receipt, dict) else None
+    if not isinstance(pending, str) or not pending.startswith(("oft_", "ofh_")) or receipt.get("ok") is not True:
         raise ValueError("本机登录服务未返回有效的区服启动票据，请重新登录后重试。")
     return pending
 
@@ -140,6 +148,16 @@ def changing(home):
             msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+class RealmHttpError(ValueError):
+    def __init__(self, status, code=""):
+        super().__init__("服务器未提供所需区服接口（HTTP %d）。" % status)
+        self.status, self.code = status, code
+
+
+class RealmResponseError(ValueError):
+    pass
+
+
 def json_call(url, path, method, body=None, *, timeout=None):
     u = urlsplit(url)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
@@ -152,9 +170,22 @@ def json_call(url, path, method, body=None, *, timeout=None):
         c.request(method, path, body=payload, headers={"Content-Type": "application/json", "Connection": "close"})
         response = c.getresponse()
         raw = response.read(65537)
-        if len(raw) > 65536 or response.status != 200:
-            raise ValueError("服务器未提供所需区服接口（HTTP %d）。" % response.status)
-        return json.loads(raw)
+        if response.status != 200:
+            code = ""
+            if len(raw) <= 65536:
+                try:
+                    error = json.loads(raw)
+                    if isinstance(error, dict):
+                        code = error.get("error", "")
+                except (ValueError, RecursionError):
+                    pass
+            raise RealmHttpError(response.status, code)
+        if len(raw) > 65536:
+            raise RealmResponseError("区服响应超出大小限制。")
+        try:
+            return json.loads(raw)
+        except (ValueError, RecursionError):
+            raise RealmResponseError("区服返回了无法识别的响应。") from None
     finally:
         c.close()
 
@@ -469,18 +500,51 @@ def local_start(home, tools, src, url, remote, account_native=False, private_cha
 
 def preflight(url):
     # The first region query can build the selected realm's resource pack.
-    try:
-        info = json_call(url, "/dispatch/region_info", "POST", timeout=LAUNCH_STAGE_TIMEOUT)
-    except TimeoutError:
-        raise ValueError(f"准备区服游戏资源超过 {LAUNCH_STAGE_TIMEOUT} 秒，请稍后重试。") from None
+    if not loopback(urlsplit(url).hostname):
+        raise ValueError("客户端仅支持通过本机回环网关接入远端区服。")
+    deadline = time.monotonic() + LAUNCH_STAGE_TIMEOUT
+    timeout = LAUNCH_STAGE_TIMEOUT
+    for attempt in range(3):
+        try:
+            info = json_call(url, "/dispatch/region_info", "POST", timeout=timeout)
+            break
+        except TimeoutError:
+            raise ValueError(f"准备区服游戏资源超过 {LAUNCH_STAGE_TIMEOUT} 秒，请稍后重试。") from None
+        except RealmHttpError as error:
+            if error.code == "resource_tls_invalid":
+                raise ValueError("读取区服资源时证书校验失败。请在设置中核对区服证书。") from None
+            if error.code == "resource_plan_invalid":
+                raise ValueError("区服的资源方案未通过校验。请检查客户端版本或联系服主核对资源版本。") from None
+            if error.code == "resource_prepare_error":
+                raise ValueError("本机网关处理区服资源时发生异常。请检查启动日志中的资源准备记录。") from None
+            if error.status != 503:
+                raise
+            failure = "所选区服的游戏资源暂时无法准备（HTTP 503）。请稍后再连接。"
+        except (ConnectionError, http.client.IncompleteRead, http.client.BadStatusLine):
+            failure = "准备区服游戏资源时，本机网关连接中断。请稍后再连接。"
+        except RealmResponseError:
+            raise ValueError("本机网关返回了无法识别的区服资源响应。请重新打开启动器后再连接。") from None
+        # The gateway can return 503 when the selected realm's resource reads briefly fail.
+        # Retry discovery before requesting a one-time account ticket, within the same deadline.
+        if attempt == 2 or deadline - time.monotonic() <= 0.5:
+            raise ValueError(failure) from None
+        time.sleep(0.4)
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            raise ValueError(f"准备区服游戏资源超过 {LAUNCH_STAGE_TIMEOUT} 秒，请稍后重试。") from None
+    port = info.get("gate_tcp_port") if isinstance(info, dict) else None
+    if isinstance(port, str) and re.fullmatch(r"[0-9]{1,5}", port):
+        port = int(port)
     if (
-        not info.get("status")
+        not isinstance(info, dict)
+        or not info.get("status")
         or not info.get("is_server_open")
-        or not info.get("gate_tcp_ip")
-        or not 0 < int(info.get("gate_tcp_port", 0)) < 65536
+        or not isinstance(info.get("gate_tcp_ip"), str)
+        or type(port) is not int
+        or not 0 < port < 65536
     ):
         raise ValueError("区服未返回可用的玩法网关，请确认区服已开放。")
-    if not loopback(urlsplit(url).hostname) or not loopback(str(info["gate_tcp_ip"])):
+    if not loopback(info["gate_tcp_ip"]):
         raise ValueError("客户端仅支持通过本机回环网关接入远端区服。")
     return info
 

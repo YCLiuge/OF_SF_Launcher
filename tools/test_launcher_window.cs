@@ -216,7 +216,9 @@ class LauncherProbe {
             }
             UI<TextBox>("Source").Text=originalSource;
             UI<ComboBox>("Endpoint").Text=originalEndpoint;
+            UI<TextBlock>("ProbeText").Text="暂时无法连接";
             Click("Test");Ready();Assert(Status().Contains("连接成功"),"saved CA test: "+Status());
+            Assert(UI<TextBlock>("ProbeText").Text.StartsWith("在线"),"successful account probe replaces stale offline indicator");
             Click("Options");Click("RegisterTab");Assert(UI<TextBox>("Nickname").IsVisible,"register tab");
             Assert(UI<CheckBox>("Remember").IsChecked!=true,"opt-in default");
             UI<CheckBox>("Remember").IsChecked=true;
