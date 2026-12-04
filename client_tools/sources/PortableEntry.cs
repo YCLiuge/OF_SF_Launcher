@@ -138,7 +138,10 @@ namespace OfSfPortable {
                         Install(root);
                     }finally{if(taken)sync.ReleaseMutex();}
                 }
-                var exe=Path.Combine(root,Exe);using(var app=Process.Start(new ProcessStartInfo(exe,String.Join(" ",args.Select(Quote))){WorkingDirectory=root,UseShellExecute=false})){
+                var exe=Path.Combine(root,Exe);
+                var start=new ProcessStartInfo(exe,String.Join(" ",args.Select(Quote))){WorkingDirectory=root,UseShellExecute=false};
+                start.EnvironmentVariables["OF_SF_PORTABLE_EXE"]=Assembly.GetExecutingAssembly().Location;
+                using(var app=Process.Start(start)){
                     if(args.Contains("--check-ui")||args.Contains("--render-preview")){app.WaitForExit();return app.ExitCode;}
                 }return 0;
             }catch(Exception e){

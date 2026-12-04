@@ -2,10 +2,12 @@
 import argparse
 import hashlib
 import http.server
+import io
 import json
 import os
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -36,6 +38,88 @@ class AutoUpdateTests(unittest.TestCase):
         self.assertFalse(player_update.is_newer("v1.1.12-r18", "1.1.12-r18"))
         self.assertFalse(player_update.is_newer("v1.1.12-r17", "1.1.12-r18"))
         self.assertFalse(player_update.is_newer("draft-tag", "1.1.12-r18"))
+
+    @staticmethod
+    def package(exe_data):
+        files = {player_update.EXE_NAME: exe_data, "client_tools/test-version.txt": b"new"}
+        index = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr(player_update.STAMP, json.dumps({"product": player_update.PRODUCT}))
+            bundle.writestr(player_update.INDEX, json.dumps({"version": 1, "files": index}))
+            for name, data in files.items():
+                bundle.writestr(name, data)
+        return output.getvalue()
+
+    def test_identifies_the_portable_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            parent = Path(td).resolve()
+            root = parent / Path(player_update.EXE_NAME).stem
+            root.mkdir()
+            actual = parent / "重命名后的启动入口.exe"
+            actual.write_bytes(b"MZ" + self.package(b"old"))
+            unrelated = parent / player_update.EXE_NAME
+            unrelated.write_bytes(b"MZ" + b"unrelated")
+            with patch.dict(os.environ, {player_update.PORTABLE_ENTRY: ""}):
+                self.assertEqual(player_update._wrapper_exe(root), actual)
+                unrelated.write_bytes(b"MZ" + self.package(b"backup"))
+                self.assertIsNone(player_update._wrapper_exe(root))
+            with patch.dict(os.environ, {player_update.PORTABLE_ENTRY: str(actual)}):
+                self.assertEqual(player_update._wrapper_exe(root), actual)
+
+    @unittest.skipUnless(os.name == "nt", "Windows update worker")
+    def test_applies_update_after_launcher_exit(self):
+        with tempfile.TemporaryDirectory() as td:
+            parent = Path(td).resolve()
+            compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+            test_source = parent / "probe.cs"
+            test_source.write_text(
+                'using System; using System.IO; class Probe { static void Main() { '
+                'File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "restart.txt"), '
+                'Environment.GetEnvironmentVariable("OF_SF_PORTABLE_EXE")); } }', encoding="utf-8"
+            )
+            probe = parent / "probe.exe"
+            subprocess.run([str(compiler), "/nologo", "/target:winexe", "/out:" + str(probe), str(test_source)], check=True)
+            for broken in (False, True):
+                with self.subTest(broken=broken), tempfile.TemporaryDirectory(prefix="ofsf-update-") as scratch:
+                    home = parent / str(broken)
+                    root = home / Path(player_update.EXE_NAME).stem
+                    root.mkdir(parents=True)
+                    (root / player_update.STAMP).write_text(json.dumps({"product": player_update.PRODUCT}), encoding="utf-8")
+                    current = root / player_update.EXE_NAME
+                    current.write_bytes(b"old-inner")
+                    prefs = root / "player-settings.json"
+                    prefs.write_bytes(b"{}")
+                    entry = home / "原来的启动入口.exe"
+                    old_entry = b"MZ" + self.package(b"old-inner")
+                    entry.write_bytes(old_entry)
+                    newer = b"MZ" + self.package(b"broken-executable" if broken else probe.read_bytes())
+                    staged = Path(scratch) / player_update.EXE_ASSET
+                    staged.write_bytes(newer)
+                    package = staged.parent / "package"
+                    package.mkdir()
+                    player_update._verify_zip_manifest(newer, package)
+                    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(24)"], creationflags=subprocess.CREATE_NO_WINDOW) as launcher:
+                        try:
+                            worker = player_update._spawn_updater_ps(root, launcher.pid, staged, entry, check_ui=True)
+                            self.assertEqual(entry.read_bytes(), old_entry)
+                            self.assertEqual(current.read_bytes(), b"old-inner")
+                        finally:
+                            launcher.terminate()
+                            launcher.wait(timeout=10)
+                        result = worker.wait(timeout=45)
+                    log = staged.parent.resolve().with_suffix(".log")
+                    self.addCleanup(log.unlink, missing_ok=True)
+                    self.assertEqual(prefs.read_bytes(), b"{}")
+                    if broken:
+                        self.assertNotEqual(result, 0)
+                        self.assertEqual(entry.read_bytes(), old_entry)
+                        self.assertEqual(current.read_bytes(), b"old-inner")
+                    else:
+                        self.assertEqual(result, 0, log.read_bytes().decode("mbcs", "replace"))
+                        self.assertEqual(entry.read_bytes(), newer)
+                        self.assertEqual(current.read_bytes(), probe.read_bytes())
+                        self.assertEqual((root / "restart.txt").read_text(encoding="utf-8"), str(entry))
 
     def test_check_and_verified_stage(self):
         with tempfile.TemporaryDirectory() as td:

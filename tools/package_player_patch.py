@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
-PLAYER_MODULES = {"player_patch.py", "player_connection.py", "player_mod.py", "channel_login.py", "player_update.py", "player_local_server.py"}
+PLAYER_MODULES = {"player_patch.py", "player_connection.py", "player_mod.py", "channel_login.py", "player_update.py", "apply_launcher_update.ps1", "player_local_server.py"}
 
 
 def server_inputs(checkout):
@@ -49,7 +49,7 @@ MARKER=".of-player-patch.json"
 INDEX="player-files.json"
 CLIENT=("native_endpoint.py","client_media.py","native_launch.py","prepare_client.py","realm_addresses.py",
         "private_account_api.py","private_channel_privacy.py","player_patch.py","player_connection.py","player_mod.py",
-        "channel_login.py","player_update.py","player_local_server.py")
+        "channel_login.py","player_update.py","apply_launcher_update.ps1","player_local_server.py")
 
 
 def build(repo, output, *, artwork, server_checkout=None):

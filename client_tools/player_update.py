@@ -1,15 +1,16 @@
-"""Check and apply signed GitHub Release updates for OF_SF_Launcher."""
-import base64
+"""Check and apply verified GitHub Release updates for OF_SF_Launcher."""
 import hashlib
 import io
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -25,6 +26,8 @@ SUMS_ASSET = "SHA256SUMS.txt"
 EXE_NAME = "OF_SF 登陆器.exe"
 STAMP = ".of-player-patch.json"
 INDEX = "player-files.json"
+PRODUCT = "OF_SF-Player-1.1.12"
+PORTABLE_ENTRY = "OF_SF_PORTABLE_EXE"
 MAX_DOWNLOAD_BYTES = 180 * 1024 * 1024
 VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-.]r?(\d+))?$", re.IGNORECASE)
 SUM_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+)$")
@@ -106,18 +109,42 @@ def _api_url(form=None):
     return DEFAULT_API_URL, False
 
 
+def _is_wrapper(path, parent):
+    if not path.is_absolute() or path.suffix.lower() != ".exe" or path.parent.resolve() != parent:
+        return False
+    try:
+        attrs = path.lstat()
+        if not stat.S_ISREG(attrs.st_mode) or attrs.st_size > MAX_DOWNLOAD_BYTES:
+            return False
+        if getattr(attrs, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return False
+        with path.open("rb") as file:
+            if file.read(2) != b"MZ":
+                return False
+            with zipfile.ZipFile(file) as package:
+                if package.getinfo(STAMP).file_size > 1024:
+                    return False
+                return json.loads(package.read(STAMP)).get("product") == PRODUCT and INDEX in package.namelist()
+    except (OSError, ValueError, KeyError, AttributeError, zipfile.BadZipFile):
+        return False
+
+
 def _wrapper_exe(root):
-    """Return outer single-file wrapper EXE path if this install lives inside a standard child folder."""
+    """Use the actual portable entry, or recognize an unambiguous legacy installation."""
     root = Path(root).resolve()
     parent = root.parent
     if parent == root:
         return None
     if (parent / STAMP).is_file():
         return None
-    candidate = parent / EXE_NAME
-    if candidate.is_file() and candidate.stat().st_size > 10 * 1024 * 1024:
-        return candidate
-    return None
+    started_by = os.environ.get(PORTABLE_ENTRY)
+    if started_by:
+        path = Path(started_by)
+        return path if _is_wrapper(path, parent) else None
+    if root.name.casefold() != Path(EXE_NAME).stem.casefold():
+        return None
+    candidates = [path for path in parent.glob("*.exe") if _is_wrapper(path, parent)]
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def check_update(current_version, form=None):
@@ -164,112 +191,79 @@ def check_update(current_version, form=None):
     }
 
 
-def _verify_zip_manifest(zip_bytes):
+def _verify_zip_manifest(zip_bytes, extraction=None):
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         if INDEX not in zf.namelist() or STAMP not in zf.namelist() or EXE_NAME not in zf.namelist():
             raise ValueError("更新 ZIP 缺少必要文件清单或主程序。")
         stamp_doc = json.loads(zf.read(STAMP).decode("utf-8"))
-        if stamp_doc.get("product") != "OF_SF-Player-1.1.12":
+        if stamp_doc.get("product") != PRODUCT:
             raise ValueError("更新 ZIP 产品标识不匹配。")
         index_doc = json.loads(zf.read(INDEX).decode("utf-8"))
         files = index_doc.get("files") if isinstance(index_doc, dict) else None
         if index_doc.get("version") != 1 or not isinstance(files, dict) or EXE_NAME not in files:
             raise ValueError("更新 ZIP 文件清单无效。")
+        names = zf.namelist()
+        if set(names) != {*files, STAMP, INDEX} or len({name.casefold() for name in names}) != len(names):
+            raise ValueError("更新 ZIP 含重复或未列入清单的文件。")
         for key, expected in files.items():
             rel = PurePosixPath(key)
-            if key != rel.as_posix() or rel.is_absolute() or ".." in rel.parts or "\\" in key or ":" in key:
+            if (key != rel.as_posix() or rel.is_absolute() or ".." in rel.parts
+                    or any(ord(c) < 32 or c in '\\:<>|?*"' for c in key)
+                    or any(part.endswith((".", " ")) or PureWindowsPath(part).is_reserved() for part in rel.parts)):
                 raise ValueError("更新 ZIP 含非法路径：" + key)
             data = zf.read(key)
             if hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError("更新 ZIP 内部文件校验失败：" + key)
+            if extraction is not None:
+                target = extraction.joinpath(*rel.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+        if extraction is not None:
+            for name in (STAMP, INDEX):
+                (extraction / name).write_bytes(zf.read(name))
 
 
-def _spawn_updater_ps(root, parent_pid, staged_file, mode, wrapper_path=None):
-    """Launch a detached PowerShell updater that waits for current PID to exit, swaps files, and restarts."""
+def _spawn_updater_ps(root, parent_pid, staged_file, wrapper_path=None, *, check_ui=False):
+    """Start the update worker and wait for it to confirm that it can apply the update."""
     stage_dir = Path(staged_file).resolve().parent
-    ps_path = stage_dir / "apply_update.ps1"
-    # Use literal paths embedded via UTF-8 BOM script to safely support Chinese paths.
-    script = f"""$ErrorActionPreference = 'Stop'
-$ParentPid = {int(parent_pid)}
-$RootDir = '{str(Path(root).resolve()).replace("'", "''")}'
-$Staged = '{str(Path(staged_file).resolve()).replace("'", "''")}'
-$Mode = '{mode}'
-$Wrapper = '{str(Path(wrapper_path).resolve()).replace("'", "''") if wrapper_path else ""}'
-$StageDir = '{str(stage_dir).replace("'", "''")}'
-
-for ($i = 0; $i -lt 80; $i++) {{
-    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {{ break }}
-    Start-Sleep -Milliseconds 250
-}}
-Start-Sleep -Milliseconds 350
-
-try {{
-    if ($Mode -eq 'wrapper' -and $Wrapper) {{
-        $tmpDest = $Wrapper + '.new'
-        Copy-Item -LiteralPath $Staged -Destination $tmpDest -Force
-        for ($r = 0; $r -lt 20; $r++) {{
-            try {{
-                [System.IO.File]::Replace($tmpDest, $Wrapper, $null)
-                break
-            }} catch {{
-                Start-Sleep -Milliseconds 300
-            }}
-        }}
-        if (Test-Path -LiteralPath $tmpDest) {{
-            Move-Item -LiteralPath $tmpDest -Destination $Wrapper -Force
-        }}
-        Start-Process -FilePath $Wrapper -WorkingDirectory (Split-Path -Parent $Wrapper)
-    }} else {{
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $zip = [System.IO.Compression.ZipFile]::OpenRead($Staged)
-        try {{
-            foreach ($entry in $zip.Entries) {{
-                if (-not $entry.Name) {{ continue }}
-                $rel = $entry.FullName -replace '/', '\\'
-                $dest = Join-Path $RootDir $rel
-                $dir = Split-Path -Parent $dest
-                if (-not (Test-Path -LiteralPath $dir)) {{
-                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
-                }}
-                $tmp = $dest + '.of-upd'
-                $inStream = $entry.Open()
-                try {{
-                    $outStream = [System.IO.File]::Create($tmp)
-                    try {{ $inStream.CopyTo($outStream) }} finally {{ $outStream.Dispose() }}
-                }} finally {{ $inStream.Dispose() }}
-                for ($r = 0; $r -lt 15; $r++) {{
-                    try {{
-                        if (Test-Path -LiteralPath $dest) {{
-                            [System.IO.File]::Replace($tmp, $dest, $null)
-                        }} else {{
-                            [System.IO.File]::Move($tmp, $dest)
-                        }}
-                        break
-                    }} catch {{
-                        Start-Sleep -Milliseconds 250
-                    }}
-                }}
-            }}
-        }} finally {{ $zip.Dispose() }}
-        $exe = Join-Path $RootDir '{EXE_NAME}'
-        Start-Process -FilePath $exe -WorkingDirectory $RootDir
-    }}
-}} finally {{
-    Start-Sleep -Milliseconds 500
-    Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
-}}
-"""
-    ps_path.write_text(script, encoding="utf-8-sig")
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
-    subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(ps_path)],
-        cwd=str(stage_dir),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        close_fds=True,
-        creationflags=flags,
-    )
+    script = stage_dir / "apply_launcher_update.ps1"
+    worker = Path(__file__).with_name(script.name)
+    script.write_text(worker.read_text(encoding="utf-8-sig"), encoding="utf-8-sig")
+    plan = stage_dir / "plan.json"
+    plan.write_text(json.dumps({
+        "root": str(Path(root).resolve()),
+        "pid": int(parent_pid),
+        "wrapper": str(wrapper_path) if wrapper_path else "",
+        "wrapperPayload": staged_file.name if wrapper_path and staged_file.name == EXE_ASSET else "",
+        "checkUi": check_ui,
+    }), encoding="utf-8")
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    log_path = stage_dir.with_suffix(".log")
+    log = log_path.open("wb")
+    try:
+        process = subprocess.Popen(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(script), "-PlanPath", str(plan)],
+            cwd=str(stage_dir),
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            close_fds=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    finally:
+        log.close()
+    ready = stage_dir / "ready"
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if ready.is_file():
+            return process
+        if process.poll() is not None:
+            break
+        time.sleep(0.05)
+    if process.poll() is None:
+        process.terminate()
+    raise ValueError(f"后台更新未就绪，当前登陆器仍可使用。详情见 {log_path}。")
 
 
 def apply_update(root, current_version, parent_pid, form=None, *, spawn=True):
@@ -306,15 +300,20 @@ def apply_update(root, current_version, parent_pid, form=None, *, spawn=True):
     if actual_sha != expected_sha:
         raise ValueError("下载的更新包 SHA-256 校验不匹配，已中止更新。")
 
-    if not use_wrapper:
-        _verify_zip_manifest(payload)
-
     stage_dir = Path(tempfile.mkdtemp(prefix="ofsf-update-"))
     staged_file = stage_dir / asset_name
-    staged_file.write_bytes(payload)
+    try:
+        package_dir = stage_dir / "package" if spawn else None
+        if package_dir is not None:
+            package_dir.mkdir()
+        _verify_zip_manifest(payload, package_dir)
+        staged_file.write_bytes(payload)
+    except Exception:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
 
     if spawn:
-        _spawn_updater_ps(root, parent_pid, staged_file, "wrapper" if use_wrapper else "zip", wrapper)
+        _spawn_updater_ps(root, parent_pid, staged_file, wrapper)
 
     return {
         "ok": True,
