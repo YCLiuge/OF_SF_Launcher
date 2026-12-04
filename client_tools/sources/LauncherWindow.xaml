@@ -259,6 +259,12 @@
               <Ellipse x:Name="ProbeDot" Width="7" Height="7" Fill="#A5B3AB" Margin="0,0,6,0" VerticalAlignment="Center"/>
               <TextBlock x:Name="ProbeText" Text="等待输入地址" Foreground="#4A6357" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
+            <DockPanel x:Name="RealmLines" Visibility="Collapsed" Margin="0,8,0,0">
+              <Button x:Name="RefreshRealmLines" DockPanel.Dock="Right" Content="重测" Margin="7,0,0,0" AutomationProperties.Name="重新测量区服线路延迟"/>
+              <Button x:Name="FastestRealmLine" DockPanel.Dock="Right" Content="选最快" Margin="7,0,0,0" AutomationProperties.Name="选择最低延迟线路"/>
+              <TextBlock DockPanel.Dock="Left" Text="区服线路" FontSize="12" Foreground="#4A6357" Margin="0,0,7,0" VerticalAlignment="Center"/>
+              <ComboBox x:Name="RealmLinePicker" MinHeight="34" MaxDropDownHeight="285" AutomationProperties.Name="选择区服线路"/>
+            </DockPanel>
             </StackPanel></Border>
             <Border Background="#E4ECE7" CornerRadius="8" Padding="3">
               <UniformGrid Rows="1"><Button x:Name="LoginTab" Content="登录" Style="{StaticResource TabButton}"/><Button x:Name="RegisterTab" Content="注册" Style="{StaticResource TabButton}"/></UniformGrid>

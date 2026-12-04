@@ -535,6 +535,8 @@ def start_server(form=None):
     env = dict(os.environ)
     for k in (
         "OF_HTTP_HOSTS",
+        "OF_PLAYER_PUBLIC_PORTS",
+        "OF_PLAYER_PUBLIC_ENDPOINTS",
         "OF_ADMIN_TOKEN",
         "OF_DISPATCH_URL",
         "OF_QUICKSDK_VERIFY_URL",

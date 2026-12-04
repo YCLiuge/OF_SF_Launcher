@@ -52,6 +52,7 @@ namespace OfSfPlayer {
             if(Address=="")throw new IOException("请填写服主提供的服务器 IP 或域名。");
             if(!force&&connection!=null&&verifiedInput==Address)return;
             var input=new Data{{"address",Address},{"caFile",renew?"":caOverride},{"renew",renew},{"inspectCatalog",inspectCatalog}};
+            if(expectedRealmLine!=null)input["expectedLine"]=expectedRealmLine;
             Status("正在验证区服证书和账号服务…");
             var result=await Json("player_connection.py",input);
             if(Get(result,"code")=="fingerprint_required"){
@@ -69,6 +70,9 @@ namespace OfSfPlayer {
             if(!box.Items.Contains(display))box.Items.Add(display);
             normalizingEndpoint=true;
             try{if(box.Text!=display)box.Text=display;}finally{normalizingEndpoint=false;}
+            object updatedLine;
+            if(expectedRealmLine!=null&&result.TryGetValue("lineProof",out updatedLine)&&updatedLine is Data)
+                expectedRealmLine=(Data)updatedLine;
             verifiedInput=Address;caOverride=Get(result,"caFile");connection=result;
             var probe=pendingProbe;pendingProbe=null;
             if(probe!=null)probe.Cancel();
@@ -77,9 +81,13 @@ namespace OfSfPlayer {
         }
         Data Config(){
             var mode=(ComboBoxItem)C<ComboBox>("DisplayMode").SelectedItem;
-            return new Data{{"source",TextOf("Source")},{"base",TextOf("Work")},{"publicTls",Get(connection,"publicTls")},
-                            {"caFile",Get(connection,"caFile")},{"display",(string)mode.Tag},
-                            {"autoUpdate",C<CheckBox>("AutoUpdate").IsChecked==true}};
+            var ca=Get(connection,"caFile");
+            var activeCa=Get(connection,"connectionCaFile");
+            var config=new Data{{"source",TextOf("Source")},{"base",TextOf("Work")},{"publicTls",Get(connection,"publicTls")},
+                                {"caFile",activeCa==""?ca:activeCa},{"savedCaFile",ca},{"display",(string)mode.Tag},
+                                {"autoUpdate",C<CheckBox>("AutoUpdate").IsChecked==true}};
+            if(connection!=null&&expectedRealmLine!=null)config["lineProof"]=expectedRealmLine;
+            return config;
         }
         async Task<Data> Api(string action,Data data){
             data["server"]=Config();data["action"]=action;
@@ -442,6 +450,7 @@ namespace OfSfPlayer {
             bool resetMode=registering||changingPassword;
             SetPasswordMode(false);
             SetMode(false,true);
+            ClearRealmLines();
             var box=C<ComboBox>("Endpoint");
             normalizingEndpoint=true;
             try{

@@ -1,13 +1,13 @@
 using System.Reflection;
 
 #if OF_SF_EXPERIMENTAL
-[assembly: AssemblyVersion("1.1.12.22")]
-[assembly: AssemblyFileVersion("1.1.12.22")]
-[assembly: AssemblyInformationalVersion("1.1.12-r22-experimental")]
+[assembly: AssemblyVersion("1.1.12.23")]
+[assembly: AssemblyFileVersion("1.1.12.23")]
+[assembly: AssemblyInformationalVersion("1.1.12-r23-experimental")]
 #else
-[assembly: AssemblyVersion("1.1.12.22")]
-[assembly: AssemblyFileVersion("1.1.12.22")]
-[assembly: AssemblyInformationalVersion("1.1.12-r22")]
+[assembly: AssemblyVersion("1.1.12.23")]
+[assembly: AssemblyFileVersion("1.1.12.23")]
+[assembly: AssemblyInformationalVersion("1.1.12-r23")]
 #endif
 
 internal static class BuildChannel {

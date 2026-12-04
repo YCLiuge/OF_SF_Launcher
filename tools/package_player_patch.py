@@ -62,8 +62,14 @@ def bundled_gateway_entries(repo, checkout, server_name, temp):
     for name in BUNDLED_GATEWAY_MODULES:
         source = checkout / relative_app / name
         (staged / relative_app / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    lines_patch = repo / "server_patch" / "public-lines.patch"
+    apply = ["git", "apply", "--no-index", "--whitespace=error"]
+    already_applied = subprocess.run([*apply, "--reverse", "--check", str(lines_patch)],
+                                     cwd=staged, capture_output=True).returncode == 0
+    if not already_applied:
+        subprocess.run([*apply, str(lines_patch)], cwd=staged, check=True)
     patch = repo / "server_patch" / "launcher-gateway.patch"
-    subprocess.run(["git", "apply", "--no-index", "--whitespace=error", str(patch)], cwd=staged, check=True)
+    subprocess.run([*apply, str(patch)], cwd=staged, check=True)
     entries = {(relative_app / name).as_posix(): (staged / relative_app / name, None) for name in BUNDLED_GATEWAY_MODULES}
     helper = relative_app / "launcher_transport.py"
     entries[helper.as_posix()] = (repo / "server_patch" / helper, None)

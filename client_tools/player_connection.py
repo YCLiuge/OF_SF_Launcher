@@ -1,4 +1,5 @@
 """Verify a selected realm and keep its trust material in this player's profile."""
+from concurrent.futures import Future, wait
 from contextlib import closing
 import hashlib
 import http.client
@@ -10,7 +11,9 @@ import socket
 import ssl
 import sys
 import tempfile
+from threading import Thread
 import time
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"OverField-Server"/"app"))
@@ -30,11 +33,15 @@ def settings(root):
     return stored
 
 
-def remember(root, address, ca):
+def remember(root, address, ca, line=None):
     from prepare_client import save
     saved = settings(root)
     entry = {"publicTls":address, "caFile":ca}
     former = [row for row in saved.get("servers", []) if isinstance(row, dict) and row.get("publicTls") != address]
+    if line is None:
+        saved.pop("lineProof", None)
+    else:
+        entry["lineProof"] = line
     saved.update(entry, servers=[entry, *former[:23]])
     save(root/"player-settings.json", saved)
 
@@ -135,32 +142,155 @@ def selected_ca(root, address, override):
     return str(public_root_path()) if configured_public_root(ca) and not Path(ca).exists() else ca
 
 
+SEED_PROBE_SECONDS = 7
+LINE_PROBE_SECONDS = 3
+MAX_PUBLIC_PORTS = 8
+
+
+def _start_probe(work, *args):
+    result = Future()
+
+    def run():
+        try:
+            result.set_result(work(*args))
+        except Exception as error:
+            result.set_exception(error)
+
+    # Probe is a short-lived CLI. A stalled TLS or DNS operation must not delay its exit.
+    Thread(target=run, daemon=True).start()
+    return result
+
+
+def _probe_region(address, ca, expected_leaf=""):
+    start = time.perf_counter()
+    with PlayerTlsChannels(address, ca).open(18881) as stream:
+        der = stream.getpeercert(binary_form=True)
+        if expected_leaf and fingerprint(der) != expected_leaf:
+            raise ssl.SSLCertVerificationError("线路证书与已核对的入口不一致")
+        with closing(http.client.HTTPConnection("127.0.0.1", 18881)) as client:
+            client.sock = stream
+            client.request("GET", "/local/v1/region", headers={"Connection": "close"})
+            response = client.getresponse()
+            raw = response.read(32769)
+            if len(raw) > 32768:
+                raise ValueError("区服探测响应过大")
+            region = json.loads(raw)
+            if not isinstance(region, dict):
+                raise ValueError("区服探测响应无效")
+            return response.status, region, max(1, round((time.perf_counter() - start) * 1000)), der
+
+
+def _port_group(ports):
+    if not isinstance(ports, list) or not 1 <= len(ports) <= MAX_PUBLIC_PORTS:
+        return frozenset()
+    if any(type(port) is not int or not 1 <= port <= 65535 for port in ports) or len(set(ports)) != len(ports):
+        return frozenset()
+    return frozenset(ports)
+
+
+def _line_group(region):
+    ports = _port_group(region.get("public_ports", []))
+    endpoints = region.get("public_endpoints", [])
+    realm_id = region.get("realm_id", "")
+    if ("public_ports" in region and not ports) or not isinstance(endpoints, list):
+        return None
+    if (ports and endpoints) or not 1 <= len(ports) + len(endpoints) <= MAX_PUBLIC_PORTS or not isinstance(realm_id, str):
+        return None
+    if (realm_id or endpoints) and not re.fullmatch(r"[a-f0-9]{32}", realm_id):
+        return None
+    origins = []
+    for value in endpoints:
+        if not isinstance(value, str) or len(value) > 512 or not value.startswith("https://"):
+            return None
+        try:
+            origins.append(player_address(value))
+        except ValueError:
+            return None
+    if len(set(origins)) != len(origins):
+        return None
+    return {"realmId": realm_id, "ports": sorted(ports), "endpoints": sorted(origins)}
+
+
+def _discover_lines(address, ca, group, latency, leaf):
+    from private_account_api import PRIVATE_REALM
+
+    hostname = urlsplit(address).hostname
+    authority = f"[{hostname}]" if ":" in hostname else hostname
+    alternatives = set(group["endpoints"])
+    alternatives.update(player_address(f"https://{authority}:{port}") for port in group["ports"])
+    alternatives.discard(address)
+    lines = {address: {"publicTls": address, "port": urlsplit(address).port or 443, "latencyMs": latency, "status": "online"}}
+    probes = {}
+    for target in alternatives:
+        lines[target] = {"publicTls": target, "port": urlsplit(target).port or 443, "latencyMs": None, "status": "unavailable"}
+        probes[_start_probe(_probe_region, target, ca, leaf)] = target
+    complete, _ = wait(probes, timeout=LINE_PROBE_SECONDS)
+    for result in complete:
+        try:
+            status, alternate, elapsed, _ = result.result()
+        except (ValueError, OSError, TypeError, http.client.HTTPException, RecursionError):
+            continue
+        if status == 200 and alternate.get("realm") == PRIVATE_REALM and _line_group(alternate) == group:
+            lines[probes[result]].update(latencyMs=elapsed, status="online")
+    return sorted(lines.values(), key=lambda row: (row["port"], row["publicTls"]))
+
+
 def probe(root, form):
-    from private_account_api import PRIVATE_REALM, request
+    from private_account_api import PRIVATE_REALM
+
     address = entered_address(form["address"])
     ca = selected_ca(root, address, form.get("caFile"))
-    def read(anchor):
-        start = time.perf_counter()
-        status, region = request({"publicTls": address, "caFile": anchor}, "GET", "/local/v1/region", max_bytes=32768)
-        elapsed = max(1, round((time.perf_counter() - start) * 1000))
-        if status != 200 or region.get("realm") != PRIVATE_REALM:
-            return {"ok": False, "code": "wrong_realm"}
-        features = region.get("account_features") or []
-        return {"ok": True, "latencyMs": elapsed, "publicTls": address, "caFile": anchor, "nicknameCheck": "nickname_check_v1" in features}
+
+    def read_seed():
+        try:
+            return ca, _probe_region(address, ca)
+        except ssl.SSLCertVerificationError as error:
+            if ca or getattr(error, "verify_code", None) not in (18, 19, 20, 21):
+                raise
+        anchor = str(public_root_path())
+        return anchor, _probe_region(address, anchor)
+
     try:
-        return read(ca)
-    except ssl.SSLCertVerificationError as error:
-        if ca or error.verify_code not in (18, 19, 20, 21):
-            return {"ok": False, "code": "untrusted"}
-    try:
-        return read(str(public_root_path()))
+        anchor, (status, region, elapsed, der) = _start_probe(read_seed).result(timeout=SEED_PROBE_SECONDS)
     except ssl.SSLCertVerificationError:
         return {"ok": False, "code": "untrusted"}
+    if status != 200 or region.get("realm") != PRIVATE_REALM:
+        return {"ok": False, "code": "wrong_realm"}
+    features = region.get("account_features") or []
+    result = {"ok": True, "latencyMs": elapsed, "publicTls": address, "caFile": anchor, "nicknameCheck": "nickname_check_v1" in features}
+    group = _line_group(region)
+    leaf = fingerprint(der)
+    lines = _discover_lines(address, anchor, group, elapsed, leaf) if group else []
+    if lines and (len(lines) > 1 or group["realmId"]):
+        result["lines"] = lines
+        result["publicPorts"] = group["ports"]
+        result["lineProof"] = {**group, "leaf": leaf}
+    return result
+
+
+def save_verified_leaf(der):
+    folder = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "OF_SF" / "Certificates"
+    folder.mkdir(parents=True, exist_ok=True)
+    chosen = folder / ("of-leaf-" + fingerprint(der) + ".pem")
+    with tempfile.NamedTemporaryFile("w", encoding="ascii", dir=folder, delete=False) as out:
+        pending = Path(out.name)
+        out.write(ssl.DER_cert_to_PEM_cert(der))
+    try:
+        os.replace(pending, chosen)
+    finally:
+        pending.unlink(missing_ok=True)
+    return str(chosen)
 
 
 def connect(root, form):
-    from private_account_api import PRIVATE_REALM, request
+    from private_account_api import PRIVATE_REALM
+
     address = entered_address(form["address"])
+    expected = form.get("expectedLine")
+    expected_leaf = expected.get("leaf") if isinstance(expected, dict) else ""
+    line_changed = {"ok": False, "code": "line_group_changed", "message": "所选线路的证书或区服信息已变化，请重新输入可信入口并测速。"}
+    if expected is not None and (not isinstance(expected_leaf, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_leaf)):
+        return line_changed
     existing_ca = selected_ca(root, address, "")
     ca = form.get("caFile") or existing_ca
     renew = form.get("renew") is True and bool(existing_ca) and (PIN_FILE.fullmatch(Path(existing_ca).name) or configured_public_root(existing_ca))
@@ -173,6 +303,8 @@ def connect(root, form):
         with channels.verified_socket():
             pass
     except ssl.SSLCertVerificationError as err:
+        if expected is not None:
+            return line_changed
         if ca:
             return {"ok":False,"code":"trust_changed","message":"此区服与已保存的证书不符。请联系服主核实；证书确已更新时可在设置中重新核对。"}
         if err.verify_code not in (18,19,20,21):
@@ -185,32 +317,41 @@ def connect(root, form):
             if requested and requested != digest:
                 return {"ok":False,"code":"trust_changed","message":"两次连接看到的证书不同。请重新向服主核实。"}
             with tempfile.TemporaryDirectory(prefix="ofsf-cert-") as tmp:
-                leaf = validated_leaf(address, der, Path(tmp))
-                if not requested:
-                    return {"ok":False,"code":"fingerprint_required","fingerprint":digest,"address":address}
-                cert_folder = Path(os.environ.get("LOCALAPPDATA", Path.home()))/"OF_SF"/"Certificates"
-                cert_folder.mkdir(parents=True, exist_ok=True)
-                chosen = cert_folder/leaf.name
-                with tempfile.NamedTemporaryFile("wb", dir=cert_folder, delete=False) as out:
-                    pending = Path(out.name)
-                    out.write(leaf.read_bytes())
-                try:
-                    os.replace(pending,chosen)
-                finally:
-                    pending.unlink(missing_ok=True)
-                ca = str(chosen)
-    config = {"publicTls":address,"caFile":ca}
-    status, region = request(config, "GET", "/local/v1/region", max_bytes=32768)
+                validated_leaf(address, der, Path(tmp))
+            if not requested:
+                return {"ok":False,"code":"fingerprint_required","fingerprint":digest,"address":address}
+            ca = save_verified_leaf(der)
+    try:
+        status, region, _, der = _probe_region(address, ca, expected_leaf)
+    except ssl.SSLCertVerificationError:
+        if expected is not None:
+            return line_changed
+        raise
     if status != 200 or region.get("realm") != PRIVATE_REALM:
         return {"ok":False,"code":"wrong_realm","message":"此端口未提供兼容的 OF_SF 玩家区服。"}
-    remember(root,address,ca)
+    group = _line_group(region)
+    selected_line = None
+    if expected is not None:
+        if not group:
+            return line_changed
+        selected_line = {**group, "leaf": expected_leaf}
+        if group["realmId"]:
+            if group["realmId"] != expected.get("realmId"):
+                return line_changed
+        elif selected_line != expected:
+            return line_changed
+    # Bind the actual account and gameplay TLS streams to the verified line certificate as well.
+    connection_ca = save_verified_leaf(der) if expected is not None else ca
+    remember(root,address,ca,selected_line)
     features=region.get("account_features") or []
     detail = {}
+    if selected_line is not None:
+        detail["lineProof"] = selected_line
     if form.get("inspectCatalog") is True:
         count = inspect_catalog(address, ca)
         if count is not None:
             detail["catalogItems"] = count
-    return {"ok":True, **detail, **config, "bundledPublicCa":configured_public_root(ca), "lookup":"captcha_lookup_v1" in features, "passwordChange":"password_change_v1" in features, "nicknameCheck":"nickname_check_v1" in features}
+    return {"ok":True, **detail, "publicTls":address, "caFile":ca, "connectionCaFile":connection_ca, "bundledPublicCa":configured_public_root(ca), "lookup":"captcha_lookup_v1" in features, "passwordChange":"password_change_v1" in features, "nicknameCheck":"nickname_check_v1" in features}
 
 
 def main():
@@ -227,6 +368,6 @@ if __name__ == "__main__":
         result = main()
     except ssl.SSLCertVerificationError:
         result = {"ok":False,"message":"证书的有效期、域名或信任链不匹配。请向服主核对地址及证书。"}
-    except (ValueError, OSError, KeyError, TypeError):
+    except (ValueError, OSError, KeyError, TypeError, http.client.HTTPException, RecursionError):
         result = {"ok":False,"message":"连接失败。请核对 IP 或域名、端口及服务是否在线。"}
     print(json.dumps(result, ensure_ascii=True))

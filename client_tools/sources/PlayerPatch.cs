@@ -37,6 +37,9 @@ namespace OfSfPlayer {
         string shownRealm="",filledUser="";
         string probedEndpoint="",probedCa="";
         bool probedNicknameCheck,nicknameBlocked;
+        bool updatingRealmLines;
+        string realmLineCa="";
+        Data realmLineProof, expectedRealmLine;
         DateTime playUntil, importUntil;
         CancellationTokenSource pendingProbe, pendingNicknameCheck, pendingUpdateCheck;
 
@@ -106,8 +109,12 @@ namespace OfSfPlayer {
                 }
             };
             C<TextBox>("Nickname").TextChanged+=delegate{QueueNicknameCheck();};
+            C<ComboBox>("RealmLinePicker").SelectionChanged+=delegate{SelectRealmLine();};
+            Click("RefreshRealmLines",()=>QueueProbe(Address));
+            Click("FastestRealmLine",()=>{var picker=C<ComboBox>("RealmLinePicker");if(picker.Items.Count>0&&((ComboBoxItem)picker.Items[0]).IsEnabled)picker.SelectedIndex=0;});
             C<ComboBox>("Endpoint").AddHandler(TextBox.TextChangedEvent,new TextChangedEventHandler(delegate(object sender,TextChangedEventArgs args){
                 if(!normalizingEndpoint){
+                    ClearRealmLines();
                     caOverride="";InvalidateConnection();
                     var edit=args.OriginalSource as TextBox;
                     FillAccount(RealmAccounts.Endpoint(edit==null?Address:edit.Text));
@@ -322,7 +329,8 @@ namespace OfSfPlayer {
         void InitVersionLabels(){
             string ver=CurrentVersion();
             int dash=ver.IndexOf("-r",StringComparison.OrdinalIgnoreCase);
-            C<TextBlock>("HeaderVersion").Text=BuildChannel.Experimental?"r22 实验版":dash>=0?ver.Substring(dash+1):"v"+ver;
+            string label=dash>=0?ver.Substring(dash+1):"v"+ver;
+            C<TextBlock>("HeaderVersion").Text=BuildChannel.Experimental?label.Replace("-experimental"," 实验版"):label;
             C<TextBlock>("CurrentVersionText").Text="v"+ver;
             if(BuildChannel.Experimental){
                 C<CheckBox>("AutoUpdate").Visibility=Visibility.Collapsed;
@@ -391,6 +399,127 @@ namespace OfSfPlayer {
             C<TextBlock>("ProbeText").Text=text;
             C<System.Windows.Shapes.Ellipse>("ProbeDot").Fill=Brush(color);
         }
+        sealed class RealmLine {
+            internal readonly string Address;
+            internal readonly int Port;
+            internal readonly int? Latency;
+            internal RealmLine(string address,int port,int? latency){Address=address;Port=port;Latency=latency;}
+        }
+        void ClearRealmLines(bool keepExpected=false){
+            C<DockPanel>("RealmLines").Visibility=Visibility.Collapsed;
+            updatingRealmLines=true;
+            try{C<ComboBox>("RealmLinePicker").Items.Clear();}finally{updatingRealmLines=false;}
+            realmLineProof=null;
+            if(!keepExpected)expectedRealmLine=null;
+            realmLineCa="";
+        }
+        void ApplyRealmLines(Data result){
+            object rawProof,rawLines;
+            Uri realm;
+            if(!result.TryGetValue("lineProof",out rawProof)||!(rawProof is Data)||
+                !result.TryGetValue("lines",out rawLines)||!(rawLines is IList)||
+                !Uri.TryCreate(probedEndpoint,UriKind.Absolute,out realm)){
+                if(expectedRealmLine==null)ClearRealmLines();
+                return;
+            }
+            var proof=(Data)rawProof;
+            object wirePorts,wireEndpoints;
+            if(!proof.TryGetValue("ports",out wirePorts)||!(wirePorts is IList)||!proof.TryGetValue("endpoints",out wireEndpoints)||!(wireEndpoints is IList))return;
+            if(expectedRealmLine!=null&&!MatchesRealmLine(expectedRealmLine,proof)){
+                ProbeStatus("线路信息已变化，请重新输入入口", "#AF7026");return;
+            }
+            if(((IList)rawLines).Count>9)return;
+            var routes=new List<RealmLine>();
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var value in (IList)rawLines){
+                var row=value as Data;
+                Uri endpoint;int port,latency=0;
+                if(!Uri.TryCreate(Get(row,"publicTls"),UriKind.Absolute,out endpoint)||endpoint.Scheme!="https"||
+                    endpoint.AbsolutePath!="/"||endpoint.Query!=""||endpoint.UserInfo!=""||endpoint.Fragment!=""||
+                    !Int32.TryParse(Get(row,"port"),out port)||port!=endpoint.Port)continue;
+                string origin=endpoint.GetLeftPart(UriPartial.Authority);
+                bool inherited=endpoint.IdnHost==realm.IdnHost&&((IList)wirePorts).Contains(port);
+                if(origin!=realm.GetLeftPart(UriPartial.Authority)&&!inherited&&!((IList)wireEndpoints).Contains(origin))continue;
+                if(!seen.Add(origin))continue;
+                bool online=Get(row,"status")=="online"&&Int32.TryParse(Get(row,"latencyMs"),out latency)&&latency>0;
+                routes.Add(new RealmLine(DisplayAddress(endpoint.GetLeftPart(UriPartial.Authority)),port,online?(int?)latency:null));
+            }
+            if(!seen.Contains(realm.GetLeftPart(UriPartial.Authority)))return;
+            if(expectedRealmLine!=null)expectedRealmLine=proof;
+            if(routes.Count<2){ClearRealmLines(true);return;}
+            realmLineProof=proof;
+            realmLineCa=probedCa;
+            RenderRealmLines(routes,realm);
+        }
+        void RenderRealmLines(List<RealmLine> routes,Uri realm){
+            routes.Sort((left,right)=>{
+                int byDelay=(left.Latency??Int32.MaxValue).CompareTo(right.Latency??Int32.MaxValue);
+                return byDelay!=0?byDelay:left.Port.CompareTo(right.Port);
+            });
+            var picker=C<ComboBox>("RealmLinePicker");
+            updatingRealmLines=true;
+            try{
+                picker.Items.Clear();
+                var current=RealmAccounts.Endpoint(Address);
+                for(int i=0;i<routes.Count;i++){
+                    var line=routes[i];
+                    var description=line.Latency.HasValue?line.Latency.Value+" ms":"不可用";
+                    if(i==0&&line.Latency.HasValue)description+=" · 最低延迟";
+                    var uri=new Uri(line.Address);
+                    string label=String.Equals(uri.IdnHost,realm.IdnHost,StringComparison.OrdinalIgnoreCase)?"端口 "+line.Port:uri.IdnHost+":"+line.Port;
+                    var item=new ComboBoxItem{Content=label+"  ·  "+description,Tag=line,IsEnabled=line.Latency.HasValue,ToolTip=line.Address};
+                    picker.Items.Add(item);
+                    if(RealmAccounts.Endpoint(line.Address)==current)picker.SelectedItem=item;
+                }
+                C<DockPanel>("RealmLines").Visibility=Visibility.Visible;
+            }finally{updatingRealmLines=false;}
+        }
+        void MarkRealmLineUnavailable(string address){
+            if(realmLineProof==null)return;
+            var current=RealmAccounts.Endpoint(address);
+            Uri realm;
+            if(!Uri.TryCreate(current,UriKind.Absolute,out realm))return;
+            var routes=new List<RealmLine>();
+            foreach(ComboBoxItem item in C<ComboBox>("RealmLinePicker").Items){
+                var line=(RealmLine)item.Tag;
+                routes.Add(RealmAccounts.Endpoint(line.Address)==current?new RealmLine(line.Address,line.Port,null):line);
+            }
+            RenderRealmLines(routes,realm);
+        }
+        static bool MatchesRealmLine(Data left,Data right){
+            if(Get(left,"leaf")!=Get(right,"leaf")||Get(left,"realmId")!=Get(right,"realmId"))return false;
+            if(Get(left,"realmId")!="")return true;
+            foreach(string key in new[]{"ports","endpoints"}){
+                object a,b;
+                if(!left.TryGetValue(key,out a)||!right.TryGetValue(key,out b)||!(a is IList)||!(b is IList))return false;
+                var x=(IList)a;var y=(IList)b;
+                if(x.Count!=y.Count)return false;
+                for(int i=0;i<x.Count;i++)if(!Object.Equals(x[i],y[i]))return false;
+            }
+            return true;
+        }
+        void SelectRealmLine(){
+            if(updatingRealmLines||busy||realmLineProof==null)return;
+            var item=C<ComboBox>("RealmLinePicker").SelectedItem as ComboBoxItem;
+            var line=item==null?null:item.Tag as RealmLine;
+            if(line==null||!line.Latency.HasValue||RealmAccounts.Endpoint(line.Address)==RealmAccounts.Endpoint(Address))return;
+            var probe=pendingProbe;pendingProbe=null;
+            if(probe!=null)probe.Cancel();
+            var box=C<ComboBox>("Endpoint");
+            normalizingEndpoint=true;
+            try{
+                if(!box.Items.Contains(line.Address))box.Items.Add(line.Address);
+                box.Text=line.Address;
+            }finally{normalizingEndpoint=false;}
+            expectedRealmLine=realmLineProof;
+            InvalidateConnection();
+            caOverride=realmLineCa;
+            var key=RealmAccounts.Endpoint(line.Address);
+            if(Get(expectedRealmLine,"realmId")==""||TextOf("Username")=="")FillAccount(key);
+            else{shownRealm=key;filledUser=TextOf("Username");}
+            UpdateAccountHeading();
+            ProbeStatus("在线  ·  "+line.Latency.Value+" ms","#178766");
+        }
         async void QueueProbe(string address){
             var previous=pendingProbe;pendingProbe=null;
             if(previous!=null)previous.Cancel();
@@ -404,7 +533,7 @@ namespace OfSfPlayer {
                 ProbeStatus("等待检测","#ACB6A9");
                 await Task.Delay(800,probe.Token);
                 ProbeStatus("正在连接…","#C38C43");
-                probe.CancelAfter(9000);
+                probe.CancelAfter(12000);
                 var payload=new Data{{"address",address},{"caFile",caOverride},{"probe",true}};
                 var raw=await Execute("player_connection.py","",payload,true,probe.Token);
                 probe.Token.ThrowIfCancellationRequested();
@@ -412,13 +541,20 @@ namespace OfSfPlayer {
                 if(Flag(result,"ok")){
                     probedEndpoint=Get(result,"publicTls");probedCa=Get(result,"caFile");probedNicknameCheck=Flag(result,"nicknameCheck");
                     ProbeStatus("在线  ·  "+Get(result,"latencyMs")+" ms","#178766");
+                    ApplyRealmLines(result);
                     if(registering&&TextOf("Nickname")!="")QueueNicknameCheck();
                 }
-                else if(Get(result,"code")=="untrusted")ProbeStatus("区服证书待核对","#AF7026");
-                else if(Get(result,"code")=="wrong_realm")ProbeStatus("此地址未提供 OF_SF 玩家服务","#B05E49");
-                else ProbeStatus("暂时无法连接","#B05E49");
+                else{
+                    MarkRealmLineUnavailable(address);
+                    if(Get(result,"code")=="untrusted")ProbeStatus("区服证书待核对","#AF7026");
+                    else if(Get(result,"code")=="wrong_realm")ProbeStatus("此地址未提供 OF_SF 玩家服务","#B05E49");
+                    else ProbeStatus("暂时无法连接","#B05E49");
+                }
             }catch(Exception){
-                if(pendingProbe==probe&&IsLoaded)ProbeStatus("暂时无法连接","#B05E49");
+                if(pendingProbe==probe&&IsLoaded){
+                    MarkRealmLineUnavailable(address);
+                    ProbeStatus("暂时无法连接","#B05E49");
+                }
             }finally{
                 if(pendingProbe==probe)pendingProbe=null;
                 probe.Dispose();
@@ -511,8 +647,10 @@ namespace OfSfPlayer {
             Caption();
         }
         void RememberSuccess(string secret){
-            accounts.Save(RealmAccounts.Endpoint(DisplayAddress(Get(connection,"publicTls"))),
+            string realm=RealmAccounts.Endpoint(DisplayAddress(Get(connection,"publicTls")));
+            accounts.Save(realm,
                           TextOf("Username"),C<CheckBox>("Remember").IsChecked==true?secret:"");
+            shownRealm=realm;
             filledUser=TextOf("Username");
         }
         static Brush Brush(string color){return (Brush)new BrushConverter().ConvertFromString(color);}
@@ -544,7 +682,11 @@ namespace OfSfPlayer {
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)
                     foreach(object obj in (IEnumerable)history){var address=DisplayAddress(Get(obj as Data,"publicTls"));if(address!=""&&!box.Items.Contains(address))box.Items.Add(address);}
                 string current=DisplayAddress(Get(saved,"publicTls"));
-                if(current!=""){if(!box.Items.Contains(current))box.Items.Add(current);box.Text=current;caOverride=Get(saved,"caFile");}
+                if(current!=""){
+                    if(!box.Items.Contains(current))box.Items.Add(current);
+                    box.Text=current;caOverride=Get(saved,"caFile");
+                    object proof;if(saved.TryGetValue("lineProof",out proof))expectedRealmLine=proof as Data;
+                }
             }catch(Exception){Status("无法读取原连接设置，请重新选择区服。");}
             if(TextOf("Source")==""){
                 string selfDir=root.TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);

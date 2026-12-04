@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -90,6 +91,63 @@ class LauncherProbe {
         Console.WriteLine("PASS help on three forms, F1/Escape, preserved input, compact/wide layout and visible actions");
     }
     static string Status(){return UI<TextBlock>("Status").Text;}
+    static Dictionary<string,object> Line(string address,int port,int? latency){
+        return new Dictionary<string,object>{{"publicTls",address},{"port",port},{"latencyMs",latency},
+            {"status",latency.HasValue?"online":"unavailable"}};
+    }
+    static void RealmLineSelection(){
+        Assert(!UI<DockPanel>("RealmLines").IsVisible,"old server has no line picker");
+        var endpoint=UI<ComboBox>("Endpoint");
+        string seed=endpoint.Text;
+        var address=new Uri(seed);
+        int fast=address.Port==28443?28444:28443;
+        int offline=address.Port==38443?38444:38443;
+        string selected="https://line.example.invalid:"+fast;
+        var lines=new object[]{Line(seed,address.Port,120),Line(selected,fast,23),
+            Line("https://"+address.Host+":"+offline,offline,null),Line("https://example.invalid:28443",28443,1)};
+        var proof=new Dictionary<string,object>{{"ports",new int[0]},{"endpoints",new[]{selected,"https://"+address.Host+":"+offline}},
+            {"realmId",new String('1',32)},{"leaf",new String('a',64)}};
+        var result=new Dictionary<string,object>{{"lineProof",proof},{"lines",lines}};
+        type.GetField("probedEndpoint",P).SetValue(page,seed);
+        type.GetMethod("ApplyRealmLines",P).Invoke(page,new object[]{result});
+        var picker=UI<ComboBox>("RealmLinePicker");
+        Assert(UI<DockPanel>("RealmLines").IsVisible&&picker.Items.Count==3&&picker.SelectedIndex==1,"lines listed without switching the current entry");
+        Assert(((ComboBoxItem)picker.Items[0]).Content.ToString().Contains("23 ms")&&
+               ((ComboBoxItem)picker.Items[0]).Content.ToString().Contains("最低延迟")&&
+               !((ComboBoxItem)picker.Items[2]).IsEnabled,"fastest line first, unavailable line disabled");
+        UI<TextBox>("Username").Text="typed-line-account";
+        UI<PasswordBox>("Secret").Password="typed-only-test-password";
+        Click("FastestRealmLine");
+        Assert(endpoint.Text==selected&&UI<TextBox>("Username").Text=="typed-line-account"&&
+               UI<PasswordBox>("Secret").Password=="typed-only-test-password", "explicitly choosing a line keeps the typed account");
+        Assert(Object.ReferenceEquals(type.GetField("expectedRealmLine",P).GetValue(page),proof),
+               "selected line requires fresh verification of its advertised group");
+        type.GetField("probedEndpoint",P).SetValue(page,selected);
+        result["lineProof"]=new Dictionary<string,object>(proof){{"unexpected",true}};
+        ((Dictionary<string,object>)result["lineProof"])["realmId"]=new String('2',32);
+        type.GetMethod("ApplyRealmLines",P).Invoke(page,new object[]{result});
+        Assert(Object.ReferenceEquals(type.GetField("expectedRealmLine",P).GetValue(page),proof),"refresh cannot change selected realm identity");
+        var changedRoutes=new Dictionary<string,object>(proof);
+        changedRoutes["endpoints"]=new[]{seed,selected};
+        result["lineProof"]=changedRoutes;
+        type.GetMethod("ApplyRealmLines",P).Invoke(page,new object[]{result});
+        Assert(picker.Items.Count==2&&Object.ReferenceEquals(type.GetField("expectedRealmLine",P).GetValue(page),changedRoutes),
+               "refresh accepts updated endpoints from the same realm certificate");
+        type.GetMethod("MarkRealmLineUnavailable",P).Invoke(page,new object[]{selected});
+        Assert(endpoint.Text==selected&&((ComboBoxItem)picker.Items[0]).Content.ToString().Contains("120 ms")&&
+               !((ComboBoxItem)picker.SelectedItem).IsEnabled,"refresh disables a lost line without switching the current entry");
+        Click("FastestRealmLine");
+        Assert(endpoint.Text==seed,"fastest can return to the available seed after a line goes offline");
+        UI<TextBox>("Username").Text="another-account";
+        Assert(UI<PasswordBox>("Secret").Password=="","changing the account clears the previous account password after switching lines");
+        endpoint.Text=selected;
+        Pump();
+        Assert(!UI<DockPanel>("RealmLines").IsVisible&&type.GetField("expectedRealmLine",P).GetValue(page)==null,
+               "manual change clears previously discovered lines");
+        endpoint.Text=seed;
+        Pump();
+        Console.WriteLine("PASS actual WPF line display, latency order, explicit selection and verification scope");
+    }
     static void OfflinePreferences(string memoryKey){
         var address=UI<ComboBox>("Endpoint");
         var source=UI<TextBox>("Source");
@@ -188,6 +246,7 @@ class LauncherProbe {
             var probeDeadline=DateTime.UtcNow.AddSeconds(12);
             while(!UI<TextBlock>("ProbeText").Text.StartsWith("在线") && DateTime.UtcNow<probeDeadline)Pump();
             Assert(UI<TextBlock>("ProbeText").Text.EndsWith(" ms"),"verified endpoint status and latency: "+UI<TextBlock>("ProbeText").Text);
+            RealmLineSelection();
             var endpoint=UI<ComboBox>("Endpoint");string savedEndpoint=endpoint.Text;
             endpoint.Text="http://wrong";Pump();
             Assert(UI<TextBlock>("ProbeText").Text.Contains("有效"),"invalid address clears previous result");

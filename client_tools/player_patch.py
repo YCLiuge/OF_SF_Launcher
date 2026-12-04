@@ -482,6 +482,12 @@ def main():
         if not ca.is_file() or ca.stat().st_size > 1024 * 1024:
             raise ValueError("请选择服主提供的有效 PEM/CRT 证书文件。")
         ca_file = str(ca)
+    saved_ca = data.get("savedCaFile", ca_file)
+    if saved_ca:
+        saved = Path(saved_ca).resolve()
+        if not saved.is_file() or saved.stat().st_size > 1024 * 1024:
+            raise ValueError("请选择服主提供的有效 PEM/CRT 证书文件。")
+        saved_ca = str(saved)
     old_home = Path(prefs.get("home", str(home))).resolve()
     if old_home != home and (old_home / "Client").is_dir():
         raise ValueError("更换副本存放位置前，请先点击「清除本机游戏副本」回收旧目录。")
@@ -492,14 +498,16 @@ def main():
         "base": str(data.get("base", "")),
         "home": str(home),
         "publicTls": address,
-        "caFile": ca_file,
+        "caFile": saved_ca,
         "display": display,
         "channelLogin": enabled,
         "channelLoginManual": False,
         "autoUpdate": bool(data.get("autoUpdate", prefs.get("autoUpdate", True))),
     }
     rows = [row for row in prefs.get("servers", []) if row.get("publicTls") != address]
-    record["servers"] = [{"publicTls": address, "caFile": ca_file}, *rows[:23]]
+    record["servers"] = [{"publicTls": address, "caFile": saved_ca}, *rows[:23]]
+    if isinstance(data.get("lineProof"), dict):
+        record["lineProof"] = data["lineProof"]
     if args.action == "save":
         save(ROOT / PREFS, record)
         print("设置已保存。")
@@ -533,7 +541,7 @@ def main():
             % (result["sharedBytes"] / 2**30, result["privateBytes"] / 2**30)
         )
     else:
-        launch(home, record, data["account"], args.action == "relaunch")
+        launch(home, {**record, "caFile": ca_file}, data["account"], args.action == "relaunch")
 
 
 if __name__ == "__main__":

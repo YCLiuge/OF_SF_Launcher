@@ -1,4 +1,5 @@
 """Exercise the shipped WPF controls and player trust path against isolated local test realms."""
+from contextlib import ExitStack, contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import itertools
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 from threading import Thread
+import time
 from unittest.mock import patch
 
 
@@ -37,10 +39,9 @@ def trust_cases(root, temp, address, certificate):
         before = (scratch/"player-settings.json").read_bytes()
         observed = probe(scratch, {"address":address})
         assert observed["ok"] and observed["latencyMs"] > 0 and observed["nicknameCheck"] is True
-        with patch("private_account_api.request",return_value=(200, {"realm":"another-service"})) as check:
+        with patch("player_connection._probe_region", return_value=(200, {"realm":"another-service"}, 1, b"")) as check:
             assert probe(scratch, {"address":address}) == {"ok":False, "code":"wrong_realm"}
-            params, method, route = check.call_args.args
-            assert set(params) == {"publicTls","caFile"} and method == "GET" and route == "/local/v1/region"
+            check.assert_called_once_with(address, result["caFile"])
         assert (scratch/"player-settings.json").read_bytes() == before
         from player_connection import inspect_catalog
         with patch("player_connection.inspect_catalog", side_effect=AssertionError("Ordinary login read the catalog")):
@@ -67,6 +68,159 @@ def trust_cases(root, temp, address, certificate):
             except ValueError: pass
             else: raise AssertionError("Changed bundled root accepted")
     print("PASS system and bundled public roots, empty trust store, private CA confirmation, existing pins and wrong hostname",flush=True)
+
+
+def line_probe_cases(temp, certificate, key, untrusted_certificate, untrusted_key):
+    from player_connection import connect, probe
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def handle(self):
+            if self.rfile.readline(64) == b"OF-SF/1 ACCOUNT\n":
+                super().handle()
+
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            self.server.requests.append((self.command, self.path, dict(self.headers.items())))
+            return True
+
+        def do_GET(self):
+            time.sleep(self.server.delay)
+            doc = {"realm": "overfield-local-v1", "account_features": ["nickname_check_v1"]}
+            if self.server.ports is not None:
+                doc["public_ports"] = self.server.ports
+            doc.update(self.server.metadata)
+            data = json.dumps(doc).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    @contextmanager
+    def endpoint(cert, tls_key, delay=0):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, tls_key)
+        with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as server:
+            server.delay = delay
+            server.ports = None
+            server.metadata = {}
+            server.requests = []
+            server.test_context = context
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+            thread.start()
+            try:
+                yield server
+            finally:
+                server.shutdown()
+                thread.join(5)
+
+    profile = temp / "line-probe-profile"
+    profile.mkdir()
+    config = profile / "player-settings.json"
+    config.write_bytes(b'{"servers": []}\n')
+    with ExitStack() as stack:
+        source = stack.enter_context(endpoint(certificate, key, delay=1.4))
+        fast = stack.enter_context(endpoint(certificate, key))
+        unrelated = stack.enter_context(endpoint(certificate, key))
+        untrusted = stack.enter_context(endpoint(untrusted_certificate, untrusted_key))
+        offline = stack.enter_context(socket.socket())
+        offline.bind(("127.0.0.1", 0))
+        ports = [source.server_port, fast.server_port, unrelated.server_port, untrusted.server_port, offline.getsockname()[1]]
+        source.ports = ports
+        fast.ports = list(reversed(ports))
+        unrelated.ports = [source.server_port, unrelated.server_port]
+        untrusted.ports = ports
+
+        address = f"https://localhost:{source.server_port}"
+        form = {"address": address, "caFile": str(certificate), "password": "fixture-unused-password"}
+        result = probe(profile, form)
+        assert result["ok"] and result["nicknameCheck"] and result["publicTls"] == address, result
+        assert result["publicPorts"] == sorted(ports), result
+        assert [line["port"] for line in result["lines"]] == sorted(ports), result
+        lines = {line["port"]: line for line in result["lines"]}
+        assert all(line["publicTls"] == f"https://localhost:{port}" for port, line in lines.items()), lines
+        assert {port for port, line in lines.items() if line["status"] == "online"} == {source.server_port, fast.server_port}, lines
+        assert all(lines[port]["status"] == "unavailable" and lines[port].get("latencyMs") is None for port in ports[2:]), lines
+        assert result["latencyMs"] == lines[source.server_port]["latencyMs"] >= 1300, lines
+        assert 0 < lines[fast.server_port]["latencyMs"] < lines[source.server_port]["latencyMs"], lines
+        assert not untrusted.requests
+        assert len(fast.requests) == len(unrelated.requests) == 1
+
+        source.delay = 0
+        for metadata in (None, [], [source.server_port], [fast.server_port, True], [fast.server_port] * 2,
+                         [fast.server_port, 65536], [fast.server_port, *range(20000, 20008)]):
+            source.ports = metadata
+            old = probe(profile, form)
+            assert old["ok"] and set(old) == {"ok", "latencyMs", "publicTls", "caFile", "nicknameCheck"}, old
+        assert len(fast.requests) == len(unrelated.requests) == 1
+
+        source.ports = fast.ports = [fast.server_port]
+        outside_group = probe(profile, form)
+        assert outside_group["publicPorts"] == [fast.server_port], outside_group
+        assert {line["port"] for line in outside_group["lines"] if line["status"] == "online"} == {source.server_port, fast.server_port}, outside_group
+
+        moved = connect(profile, {**form, "address": f"https://localhost:{unrelated.server_port}",
+                                  "expectedLine": result["lineProof"]})
+        assert moved["ok"] is False and moved["code"] == "line_group_changed", moved
+        for method, route, headers in source.requests + fast.requests + unrelated.requests:
+            assert (method, route) == ("GET", "/local/v1/region")
+            assert not {field.lower() for field in headers}.intersection({"authorization", "cookie", "proxy-authorization"})
+            assert headers.get("Content-Length", "0") == "0"
+            assert form["password"] not in json.dumps(headers)
+    assert config.read_bytes() == b'{"servers": []}\n'
+
+    # Two different authorities for the same gateway, and a separate realm
+    # whose public metadata deliberately duplicates the selected realm's list.
+    gateway_cert, gateway_key = temp / "lines.pem", temp / "lines.key"
+    subprocess.run(["openssl", "req", "-config", str(temp / "openssl-test.cnf"),
+                    "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1", "-subj", "/CN=localhost",
+                    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-keyout", str(gateway_key), "-out", str(gateway_cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with ExitStack() as stack:
+        origin = stack.enter_context(endpoint(gateway_cert, gateway_key, delay=1.2))
+        fast = stack.enter_context(endpoint(gateway_cert, gateway_key))
+        other_realm = stack.enter_context(endpoint(gateway_cert, gateway_key))
+        seed = f"https://localhost:{origin.server_port}"
+        alternate = f"https://127.0.0.1:{fast.server_port}"
+        impostor = f"https://localhost:{other_realm.server_port}"
+        group = {"realm_id": "1" * 32, "public_endpoints": [seed, alternate, impostor]}
+        origin.metadata = fast.metadata = group
+        other_realm.metadata = {**group, "realm_id": "2" * 32}
+        form = {"address": seed, "caFile": str(gateway_cert)}
+        found = probe(profile, form)
+        lines = {line["publicTls"]: line for line in found["lines"]}
+        assert lines[alternate]["latencyMs"] < lines[seed]["latencyMs"]
+        assert lines[impostor]["status"] == "unavailable"
+        from_alternate = probe(profile, {**form, "address": alternate})
+        assert from_alternate["lineProof"] == found["lineProof"]
+        assert {line["publicTls"] for line in from_alternate["lines"] if line["status"] == "online"} == {seed, alternate}
+        selected = {**form, "address": alternate, "expectedLine": found["lineProof"]}
+        with patch.dict(os.environ, LOCALAPPDATA=str(temp / "line-certificate-profile")):
+            verified = connect(profile, selected)
+            assert verified["ok"] and Path(verified["connectionCaFile"]).name.startswith("of-leaf-")
+            assert json.loads(config.read_bytes())["caFile"] == str(gateway_cert)
+            fast.metadata = {**group, "public_endpoints": [seed, alternate]}
+            updated = connect(profile, selected)
+            assert updated["ok"] and updated["lineProof"]["endpoints"] == sorted([seed, alternate])
+            fast.metadata = {**group, "realm_id": "3" * 32}
+            assert connect(profile, selected)["code"] == "line_group_changed"
+            # The actual account transport must keep the verified TLS leaf after the check.
+            from private_account_api import request
+            fast.test_context.load_cert_chain(untrusted_certificate, untrusted_key)
+            previous = len(fast.requests)
+            try:
+                request({"publicTls": alternate, "caFile": verified["connectionCaFile"]}, "POST", "/local/v1/accounts/login", {"password": "fixture-only"})
+            except ssl.SSLCertVerificationError:
+                pass
+            else:
+                raise AssertionError("changed line certificate was allowed to reach account transport")
+            assert len(fast.requests) == previous
+    print("PASS TLS line measurements, cross-host same-realm validation, immutable login trust, and old server schema", flush=True)
 
 
 def compile_probe(root):
@@ -142,6 +296,7 @@ def exercise_window(root,temp,cert,key):
                 assert new["code"]=="fingerprint_required" and new["fingerprint"]!=leaf["fingerprint"]
                 assert connect(rotation,{"address":url,"renew":True,"fingerprint":new["fingerprint"]})["ok"]
                 context.load_cert_chain(cert,key)
+            line_probe_cases(temp, cert, key, second, key2)
             legacy = connect(rotation,{"address":url,"caFile":str(cert),"inspectCatalog":True})
             assert legacy["ok"] and "catalogItems" not in legacy
             binary=compile_probe(root)
