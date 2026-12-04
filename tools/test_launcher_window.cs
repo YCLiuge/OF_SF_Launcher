@@ -90,6 +90,57 @@ class LauncherProbe {
         Console.WriteLine("PASS help on three forms, F1/Escape, preserved input, compact/wide layout and visible actions");
     }
     static string Status(){return UI<TextBlock>("Status").Text;}
+    static void OfflinePreferences(string memoryKey){
+        var address=UI<ComboBox>("Endpoint");
+        var source=UI<TextBox>("Source");
+        string previousAddress=address.Text,previousSource=source.Text;
+        address.Text="";
+        Click("Options");
+        source.Text="";
+        UI<ComboBox>("DisplayMode").SelectedIndex=1;
+        Click("AcceptSettings");Ready();
+        Assert(Status()=="设置已保存。"&&UI<Button>("Primary").IsVisible,"save game preferences without a server: "+Status());
+        var reopened=(Window)Activator.CreateInstance(type,P,null,new object[]{false,false,false,memoryKey},null);
+        try{
+            var root=(FrameworkElement)reopened.Content;
+            Assert(((ComboBox)root.FindName("DisplayMode")).SelectedIndex==1&&((ComboBox)root.FindName("Endpoint")).Text==previousAddress,
+                   "offline settings save keeps the verified realm");
+        }finally{reopened.Close();}
+        address.Text=previousAddress;
+        source.Text=previousSource;
+        Console.WriteLine("PASS launcher preferences save without a reachable server");
+    }
+    static void LocalServerShortcut(string port){
+        if(String.IsNullOrEmpty(port))return;
+        var endpoint=UI<ComboBox>("Endpoint");
+        string previous=endpoint.Text;
+        UI<TextBox>("Username").Text="remote-only-user";
+        UI<PasswordBox>("Secret").Password="remote-only-password";
+        Click("LocalServerBtn");
+        DateTime deadline=DateTime.UtcNow.AddSeconds(15);
+        var start=UI<Button>("StartLocalServer");
+        while(!start.IsEnabled&&DateTime.UtcNow<deadline)Pump();
+        Assert(start.IsEnabled&&start.IsDefault,"local server shortcut ready");
+        UI<TextBox>("ServerPort").Text="123";
+        Click("StartLocalServer");Ready();
+        Assert(Status().Contains("1024")&&endpoint.Text==previous&&start.IsVisible,"invalid port keeps local settings open");
+        UI<TextBox>("ServerPort").Text=port;
+        Click("StartLocalServer");Ready();
+        Assert(endpoint.Text=="https://127.0.0.1:"+port&&UI<Button>("Primary").IsVisible,"one click opens local login: "+Status());
+        Assert(UI<TextBox>("Username").Text==""&&UI<PasswordBox>("Secret").Password==""&&!UI<TextBox>("Nickname").IsVisible,
+               "local launch cannot reuse remote sign-in details");
+        deadline=DateTime.UtcNow.AddSeconds(15);
+        while(!UI<TextBlock>("ProbeText").Text.StartsWith("在线")&&DateTime.UtcNow<deadline)Pump();
+        Assert(UI<TextBlock>("ProbeText").Text.StartsWith("在线"),"local UI trusts the generated CA: "+UI<TextBlock>("ProbeText").Text);
+        Click("LocalServerBtn");
+        deadline=DateTime.UtcNow.AddSeconds(15);
+        var stop=UI<Button>("StopLocalServer");
+        while(!stop.IsEnabled&&DateTime.UtcNow<deadline)Pump();
+        Assert(stop.IsEnabled&&UI<Button>("CopyServerInvite").IsEnabled,"running server management available");
+        Click("StopLocalServer");Ready();
+        Assert(Status().Contains("停止")&&!stop.IsEnabled&&UI<TextBox>("ServerPort").Text==port,"stop server and keep its port: "+Status());
+        Console.WriteLine("PASS actual WPF one-click local bootstrap, account isolation, trusted gateway, and stop");
+    }
     static void NativeChannelSettings(string dir){
         var source=UI<TextBox>("Source");
         Assert(UI<TextBlock>("ChannelBadgeText").Text=="TapTap · 区服直连","legacy off setting uses TapTap realm login");
@@ -236,6 +287,8 @@ class LauncherProbe {
             Assert(Status().Contains("账号已注册")&&!Status().Contains("已创建"),"duplicate registration with different nickname");
             Console.WriteLine("PASS two TLS realms, DPAPI opt-in, saved username only, password rotation and immediate removal");
             Console.WriteLine("PASS actual WPF login/register modes, retained connection, verified TLS, CAPTCHA with wrong answer/refresh, account lookup/proof registration and login, native backup picker");
+            OfflinePreferences(memoryKey);
+            LocalServerShortcut(Environment.GetEnvironmentVariable("OF_TEST_UI_LOCAL_PORT"));
             return 0;
         }catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
         finally{if(page.IsVisible)page.Close();app.Shutdown();if(!play)Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(memoryKey,false);}

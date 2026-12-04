@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import socket
 import subprocess
@@ -25,6 +26,7 @@ from native_launch import (
 )
 from player_tls_channels import player_address
 from prepare_client import MANIFEST_DIR, RecognizedChannelError, installed_source, record_for_build, save, short_text
+from windows_paths import dos_device, remove_exact_dos_mapping
 
 STAMP = ".of-player-patch.json"
 PREFS = "player-settings.json"
@@ -72,6 +74,10 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
+def run_name(root):
+    return RUN_NAME + "-experimental" if read(root / STAMP, {}).get("channel") == "experimental" else RUN_NAME
+
+
 def choose_home(root, source, base):
     root = Path(root).resolve()
     source = Path(source).resolve()
@@ -82,7 +88,7 @@ def choose_home(root, source, base):
         base = Path(base).resolve()
         if not base.is_dir():
             raise ValueError("所选副本存放目录不存在，请重新选择。")
-        home = base / RUN_NAME
+        home = base / run_name(root)
         if (
             base == root
             and root.stat().st_dev == source.stat().st_dev
@@ -91,7 +97,7 @@ def choose_home(root, source, base):
         ):
             home = root
     elif root == source or source.is_relative_to(root):
-        home = root / RUN_NAME
+        home = root / run_name(root)
     else:
         home = root
     if home == source or source.is_relative_to(home) or home.is_relative_to(data_dir):
@@ -100,7 +106,8 @@ def choose_home(root, source, base):
         raise ValueError("请在「副本存放位置」选择与原游戏位于同一磁盘分区的文件夹，以便硬链接复用游戏资源。")
     regular_root(home)
     if home.exists() and home != root:
-        if not (home / STAMP).is_file() or read(home / STAMP, {}).get("product") != "OF_SF-Player-1.1.12":
+        stamp = read(home / STAMP, {})
+        if stamp.get("product") != "OF_SF-Player-1.1.12" or run_name(home) != run_name(root):
             raise ValueError("所选目录中已存在其他同名文件夹，请更换副本存放位置。")
     return home
 
@@ -181,7 +188,7 @@ def stop_gateway(home):
         stop_owned(home / "OverField-Server", marker.parent, marker, data)
 
 
-def watcher(home, pid, drive=None):
+def watcher(home, pid):
     while (
         (home / ".launcher.pid").is_file()
         and (home / ".launcher.pid").read_text().strip() == str(pid)
@@ -194,62 +201,54 @@ def watcher(home, pid, drive=None):
                 stopped = not is_running(home)
                 if stopped:
                     stop_gateway(home)
-            if stopped:
-                remove_subst(drive)
             return
         except (ValueError, OSError):
             time.sleep(1)
 
 
-def remove_subst(drive):
-    """Remove only the temporary drive this launcher created for an ASCII path."""
-    if not drive:
-        return
-    try:
-        subprocess.run(["subst", drive, "/D"], check=False, creationflags=subprocess.CREATE_NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-
-def _is_subst_drive(drive):
+def repair_legacy_drives(root, prefs):
+    """Unmap only old ASCII aliases belonging to idle OF_SF workspaces."""
     if os.name != "nt":
-        return False
-    import ctypes
-
-    buf = ctypes.create_unicode_buffer(1024)
-    if not ctypes.windll.kernel32.QueryDosDeviceW(drive, buf, len(buf)):
-        return False
-    return buf.value.startswith("\\??\\")
-
-
-def ascii_home(home):
-    """MelonLoader's native host cannot open UnityPlayer.dll under a non-ASCII path."""
-    home = Path(home).absolute()
-    if str(home).isascii():
-        return home, None
-    resolved = home.resolve()
-    for letter in "ZYXWVUTSRQPONMLKJIHGFEDC":
-        drive = letter + ":"
-        root = Path(drive + "/")
-        if root.exists():
+        return []
+    root = root.resolve()
+    allowed = {root, root / run_name(root)}
+    if isinstance(prefs.get("base"), str) and prefs["base"]:
+        base = Path(prefs["base"])
+        if base.is_absolute():
             try:
-                if (
-                    _is_subst_drive(drive)
-                    and root.resolve() == resolved
-                    and ((root / STAMP).is_file() or (root / "Client/launcher.exe").is_file())
-                ):
-                    return root, drive
+                allowed.add(base.resolve() / run_name(root))
             except OSError:
                 pass
+    removed = []
+    for letter in "ZYXWVUTSRQPONMLKJIHGFEDC":
+        drive = letter + ":"
+        raw = dos_device(drive)
+        if not raw.startswith("\\??\\") or not re.match(r"^[A-Za-z]:\\.+", raw[4:]) or raw[4:].isascii():
+            continue
+        target = Path(raw[4:])
+        if not dos_device(target.drive).startswith("\\Device\\HarddiskVolume"):
             continue
         try:
-            subprocess.run(["subst", drive, str(home)], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        except (OSError, subprocess.SubprocessError):
+            regular_root(target)
+            target = target.resolve(strict=True)
+            known_root(target)
+            work = read(target / WORK_STAMP, {})
+            if work.get("product") != RUN_NAME or not re.fullmatch(r"[a-f0-9]{32}", work.get("instance", "")):
+                continue
+            with changing(target):
+                if dos_device(drive) != raw or is_running(target, conservative=True):
+                    continue
+                if target not in allowed:
+                    # A relocated installation is eligible only if its old gateway recorded this exact drive.
+                    state = read(target / "State/frontend.json", {}).get("state", "")
+                    if not re.fullmatch(re.escape(drive) + r"\\State\\(?:realm|remote-[a-f0-9]{20})", state, re.IGNORECASE):
+                        continue
+                stop_gateway(target)
+                if dos_device(drive) == raw and remove_exact_dos_mapping(drive, raw):
+                    removed.append(drive)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             continue
-        if (root / STAMP).is_file() or (root / "Client/launcher.exe").is_file():
-            return root, drive
-        remove_subst(drive)
-    raise ValueError("副本路径含中文字符且无法映射临时盘符，请将登陆器移至纯英文路径后重试。")
+    return removed
 
 
 def channel_login_ready(home):
@@ -264,10 +263,7 @@ def channel_login_ready(home):
 def launch(home, prefs, account, relaunch=False):
     source = prefs.get("source") or ""
     private_channel = requires_direct_login(verify_channel_source(source))
-    real_home = Path(home).absolute()
-    client_dir = real_home / "Client"
-    melon_loaded = (client_dir / "version.dll").is_file()
-    home, drive = ascii_home(real_home) if (private_channel or melon_loaded) else (real_home, None)
+    home = Path(home).absolute()
     ports = endpoints(home)
     url = "http://127.0.0.1:" + str(ports["http"])
     python = home / "OverField-Server/runtime-win64/python.exe"
@@ -316,11 +312,9 @@ def launch(home, prefs, account, relaunch=False):
             pass
         if running:
             pid = (home / ".launcher.pid").read_text().strip()
-            watch_root = real_home.resolve()
+            watch_root = home.resolve()
             watch_py = watch_root / "OverField-Server/runtime-win64/python.exe"
             watch = [str(watch_py), "-B", str(watch_root / "client_tools/player_patch.py"), "watch", "--pid", pid]
-            if drive:
-                watch.extend(["--drive", drive])
             subprocess.Popen(
                 watch,
                 cwd=watch_root,
@@ -336,8 +330,6 @@ def launch(home, prefs, account, relaunch=False):
                     stop_gateway(home)
             except (ValueError, OSError, subprocess.SubprocessError):
                 pass
-            finally:
-                remove_subst(drive)
 
 
 def remove_workspace_tree(dest):
@@ -405,17 +397,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "action",
-        choices=("inspect", "check-launch", "prepare", "prepare-launch", "save", "launch", "relaunch", "uninstall", "watch"),
+        choices=("inspect", "check-launch", "prepare", "prepare-launch", "save", "save-preferences", "launch", "relaunch", "uninstall", "watch", "repair-drives"),
     )
     parser.add_argument("--pid", type=int)
     parser.add_argument("--drive")
     args = parser.parse_args()
     known_root(ROOT)
     if args.action == "watch":
-        watcher(ROOT, args.pid, args.drive)
+        watcher(ROOT, args.pid)
+        repair_legacy_drives(ROOT, read(ROOT / PREFS, {}))
         return
     data = json.loads(sys.stdin.buffer.read(24577))
     prefs = read(ROOT / PREFS, {})
+    if args.action == "repair-drives":
+        print(json.dumps({"ok": True, "removed": repair_legacy_drives(ROOT, prefs)}))
+        return
+    if args.action in ("prepare-launch", "launch", "relaunch", "uninstall"):
+        repair_legacy_drives(ROOT, prefs)
     if args.action in ("inspect", "check-launch"):
         selected = data.get("source")
         if not isinstance(selected, str) or not selected.strip():
@@ -445,15 +443,34 @@ def main():
         return
     if args.action == "uninstall":
         home = Path(prefs.get("home", str(ROOT))).resolve()
-        allowed = {ROOT.resolve(), (ROOT / RUN_NAME).resolve()}
+        allowed = {ROOT.resolve(), (ROOT / run_name(ROOT)).resolve()}
         if prefs.get("base"):
-            allowed.add((Path(prefs["base"]).resolve() / RUN_NAME).resolve())
+            allowed.add((Path(prefs["base"]).resolve() / run_name(ROOT)).resolve())
         if home not in allowed:
             raise ValueError("副本存放位置与已保存的设置不一致。")
         if home.exists() and (home / STAMP).is_file():
             uninstall(home)
         (ROOT / PREFS).unlink(missing_ok=True)
         print("已停止本机连接服务并清除隔离副本与连接设置，原版游戏与服务器存档不受影响。")
+        return
+    if args.action == "save-preferences":
+        display = data.get("display", "game")
+        display_arguments(display)
+        prefs.update(display=display, autoUpdate=bool(data.get("autoUpdate", True)))
+        selected = data.get("source", "").strip()
+        if selected:
+            source = installed_source(selected)
+            enabled = requires_direct_login(verify_channel_source(source))
+            base = data.get("base", "")
+            home = choose_home(ROOT, source, base)
+            old_home = Path(prefs.get("home", str(home))).resolve()
+            if old_home != home and (old_home / "Client").is_dir():
+                raise ValueError("更换副本存放位置前，请先点击「清除本机游戏副本」回收旧目录。")
+            prefs.update(source=str(source), base=base, home=str(home), channelLogin=enabled, channelLoginManual=False)
+        else:
+            prefs["source"] = ""
+        save(ROOT / PREFS, prefs)
+        print("设置已保存。")
         return
     source = installed_source(data["source"])
     enabled = requires_direct_login(verify_channel_source(source))

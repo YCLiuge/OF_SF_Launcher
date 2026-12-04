@@ -22,7 +22,9 @@ namespace OfSfPortable {
             string path=Path.Combine(root,Marker);
             if(!File.Exists(path)||new FileInfo(path).Length>1024)return false;
             var doc=Json.Deserialize<Dictionary<string,string>>(File.ReadAllText(path));
-            return doc.ContainsKey("product")&&doc["product"]==Product;
+            string channel;
+            return doc.ContainsKey("product")&&doc["product"]==Product&&
+                (doc.TryGetValue("channel",out channel)&&channel=="experimental")==BuildChannel.Experimental;
         }
         static void CheckOrdinary(string file) {
             if((File.Exists(file)||Directory.Exists(file))&&(File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)
@@ -67,7 +69,7 @@ namespace OfSfPortable {
             CheckOrdinary(root);Directory.CreateDirectory(root);
             string marker=Target(root,Marker),index=Target(root,Index);
             if(Directory.EnumerateFileSystemEntries(root).Any()&&!Owned(root))
-                throw new IOException("同目录已有名为「OF_SF 登陆器」的其他文件夹。请把 EXE 放在另一位置。");
+                throw new IOException("同目录已有其他安装文件夹。请把 EXE 放在另一位置。");
             if(InstalledIsNewer(root))return;
             using(var payload=Assembly.GetExecutingAssembly().GetManifestResourceStream("OF_SF.zip"))
             using(var archive=new ZipArchive(payload,ZipArchiveMode.Read)){
@@ -91,6 +93,7 @@ namespace OfSfPortable {
         }
         static string InstallationFolder(){
             string parent=AppDomain.CurrentDomain.BaseDirectory;
+            if(BuildChannel.Experimental)return Path.Combine(parent,"OF_SF 启动器 (实验版)");
             string standard=Path.GetFullPath(Path.Combine(parent,"OF_SF 登陆器"));
             if(Directory.Exists(standard))return standard;
             if(Owned(parent))throw new IOException("升级已有安装时，请把单文件 EXE 放到原文件夹的上一级再运行，或在此目录完整解压 ZIP。连接和游戏副本会沿用。");

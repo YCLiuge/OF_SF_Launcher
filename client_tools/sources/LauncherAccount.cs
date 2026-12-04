@@ -278,7 +278,7 @@ namespace OfSfPlayer {
             Status("密码已修改，请用新密码重新登录。");
         }
         async void QueueStartupUpdateCheck(){
-            if(demo||C<CheckBox>("AutoUpdate").IsChecked!=true)return;
+            if(BuildChannel.Experimental||demo||C<CheckBox>("AutoUpdate").IsChecked!=true)return;
             if(Environment.GetEnvironmentVariable("OF_DISABLE_UPDATE_CHECK")=="1")return;
             var cts=new CancellationTokenSource();
             pendingUpdateCheck=cts;
@@ -344,28 +344,52 @@ namespace OfSfPlayer {
             busy=false;
             Application.Current.Shutdown();
         }
+        bool refreshingLocalServer;
         async void RefreshLocalServerStatusAsync(){
-            if(demo)return;
+            if(demo||refreshingLocalServer)return;
+            refreshingLocalServer=true;
+            C<Button>("StartLocalServer").IsEnabled=false;
+            C<Border>("ServerConfigCard").IsEnabled=false;
+            C<Border>("ServerManagementCard").IsEnabled=false;
+            C<Border>("ServerShareCard").IsEnabled=false;
             try{
                 var info=await Json("player_local_server.py",new Data{{"action","status"}});
-                if(Flag(info,"ok")&&IsLoaded)ApplyLocalServerState(info);
-            }catch(Exception){}
+                if(!Flag(info,"ok"))throw new IOException(Error(info));
+                if(IsLoaded)ApplyLocalServerState(info,localServerState==null||Flag(info,"running")!=Flag(localServerState,"running"));
+            }catch(Exception){
+                C<TextBlock>("ServerBadgeText").Text="状态读取失败";
+                C<TextBlock>("LocalServerHint").Text="可再次点击下方按钮尝试启动。";
+            }finally{
+                refreshingLocalServer=false;
+                C<Button>("StartLocalServer").IsEnabled=true;
+                C<Border>("ServerConfigCard").IsEnabled=true;
+                C<Border>("ServerManagementCard").IsEnabled=true;
+                C<Border>("ServerShareCard").IsEnabled=true;
+            }
         }
-        void ApplyLocalServerState(Data info){
+        void ApplyLocalServerState(Data info,bool loadSettings){
             localServerState=info;
             bool running=Flag(info,"running");
             string port=Get(info,"port");if(port=="")port="18443";
             C<Border>("ServerBadge").Background=Brush(running?"#E3F4EC":"#EAF2EE");
             C<TextBlock>("ServerBadgeText").Foreground=Brush(running?"#126B57":"#4A6357");
             C<TextBlock>("ServerBadgeText").Text=running?"运行中 · 端口 "+port:"未启动";
-            C<Button>("StartLocalServer").IsEnabled=!running;
+            C<Button>("StartLocalServer").Content=running?"登录本机区服":"一键启动本地服";
+            C<Button>("StartLocalServer").IsEnabled=true;
+            C<TextBlock>("LocalServerHint").Text=running?"关闭启动器后，区服仍会在后台运行。":"启动后会打开本机区服登录页，首次游玩需要注册。";
+            C<TextBlock>("LocalEndpoint").Text=Get(info,"localUrl");
+            C<TextBlock>("LocalEndpoint").Visibility=running?Visibility.Visible:Visibility.Collapsed;
             C<Button>("StopLocalServer").IsEnabled=running;
-            C<Button>("OpenLocalAdmin").IsEnabled=running;
-            if(!running&&TextOf("ServerPort")=="")C<TextBox>("ServerPort").Text=port;
-            else if(running)C<TextBox>("ServerPort").Text=port;
-            string customHost=Get(info,"customHost");
-            if(running||TextOf("ServerCustomHost")=="")C<TextBox>("ServerCustomHost").Text=customHost;
-            C<CheckBox>("ServerOpenReg").IsChecked=Get(info,"registration")!="closed";
+            C<Button>("OpenLocalAdmin").IsEnabled=running&&Flag(info,"managerAvailable");
+            if(loadSettings||running){
+                C<TextBox>("ServerPort").Text=port;
+                C<TextBox>("ServerCustomHost").Text=Get(info,"customHost");
+                C<CheckBox>("ServerOpenReg").IsChecked=Get(info,"registration")!="closed";
+            }
+            C<Border>("ServerConfigCard").Visibility=running?Visibility.Collapsed:Visibility.Visible;
+            C<Border>("ServerShareCard").Visibility=running?Visibility.Visible:Visibility.Collapsed;
+            C<Border>("ServerManagementCard").Visibility=running||Get(info,"caPath")!=""?Visibility.Visible:Visibility.Collapsed;
+            C<Button>("BackupLocalServer").IsEnabled=running||Get(info,"caPath")!="";
             var urls=new List<string>();
             object rawUrls;
             if(info.TryGetValue("friendUrls",out rawUrls)&&rawUrls is System.Collections.IEnumerable)
@@ -373,16 +397,21 @@ namespace OfSfPlayer {
             C<TextBox>("FriendServerUrls").Text=urls.Count>0?String.Join("  |  ",urls):Get(info,"localUrl");
             string short8=Get(info,"certShort8");
             C<TextBlock>("LocalCertShort8").Text=short8!=""?short8:"—";
-            bool hasCert=Get(info,"caPath")!="";
-            C<Button>("UseLocalServer").IsEnabled=running&&hasCert;
             C<Button>("CopyServerInvite").IsEnabled=Get(info,"shareText")!="";
+            UpdateAccountHeading();
         }
         async Task HandleLocalServerAction(string action){
+            if(refreshingLocalServer)return;
+            bool enter=action=="play";
+            if(enter)action="start";
+            string portText=TextOf("ServerPort");
             int port;
-            if(!Int32.TryParse(TextOf("ServerPort"),out port)||port<1024||port>65535)port=18443;
+            if(portText=="")port=18443;
+            else if(!Int32.TryParse(portText,out port)||port<1024||port>65535)
+                throw new IOException("请在「开服设置」输入 1024–65535 之间的端口。默认端口为 18443。");
             var payload=new Data{{"action",action},{"port",port},{"customHost",TextOf("ServerCustomHost")},
                                  {"registration",C<CheckBox>("ServerOpenReg").IsChecked==true?"open":"closed"}};
-            if(action=="start")Status("正在生成 TLS 证书并启动本地 OF_SF 服务器与加密网关…");
+            if(action=="start")Status("正在准备本机区服，请稍候…");
             else if(action=="stop")Status("正在安全停止本地服务器…");
             else if(action=="backup")Status("正在停服备份本地存档（备份完成后自动恢复运行）…");
             else if(action=="firewall")Status("正在请求 Windows 防火墙放行 TCP 端口 "+port+"…");
@@ -397,14 +426,18 @@ namespace OfSfPlayer {
                 Status("已发起防火墙规则添加（TCP "+port+"），请在系统权限弹窗点击确认。");
                 return;
             }
-            ApplyLocalServerState(res);
-            Status(action=="start"?"本地服务器已启动！可点击「一键填入本机地址」直接进入，或「复制联机邀请给朋友」。":"本地服务器已安全停止。");
+            ApplyLocalServerState(res,true);
+            if(enter){UseLocalServerEndpoint();return;}
+            Status("本地服务器已安全停止。");
         }
         void UseLocalServerEndpoint(){
             if(localServerState==null||!Flag(localServerState,"running")){Status("请先启动本地服务器。",true);return;}
             string url=Get(localServerState,"localUrl");
             string ca=Get(localServerState,"caPath");
             if(url==""||ca==""){Status("本机证书尚未就绪。",true);return;}
+            bool resetMode=registering||changingPassword;
+            SetPasswordMode(false);
+            SetMode(false,true);
             var box=C<ComboBox>("Endpoint");
             normalizingEndpoint=true;
             try{
@@ -413,9 +446,12 @@ namespace OfSfPlayer {
             }finally{normalizingEndpoint=false;}
             InvalidateConnection();
             caOverride=ca;
+            FillAccount(RealmAccounts.Endpoint(url),resetMode);
+            UpdateAccountHeading();
             ShowLocalServer(false);
+            C<ScrollViewer>("ContentScroll").ScrollToTop();
             QueueProbe(url);
-            Status("已填入本机区服地址并加载本机证书，可直接注册或登录进入游戏。");
+            Status(TextOf("Username")==""?"本地服已就绪。首次游玩请注册本机区服账号。":"本地服已就绪，可以登录继续游玩。");
         }
         void CopyLocalServerInvite(){
             string share=Get(localServerState,"shareText");
@@ -585,6 +621,7 @@ namespace OfSfPlayer {
                 if(action=="mod-import"){await ImportExtraModAction();return;}
                 if(action=="mod-uninstall"){await UninstallModAction();return;}
                 if(action=="install-dotnet"){await InstallDotnetAction();return;}
+                if(BuildChannel.Experimental&&(action=="update-check"||action=="update-apply"))return;
                 if(action=="update-check"){await CheckUpdatesManual();return;}
                 if(action=="update-apply"){await ApplyUpdateAction();return;}
                 if(action.StartsWith("server-")){await HandleLocalServerAction(action.Substring(7));return;}
@@ -600,7 +637,10 @@ namespace OfSfPlayer {
                     C<ComboBox>("Endpoint").Items.Clear();C<ComboBox>("Endpoint").Text="";C<TextBox>("Work").Clear();C<PasswordBox>("Secret").Clear();InvalidateConnection();Status("已清除本机副本。");return;
                 }
                 if(action=="renew"&&MessageBox.Show(this,"重新检查此地址的证书？如服主已更换私有证书，请先准备新的 SHA-256 指纹。","重新核对",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
-                if(action=="save"&&Address==""){ShowSettings(false);Status("请先填写服务器地址，再保存连接及目录。");return;}
+                if(action=="save"){
+                    await Execute("player_patch.py","save-preferences",Config(),false);
+                    ShowSettings(false);Status("设置已保存。");return;
+                }
                 if(action=="play"){
                     var source=TextOf("Source");
                     if(!Directory.Exists(source)){ShowSettings(true);throw new IOException("请先在「设置 → 原游戏目录」选择已安装的客户端目录。");}
@@ -620,7 +660,6 @@ namespace OfSfPlayer {
                         :" 扩展目录未验证。";
                     Status(message);ShowSettings(true);return;
                 }
-                if(action=="save"){await Execute("player_patch.py","save",Config(),false);ShowSettings(false);QueueProbe(Address);Status("设置已保存。");return;}
                 if(TextOf("Username")=="")throw new IOException("请输入区服账号。");
                 if(action=="change-password"){await UpdatePassword();return;}
                 if(action=="refresh"){if(pending!="")await NewChallenge(purpose,pending);return;}
@@ -667,7 +706,7 @@ namespace OfSfPlayer {
                 await Execute("player_patch.py",picker?"relaunch":"launch",config,false);busy=false;Close();
             }
             catch(Exception error){Status(error.Message,true);}
-            finally{busy=false;view.IsEnabled=true;}
+            finally{busy=false;view.IsEnabled=true;C<ProgressBar>("FeedbackProgress").Visibility=Visibility.Collapsed;}
         }
     }
 }

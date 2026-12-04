@@ -1,5 +1,4 @@
 """Install the MelonLoader host, offline Il2Cpp generator dependencies, and OF_SF channel-login mod."""
-import contextlib
 import hashlib
 import io
 import os
@@ -13,6 +12,8 @@ import tempfile
 import time
 import urllib.request
 import zipfile
+
+from windows_paths import ascii_directory
 
 HERE = Path(__file__).resolve().parent
 MOD = HERE / "channel_login" / "OFChannelLogin.dll"
@@ -517,56 +518,6 @@ def dotnet_environment(request, *, install=False):
     }
 
 
-def _is_subst_drive(drive):
-    if os.name != "nt":
-        return False
-    import ctypes
-    buf = ctypes.create_unicode_buffer(1024)
-    if not ctypes.windll.kernel32.QueryDosDeviceW(drive, buf, len(buf)):
-        return False
-    return buf.value.startswith("\\??\\")
-
-
-@contextlib.contextmanager
-def _ascii_client_path(client):
-    client = Path(client).absolute()
-    if os.name != "nt" or str(client).isascii():
-        yield client
-        return
-    parent = client.parent
-    resolved_parent = parent.resolve()
-    created_drive = None
-    chosen = None
-    for letter in "ZYXWVUTSRQPONMLKJIHGFEDC":
-        drive = letter + ":"
-        root = Path(drive + "/")
-        if root.exists():
-            try:
-                if _is_subst_drive(drive) and root.resolve() == resolved_parent and (root / client.name / "launcher.exe").is_file():
-                    chosen = root / client.name
-                    break
-            except OSError:
-                pass
-            continue
-        try:
-            subprocess.run(["subst", drive, str(parent)], check=True, creationflags=subprocess.CREATE_NO_WINDOW)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if (root / client.name / "launcher.exe").is_file():
-            chosen = root / client.name
-            created_drive = drive
-            break
-        subprocess.run(["subst", drive, "/D"], check=False, creationflags=subprocess.CREATE_NO_WINDOW)
-    if chosen is None:
-        yield client
-        return
-    try:
-        yield chosen
-    finally:
-        if created_drive:
-            subprocess.run(["subst", created_drive, "/D"], check=False, creationflags=subprocess.CREATE_NO_WINDOW)
-
-
 def _is_real_il2cpp_client(client):
     asm = client / "GameAssembly.dll"
     meta = client / "launcher_Data/il2cpp_data/Metadata/global-metadata.dat"
@@ -605,96 +556,51 @@ def ensure_il2cpp_assemblies(client):
         _write_generator_config(cfg_path)
         return False
 
-    with _ascii_client_path(client) as work_client:
-        work_gen = work_client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"
-        cpp2il_exe = work_gen / "Cpp2IL/Cpp2IL.exe"
-        interop_dll = work_gen / "OFInteropGen/OFInteropGen.dll"
-        unity_deps = work_gen / "UnityDependencies"
-        net6_dir = work_client / "MelonLoader/net6"
-        dumped_dir = work_gen / "Cpp2IL/cpp2il_out"
-        stage_out = work_gen / "Il2CppInterop/Il2CppAssemblies"
-        bundle_dir = work_gen / "Cpp2IL_Bundle"
-        temp_dir = work_gen / "Temp"
+    work_client = ascii_directory(client.parent) / client.name if client.name.isascii() else ascii_directory(client)
+    work_gen = work_client / "MelonLoader/Dependencies/Il2CppAssemblyGenerator"
+    cpp2il_exe = work_gen / "Cpp2IL/Cpp2IL.exe"
+    interop_dll = work_gen / "OFInteropGen/OFInteropGen.dll"
+    unity_deps = work_gen / "UnityDependencies"
+    net6_dir = work_client / "MelonLoader/net6"
+    dumped_dir = work_gen / "Cpp2IL/cpp2il_out"
+    stage_out = work_gen / "Il2CppInterop/Il2CppAssemblies"
+    bundle_dir = work_gen / "Cpp2IL_Bundle"
+    temp_dir = work_gen / "Temp"
 
-        if not cpp2il_exe.is_file() or not interop_dll.is_file():
-            raise ValueError(AV_BLOCKED_MSG)
+    if not cpp2il_exe.is_file() or not interop_dll.is_file():
+        raise ValueError(AV_BLOCKED_MSG)
 
-        _rmtree_best_effort(dumped_dir)
-        _rmtree_best_effort(stage_out)
-        bundle_dir.mkdir(parents=True, exist_ok=True)
-        temp_dir.mkdir(parents=True, exist_ok=True)
+    _rmtree_best_effort(dumped_dir)
+    _rmtree_best_effort(stage_out)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir.mkdir(parents=True, exist_ok=True)
 
-        env = dict(os.environ)
-        env.update(
-            NO_COLOR="1",
-            DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(bundle_dir),
-            TEMP=str(temp_dir),
-            TMP=str(temp_dir),
-            DOTNET_CLI_TELEMETRY_OPTOUT="1",
-            DOTNET_NOLOGO="1",
-        )
-        set_dotnet_child_runtime(env, dotnet_root)
+    env = dict(os.environ)
+    env.update(
+        NO_COLOR="1",
+        DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(bundle_dir),
+        TEMP=str(temp_dir),
+        TMP=str(temp_dir),
+        DOTNET_CLI_TELEMETRY_OPTOUT="1",
+        DOTNET_NOLOGO="1",
+    )
+    set_dotnet_child_runtime(env, dotnet_root)
 
-        cpp2il_cmd = [
-            str(cpp2il_exe),
-            "--game-path", str(work_client),
-            "--exe-name", "launcher",
-            "--output-as", "dummydll",
-            "--use-processor", "attributeanalyzer", "attributeinjector",
-            "--output-to", str(dumped_dir),
-        ]
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        cpp2il_res = None
-        for attempt in range(3):
-            try:
-                cpp2il_res = subprocess.run(
-                    cpp2il_cmd,
-                    cwd=str(cpp2il_exe.parent),
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    creationflags=creationflags,
-                    timeout=300,
-                )
-                break
-            except FileNotFoundError as error:
-                raise ValueError(AV_BLOCKED_MSG) from error
-            except PermissionError as error:
-                raise ValueError(AV_BLOCKED_MSG) from error
-            except OSError as error:
-                winerr = getattr(error, "winerror", None)
-                if winerr == 32 and attempt < 2:
-                    time.sleep(1.5)
-                    continue
-                if winerr in (5, 225, 193, 32):
-                    raise ValueError(AV_BLOCKED_MSG) from error
-                raise ValueError(f"无法启动 Cpp2IL 组件（{error}）。请检查目录权限与杀毒软件拦截记录。") from error
-
-        if cpp2il_res.returncode != 0:
-            _rmtree_best_effort(dumped_dir)
-            if not cpp2il_exe.is_file():
-                raise ValueError(AV_BLOCKED_MSG)
-            tail = "\n".join((cpp2il_res.stderr or cpp2il_res.stdout or "").strip().splitlines()[-4:]).strip()
-            raise ValueError(
-                "Cpp2IL 解析客户端程序集失败"
-                + (f"：{tail}" if tail else "。请检查安全软件白名单或磁盘剩余空间。")
-            )
-
+    cpp2il_cmd = [
+        str(cpp2il_exe),
+        "--game-path", str(work_client),
+        "--exe-name", "launcher",
+        "--output-as", "dummydll",
+        "--use-processor", "attributeanalyzer", "attributeinjector",
+        "--output-to", str(dumped_dir),
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    cpp2il_res = None
+    for attempt in range(3):
         try:
-            interop_cmd = [
-                str(dotnet_exe), "exec", str(interop_dll),
-                str(net6_dir),
-                str(work_client / "GameAssembly.dll"),
-                str(dumped_dir),
-                str(unity_deps),
-                str(stage_out),
-            ]
-            interop_res = subprocess.run(
-                interop_cmd,
-                cwd=str(work_gen),
+            cpp2il_res = subprocess.run(
+                cpp2il_cmd,
+                cwd=str(cpp2il_exe.parent),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -704,29 +610,74 @@ def ensure_il2cpp_assemblies(client):
                 creationflags=creationflags,
                 timeout=300,
             )
-            if interop_res.returncode != 0 or not _assemblies_complete(stage_out):
-                tail = "\n".join((interop_res.stderr or interop_res.stdout or "").strip().splitlines()[-4:]).strip()
-                raise ValueError(
-                    "生成 Il2Cpp 互操作程序集失败"
-                    + (f"：{tail}" if tail else "。请确认已安装 64 位 .NET 6.0+ 桌面运行时。")
-                )
+            break
+        except FileNotFoundError as error:
+            raise ValueError(AV_BLOCKED_MSG) from error
+        except PermissionError as error:
+            raise ValueError(AV_BLOCKED_MSG) from error
+        except OSError as error:
+            winerr = getattr(error, "winerror", None)
+            if winerr == 32 and attempt < 2:
+                time.sleep(1.5)
+                continue
+            if winerr in (5, 225, 193, 32):
+                raise ValueError(AV_BLOCKED_MSG) from error
+            raise ValueError(f"无法启动 Cpp2IL 组件（{error}）。请检查目录权限与杀毒软件拦截记录。") from error
 
-            assemblies_dir.mkdir(parents=True, exist_ok=True)
-            for existing in assemblies_dir.iterdir():
-                if existing.is_file():
-                    _make_writable(existing)
-                    existing.unlink(missing_ok=True)
+    if cpp2il_res.returncode != 0:
+        _rmtree_best_effort(dumped_dir)
+        if not cpp2il_exe.is_file():
+            raise ValueError(AV_BLOCKED_MSG)
+        tail = "\n".join((cpp2il_res.stderr or cpp2il_res.stdout or "").strip().splitlines()[-4:]).strip()
+        raise ValueError(
+            "Cpp2IL 解析客户端程序集失败"
+            + (f"：{tail}" if tail else "。请检查安全软件白名单或磁盘剩余空间。")
+        )
 
-            produced = sorted(p.name for p in stage_out.iterdir() if p.is_file())
-            for name in produced:
-                src_file = stage_out / name
-                dst_file = assemblies_dir / name
-                os.replace(src_file, dst_file)
+    try:
+        interop_cmd = [
+            str(dotnet_exe), "exec", str(interop_dll),
+            str(net6_dir),
+            str(work_client / "GameAssembly.dll"),
+            str(dumped_dir),
+            str(unity_deps),
+            str(stage_out),
+        ]
+        interop_res = subprocess.run(
+            interop_cmd,
+            cwd=str(work_gen),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=creationflags,
+            timeout=300,
+        )
+        if interop_res.returncode != 0 or not _assemblies_complete(stage_out):
+            tail = "\n".join((interop_res.stderr or interop_res.stdout or "").strip().splitlines()[-4:]).strip()
+            raise ValueError(
+                "生成 Il2Cpp 互操作程序集失败"
+                + (f"：{tail}" if tail else "。请确认已安装 64 位 .NET 6.0+ 桌面运行时。")
+            )
 
-            _write_generator_config(cfg_path, game_assembly_hash=current_hash, old_files=produced)
-        finally:
-            _rmtree_best_effort(dumped_dir)
-            _rmtree_best_effort(stage_out)
+        assemblies_dir.mkdir(parents=True, exist_ok=True)
+        for existing in assemblies_dir.iterdir():
+            if existing.is_file():
+                _make_writable(existing)
+                existing.unlink(missing_ok=True)
+
+        produced = sorted(p.name for p in stage_out.iterdir() if p.is_file())
+        for name in produced:
+            src_file = stage_out / name
+            dst_file = assemblies_dir / name
+            os.replace(src_file, dst_file)
+
+        _write_generator_config(cfg_path, game_assembly_hash=current_hash, old_files=produced)
+    finally:
+        _rmtree_best_effort(dumped_dir)
+        _rmtree_best_effort(stage_out)
 
     return True
 

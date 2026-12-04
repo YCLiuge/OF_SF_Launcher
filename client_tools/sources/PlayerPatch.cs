@@ -11,6 +11,7 @@ using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
@@ -26,7 +27,7 @@ namespace OfSfPlayer {
         readonly bool picker, reconnect, demo;
         readonly FrameworkElement view;
         bool busy, registering, inSettings, inLocalServer, normalizingEndpoint;
-        bool inHelp;
+        bool inHelp, settingsFromLocal, statusError;
         double accountOffset,settingsOffset,localServerOffset,helpReturnOffset;
         IInputElement helpReturnFocus;
         string caOverride="", verifiedInput="", proof="", challenge="", purpose="", pending="";
@@ -40,14 +41,15 @@ namespace OfSfPlayer {
         CancellationTokenSource pendingProbe, pendingNicknameCheck, pendingUpdateCheck;
 
         internal PlayerWindow(bool selectRealm, bool reconnecting, bool demonstration)
-            : this(selectRealm,reconnecting,demonstration,@"Software\OF_SF\RealmAccounts") {}
+            : this(selectRealm,reconnecting,demonstration,BuildChannel.Experimental?
+                @"Software\OF_SF\RealmAccountsExperimental":@"Software\OF_SF\RealmAccounts") {}
         internal PlayerWindow(bool selectRealm, bool reconnecting, bool demonstration, string memoryBranch) {
             accounts=new RealmAccounts(memoryBranch);
             picker=selectRealm; reconnect=reconnecting; demo=demonstration;
             Title="登陆器";
             var screen=SystemParameters.WorkArea;
             MinWidth=Math.Min(360,screen.Width); MinHeight=Math.Min(390,screen.Height);
-            Width=Math.Min(1040,screen.Width); Height=Math.Min(700,screen.Height);
+            Width=Math.Min(1060,screen.Width); Height=Math.Min(716,screen.Height);
             WindowStartupLocation=WindowStartupLocation.CenterScreen;
             var assembly=Assembly.GetExecutingAssembly();
             using(var input=assembly.GetManifestResourceStream("LauncherWindow.xaml"))view=(FrameworkElement)XamlReader.Load(input);
@@ -62,10 +64,10 @@ namespace OfSfPlayer {
             PreviewKeyDown+=HandleNavigation;
             Click("Help",()=>ShowHelp(!inHelp)); Click("ReturnHelp",()=>ShowHelp(false));
             Click("Options",()=>ShowSettings(!inSettings)); Click("AcceptSettings",()=>Run("save"));
-            Click("LocalServerBtn",()=>ShowLocalServer(!inLocalServer)); Click("ReturnLocalServer",()=>ShowLocalServer(false));
-            Click("StartLocalServer",()=>Run("server-start")); Click("StopLocalServer",()=>Run("server-stop"));
+            Click("ConnectServerBtn",()=>ShowLocalServer(false)); Click("LocalServerBtn",()=>ShowLocalServer(true));
+            Click("StartLocalServer",()=>Run("server-play")); Click("StopLocalServer",()=>Run("server-stop"));
             Click("BackupLocalServer",()=>Run("server-backup")); Click("AllowLocalFirewall",()=>Run("server-firewall"));
-            Click("UseLocalServer",UseLocalServerEndpoint); Click("CopyServerInvite",CopyLocalServerInvite);
+            Click("CopyServerInvite",CopyLocalServerInvite);
             Click("OpenLocalAdmin",OpenLocalServerAdmin);
             Click("OpenCertFolder",()=>OpenLocalFolder("certsDir")); Click("OpenServerFolder",()=>OpenLocalFolder("stateDir"));
             Click("CheckUpdateBtn",()=>Run("update-check")); Click("ApplyUpdateBtn",()=>Run("update-apply"));
@@ -109,18 +111,30 @@ namespace OfSfPlayer {
                     caOverride="";InvalidateConnection();
                     var edit=args.OriginalSource as TextBox;
                     FillAccount(RealmAccounts.Endpoint(edit==null?Address:edit.Text));
+                    UpdateAccountHeading();
                     QueueProbe(edit==null?Address:edit.Text);
                 }
             }));
             Closing+=delegate(object s,System.ComponentModel.CancelEventArgs e){if(busy)e.Cancel=true;};
             Closed+=delegate{if(pendingProbe!=null)pendingProbe.Cancel();if(pendingNicknameCheck!=null)pendingNicknameCheck.Cancel();if(pendingUpdateCheck!=null)pendingUpdateCheck.Cancel();};
-            Loaded+=delegate{QueueProbe(Address);QueueStartupUpdateCheck();};
+            Loaded+=delegate{QueueProbe(Address);QueueStartupUpdateCheck();RepairLegacyDrivesAsync();};
             InitVersionLabels();
             SetMode(false,true); if(!demo){Restore();FillAccount(RealmAccounts.Endpoint(Address));}
+            UpdateAccountHeading();
             if(reconnect) Status("登录已过期或连接已中断。请重新登录当前区服以返回游戏。");
         }
         T C<T>(string key) where T:FrameworkElement{return (T)view.FindName(key);}
         void Click(string name, Action handler){C<Button>(name).Click+=delegate{handler();};}
+        async void RepairLegacyDrivesAsync(){
+            if(demo)return;
+            try{
+                var raw=await Execute("player_patch.py","repair-drives",new Data(),true);
+                var result=new JavaScriptSerializer().Deserialize<Data>(raw);
+                object removed;
+                if(IsLoaded&&!busy&&C<TextBlock>("Status").Text==""&&result.TryGetValue("removed",out removed)&&removed is IList&&((IList)removed).Count>0)
+                    Status("已清理旧版启动器遗留的临时盘符。");
+            }catch(Exception){}
+        }
         static string Get(Data doc,string field){object v;return doc!=null&&doc.TryGetValue(field,out v)&&v!=null?Convert.ToString(v):"";}
         static bool Flag(Data doc,string field){object v;return doc!=null&&doc.TryGetValue(field,out v)&&v is bool&&(bool)v;}
         static BitmapSource Bitmap(Stream input){
@@ -129,11 +143,13 @@ namespace OfSfPlayer {
         }
         void Status(string value,bool isError=false){
             var box=C<Border>("Feedback");var text=C<TextBlock>("Status");
+            statusError=isError;
             text.Text=value;
             box.Background=Brush(isError?"#FDEEEC":"#EAF3EE");
             box.BorderBrush=Brush(isError?"#ECC6C2":"#CBE0D5");
             text.Foreground=Brush(isError?"#9A2F26":"#284B3E");
             box.Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
+            C<ProgressBar>("FeedbackProgress").Visibility=busy&&!isError?Visibility.Visible:Visibility.Collapsed;
         }
         static string ChannelFromDir(string dir){
             try{
@@ -306,16 +322,20 @@ namespace OfSfPlayer {
         void InitVersionLabels(){
             string ver=CurrentVersion();
             int dash=ver.IndexOf("-r",StringComparison.OrdinalIgnoreCase);
-            C<TextBlock>("HeaderVersion").Text=dash>=0?ver.Substring(dash+1):"v"+ver;
+            C<TextBlock>("HeaderVersion").Text=BuildChannel.Experimental?"r22 实验版":dash>=0?ver.Substring(dash+1):"v"+ver;
             C<TextBlock>("CurrentVersionText").Text="v"+ver;
+            if(BuildChannel.Experimental){
+                C<CheckBox>("AutoUpdate").Visibility=Visibility.Collapsed;
+                C<WrapPanel>("UpdateActions").Visibility=Visibility.Collapsed;
+                C<TextBlock>("UpdateSettingsText").Text="实验版使用独立安装目录，自动更新已关闭。";
+            }
         }
         void FitLayout(){
             bool compact=ActualWidth<740;
             var columns=((Grid)view).ColumnDefinitions;
             columns[0].Width=compact?new GridLength(0):new GridLength(1,GridUnitType.Star);
-            columns[1].Width=compact?new GridLength(1,GridUnitType.Star):new GridLength(452);
-            C<Grid>("Form").Margin=ActualWidth<440?new Thickness(14,12,12,12):new Thickness(24,16,20,16);
-            C<TextBlock>("HeaderVersion").Visibility=ActualWidth<410?Visibility.Collapsed:Visibility.Visible;
+            columns[1].Width=compact?new GridLength(1,GridUnitType.Star):new GridLength(ActualWidth<900?476:534);
+            C<Grid>("Form").Margin=ActualWidth<460?new Thickness(14,11,10,10):new Thickness(26,17,22,16);
         }
         void HandleNavigation(object sender,KeyEventArgs e){
             if(busy)return;
@@ -326,18 +346,20 @@ namespace OfSfPlayer {
             bool onAccount=!inSettings&&!inLocalServer&&!inHelp;
             C<StackPanel>("AccountPanel").Visibility=C<StackPanel>("AccountActions").Visibility=onAccount?Visibility.Visible:Visibility.Collapsed;
             C<StackPanel>("SettingsPanel").Visibility=C<Button>("AcceptSettings").Visibility=inSettings&&!inHelp?Visibility.Visible:Visibility.Collapsed;
-            C<StackPanel>("LocalServerPanel").Visibility=C<Button>("ReturnLocalServer").Visibility=inLocalServer&&!inHelp?Visibility.Visible:Visibility.Collapsed;
+            C<StackPanel>("LocalServerPanel").Visibility=inLocalServer&&!inHelp?Visibility.Visible:Visibility.Collapsed;
             C<StackPanel>("HelpPanel").Visibility=C<Button>("ReturnHelp").Visibility=inHelp?Visibility.Visible:Visibility.Collapsed;
             C<Button>("Options").Visibility=inHelp?Visibility.Collapsed:Visibility.Visible;
-            C<Button>("LocalServerBtn").Visibility=inHelp?Visibility.Collapsed:Visibility.Visible;
+            C<UniformGrid>("LaunchModes").Visibility=inHelp?Visibility.Collapsed:Visibility.Visible;
+            C<Button>("ConnectServerBtn").Tag=onAccount?"Selected":null;
+            C<Button>("LocalServerBtn").Tag=inLocalServer&&!inHelp?"Selected":null;
             C<Button>("Help").Content=inHelp?"关闭帮助":"使用帮助";
             C<Button>("Help").ToolTip=inHelp?"返回表单（Esc）":"打开使用帮助（F1）";
             C<Button>("Options").Content=inSettings?"返回":"设置";
-            C<Button>("LocalServerBtn").Content=inLocalServer?"返回":"本地开服";
             C<Button>("ReturnHelp").Content=inSettings?"返回设置":inLocalServer?"返回本地开服":changingPassword?"返回修改密码":registering?"返回注册":"返回登录";
             C<Button>("Primary").IsDefault=onAccount;
             C<Button>("AcceptSettings").IsDefault=inSettings&&!inHelp;
-            Status(C<TextBlock>("Status").Text);
+            C<Button>("StartLocalServer").IsDefault=inLocalServer&&!inHelp;
+            Status(C<TextBlock>("Status").Text,statusError);
         }
         void ShowHelp(bool show){
             if(inHelp==show)return;
@@ -406,10 +428,12 @@ namespace OfSfPlayer {
         string Address { get { return C<ComboBox>("Endpoint").Text.Trim(); } }
         void ShowSettings(bool show){
             var scroll=C<ScrollViewer>("ContentScroll");
-            if(inSettings!=show||inLocalServer){
+            if(!show&&inSettings&&settingsFromLocal){ShowLocalServer(true);return;}
+            if(inSettings!=show){
                 if(inSettings)settingsOffset=scroll.VerticalOffset;
                 else if(inLocalServer)localServerOffset=scroll.VerticalOffset;
                 else accountOffset=scroll.VerticalOffset;
+                if(show)settingsFromLocal=inLocalServer;
                 inLocalServer=false;
                 inSettings=show;UpdatePage();view.UpdateLayout();
                 scroll.ScrollToVerticalOffset(show?settingsOffset:accountOffset);
@@ -420,15 +444,16 @@ namespace OfSfPlayer {
         }
         void ShowLocalServer(bool show){
             var scroll=C<ScrollViewer>("ContentScroll");
+            bool entering=show&&!inLocalServer;
             if(inLocalServer!=show||inSettings){
                 if(inSettings)settingsOffset=scroll.VerticalOffset;
                 else if(inLocalServer)localServerOffset=scroll.VerticalOffset;
                 else accountOffset=scroll.VerticalOffset;
-                inSettings=false;
+                inSettings=false;settingsFromLocal=false;
                 inLocalServer=show;UpdatePage();view.UpdateLayout();
                 scroll.ScrollToVerticalOffset(show?localServerOffset:accountOffset);
             }
-            if(show)RefreshLocalServerStatusAsync();
+            if(entering)RefreshLocalServerStatusAsync();
         }
         void SetMode(bool reg,bool keep){
             if(!keep&&registering!=reg)ResetIdentity();
@@ -442,7 +467,7 @@ namespace OfSfPlayer {
             registering=reg;
             C<StackPanel>("PasswordTools").Visibility=reg?Visibility.Collapsed:Visibility.Visible;
             C<StackPanel>("NamePanel").Visibility=reg?Visibility.Visible:Visibility.Collapsed;
-            C<TextBlock>("Heading").Text=reg?"创建账号":reconnect?"重新登录":"账号登录";
+            UpdateAccountHeading();
             foreach(var tab in new[]{"LoginTab","RegisterTab"}){
                 bool selected=(tab=="RegisterTab")==reg;
                 var button=C<Button>(tab);
@@ -452,6 +477,12 @@ namespace OfSfPlayer {
             if(reg)QueueNicknameCheck();
             else{if(pendingNicknameCheck!=null){pendingNicknameCheck.Cancel();pendingNicknameCheck=null;}nicknameBlocked=false;}
             Caption();
+        }
+        void UpdateAccountHeading(){
+            string target=RealmAccounts.Endpoint(Address);
+            bool local=target!=""&&target==RealmAccounts.Endpoint(Get(localServerState,"localUrl"));
+            C<TextBlock>("Heading").Text=changingPassword?"修改密码":registering?(local?"注册本机区服账号":"注册区服账号"):
+                local?"登录本机区服":reconnect?"重新登录区服":"登录区服";
         }
         void FillAccount(string realm,bool reload=false){
             if(!reload&&realm==shownRealm)return;
@@ -507,7 +538,7 @@ namespace OfSfPlayer {
                 C<TextBox>("Source").Text=Get(saved,"source");C<TextBox>("Work").Text=Get(saved,"base");
                 foreach(ComboBoxItem mode in C<ComboBox>("DisplayMode").Items)
                     if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
-                C<CheckBox>("AutoUpdate").IsChecked=!saved.ContainsKey("autoUpdate")||Flag(saved,"autoUpdate");
+                C<CheckBox>("AutoUpdate").IsChecked=!BuildChannel.Experimental&&(!saved.ContainsKey("autoUpdate")||Flag(saved,"autoUpdate"));
                 UpdateChannelHint();
                 object history;var box=C<ComboBox>("Endpoint");
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)
@@ -589,7 +620,15 @@ namespace OfSfPlayer {
             bitmap.Render(view);var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
             using(var output=File.Create(file))png.Save(output);
         }
-        internal void Preview(string mode){if(mode=="register")SetMode(true,false);else if(mode=="settings")ShowSettings(true);else if(mode=="help")ShowHelp(true);}
+        internal void Preview(string mode){
+            if(mode=="register")SetMode(true,false);
+            else if(mode=="settings")ShowSettings(true);
+            else if(mode=="help")ShowHelp(true);
+            else if(mode=="local"){
+                ShowLocalServer(true);
+                ApplyLocalServerState(new Data{{"port",18443},{"running",false}},true);
+            }
+        }
         internal bool Check(){
             return Title=="登陆器"&&C<Image>("Artwork").Source!=null&&C<Button>("Primary").IsVisible&&C<PasswordBox>("Secret")!=null&&C<ComboBox>("Endpoint").IsEditable&&C<TextBlock>("ChannelLoginHint")!=null&&C<Button>("LocalServerBtn")!=null&&C<Button>("CheckUpdateBtn")!=null&&C<Button>("ImportExtraMod")!=null&&OfSfImport.ImportWindow.CheckLayout();
         }

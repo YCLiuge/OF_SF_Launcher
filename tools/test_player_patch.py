@@ -151,10 +151,54 @@ def source_cases(temp):
                 denied(player_patch.main,"data.unity3d")
 
 
+def windows_drive_cases(temp, launcher):
+    from unittest.mock import patch
+    import windows_paths
+
+    workspace = temp / "中文游戏副本"
+    workspace.mkdir()
+    local_app_data = temp / "Private AppData"
+    payload = workspace / "probe.txt"
+    payload.write_text("keep", encoding="ascii")
+    with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app_data)}), \
+         patch.object(windows_paths, "_ascii_existing", side_effect=lambda path: path if str(path).isascii() else None):
+        alias = windows_paths.ascii_directory(workspace)
+        assert str(alias).isascii() and alias.is_junction() and alias.samefile(workspace)
+        assert alias.parent.stat().st_dev == workspace.stat().st_dev
+        assert windows_paths.ascii_directory(workspace) == alias
+        assert (alias / payload.name).read_text(encoding="ascii") == "keep"
+
+    moved, unrelated = temp / "旧版游戏副本", temp / "其他映射"
+    for saved in (workspace, moved, unrelated):
+        saved.mkdir(exist_ok=True)
+        launcher.save(saved / launcher.STAMP, {"product": launcher.RUN_NAME})
+        launcher.save(saved / launcher.MANIFEST, {"version": 1, "files": {}})
+        launcher.own_work(saved, create=True)
+    (moved / "State").mkdir()
+    launcher.save(moved / "State/frontend.json", {"state": "W:\\State\\realm"})
+    raw = "\\??\\" + str(workspace)
+    old_mapping = "\\??\\" + str(moved)
+    devices = {"Z:": raw, "Y:": "\\Device\\LanmanRedirector\\network", "X:": "\\??\\" + str(unrelated), "W:": old_mapping,
+               workspace.drive: "\\Device\\HarddiskVolume10"}
+    with patch.object(launcher, "dos_device", side_effect=lambda drive: devices.get(drive, "")), \
+         patch.object(launcher, "stop_gateway"), \
+         patch.object(launcher, "remove_exact_dos_mapping", return_value=True) as unmap:
+        with patch.object(launcher, "is_running", return_value=True):
+            assert launcher.repair_legacy_drives(workspace, {}) == []
+            unmap.assert_not_called()
+        with patch.object(launcher, "is_running", return_value=False):
+            assert launcher.repair_legacy_drives(workspace, {}) == ["Z:", "W:"]
+            assert [call.args for call in unmap.call_args_list] == [("Z:", raw), ("W:", old_mapping)]
+    assert workspace.is_dir() and payload.read_text(encoding="ascii") == "keep"
+    print("PASS ASCII junction, stale launcher mapping recovery, active game and unrelated drive exclusion", flush=True)
+
+
 def inside(root, temp):
     server=root/"OverField-Server"
     sys.path[:0]=[str(root/"client_tools"),str(server/"app"),str(server/"app/upstream")]
     import player_patch as patch
+    if os.name == "nt":
+        windows_drive_cases(temp, patch)
     from native_launch import display_arguments,json_call, is_running
     assert display_arguments("game")==["-window-mode","borderless"]
     assert display_arguments("borderless")==["-window-mode","borderless","-screen-fullscreen","1"]
@@ -334,7 +378,11 @@ def inside(root, temp):
     in_game_launcher.mkdir()
     assert patch.choose_home(in_game_launcher, source, "") == in_game_launcher.resolve()
     assert patch.choose_home(source, source, "") == (source / patch.RUN_NAME).resolve()
-    assert patch.choose_home(root, source, str(source)) == (source / patch.RUN_NAME).resolve()
+    expected_run_name = patch.RUN_NAME
+    if json.loads((root / patch.STAMP).read_bytes()).get("channel") == "experimental":
+        expected_run_name += "-experimental"
+        assert home.name == expected_run_name and not (base / patch.RUN_NAME).exists()
+    assert patch.choose_home(root, source, str(source)) == (source / expected_run_name).resolve()
     bad_data_dir = source / "launcher_Data" / "sub"
     bad_data_dir.mkdir(parents=True)
     try:
@@ -525,17 +573,7 @@ def inside(root, temp):
                 finally:
                     marker=front_home/"State/frontend.json"
                     if marker.is_file():
-                        drive=None
-                        state_dir=front_home/"State"
-                        if os.name=="nt":
-                            from player_patch import ascii_home, remove_subst
-                            mapped,drive=ascii_home(front_home)
-                            state_dir=mapped/"State"
-                        try:
-                            stop_owned(server,state_dir,marker,json.loads(marker.read_bytes()))
-                        finally:
-                            if drive:
-                                remove_subst(drive)
+                        stop_owned(server,front_home/"State",marker,json.loads(marker.read_bytes()))
         finally:
             gate.terminate();gate.wait(10)
     finally:

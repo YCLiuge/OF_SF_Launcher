@@ -121,7 +121,6 @@ def run(root):
          patch.object(launcher, "is_running", return_value=False), \
          patch.object(launcher, "changing"), \
          patch.object(launcher, "stop_gateway"), \
-         patch.object(launcher, "ascii_home", side_effect=lambda path: (path, None)) as ascii_path, \
          patch.object(launcher.subprocess, "run", side_effect=run_child):
         tap_prefs = {"source": str(tap), "publicTls": realm, "caFile": "", "display": "window",
                      "channelLogin": False, "channelLoginManual": True}
@@ -133,8 +132,7 @@ def run(root):
         launcher.launch(home, tap_direct_prefs, account, False)
         launcher.launch(home, bili_prefs, account, True)
 
-    assert ascii_path.call_count == 3
-    assert all(call.args == (home.absolute(),) for call in ascii_path.call_args_list)
+    assert all(Path(cmd[cmd.index("--home") + 1]) == home.absolute() for cmd in observed)
     assert "--private-channel-login" in observed[0]
     assert "--private-channel-login" in observed[1]
     assert "--private-channel-login" in observed[2] and observed[2][3] == "relaunch"
@@ -274,6 +272,7 @@ def preparation_before_auth(root, tap, bili, realm):
 def direct_handoff(root, source, expected_channel, realm, local, account):
     import channel_login
     import native_launch as native
+    import windows_paths
 
     calls = []
     home = root / ("direct-" + expected_channel)
@@ -282,6 +281,8 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     game.parent.mkdir()
     (game.parent / "version.dll").touch()
     dotnet_root = home / "dotnet"
+    runtime_home = root / ("runtime-" + expected_channel)
+    runtime_game = runtime_home / "Client/launcher.exe"
     pid = 5201
     pending_ticket = "ofh_" + "b" * 43
 
@@ -293,7 +294,8 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         return {"ok": True, "pending": pending_ticket}
 
     def launch_game(command, *, env, cwd, **kwargs):
-        assert Path(command[0]) == game and cwd == game.parent
+        assert Path(command[0]) == runtime_game and cwd == runtime_game.parent
+        assert env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] == str(runtime_home / "State/dotnet-bundle")
         assert env["OF_SF_SLOT"] == account["slot"]
         assert env["OF_SF_TICKET"] == pending_ticket
         assert env["OF_SF_CHANNEL"] == expected_channel
@@ -314,7 +316,8 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         mocks.enter_context(patch.object(channel_login, "ensure", side_effect=lambda *_: calls.append("prepare-runtime")))
         mocks.enter_context(patch.object(channel_login, "find_dotnet_root", return_value=(dotnet_root / "dotnet.exe", dotnet_root)))
         mocks.enter_context(patch.dict(os.environ, {"DOTNET_ROOT_X64": str(home / "stale-sdk")}))
-        mocks.enter_context(patch.object(native, "local_start", side_effect=lambda *_, **__: calls.append("gateway")))
+        gate = mocks.enter_context(patch.object(native, "local_start", side_effect=lambda *_, **__: calls.append("gateway")))
+        alias = mocks.enter_context(patch.object(windows_paths, "ascii_directory", return_value=runtime_home))
         mocks.enter_context(patch.object(native, "preflight", side_effect=lambda *_: calls.append("preflight")))
         mocks.enter_context(patch.object(native.subprocess, "Popen", side_effect=launch_game))
         mocks.enter_context(patch.object(native, "json_call", side_effect=prepare_ticket))
@@ -322,6 +325,8 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         native.main()
 
     assert calls == ["prepare-runtime", "gateway", "preflight", "prepare-ticket", "open"], calls
+    assert gate.call_args.args[:3] == (home, home / "OverField-Server", game.parent)
+    alias.assert_called_once_with(home)
     config = json.loads((home / "client-config.json").read_bytes())
     assert config["privateAccountLogin"] is True and config["privateChannelLogin"] is True
 

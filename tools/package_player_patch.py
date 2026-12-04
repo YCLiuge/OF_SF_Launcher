@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
-PLAYER_MODULES = {"player_patch.py", "player_connection.py", "player_mod.py", "channel_login.py", "player_update.py", "apply_launcher_update.ps1", "player_local_server.py"}
+PLAYER_MODULES = {"player_patch.py", "player_connection.py", "player_mod.py", "channel_login.py", "player_update.py", "apply_launcher_update.ps1", "player_local_server.py", "windows_paths.py"}
 
 
 def server_inputs(checkout):
@@ -49,10 +49,10 @@ MARKER=".of-player-patch.json"
 INDEX="player-files.json"
 CLIENT=("native_endpoint.py","client_media.py","native_launch.py","prepare_client.py","realm_addresses.py",
         "private_account_api.py","private_channel_privacy.py","player_patch.py","player_connection.py","player_mod.py",
-        "channel_login.py","player_update.py","apply_launcher_update.ps1","player_local_server.py")
+        "channel_login.py","player_update.py","apply_launcher_update.ps1","player_local_server.py","windows_paths.py")
 
 
-def build(repo, output, *, artwork, server_checkout=None):
+def build(repo, output, *, artwork, server_checkout=None, experimental=False):
     repo=repo.resolve()
     checkout=(server_checkout or repo).resolve()
     inputs=server_inputs(checkout)
@@ -68,7 +68,10 @@ def build(repo, output, *, artwork, server_checkout=None):
         temp=Path(work)
         exe=temp/TITLE
         version_source=str(repo/"client_tools/sources/ReleaseVersion.cs")
-        subprocess.run([*compiler_arguments(),version_source,"/out:"+str(exe),
+        compiler=compiler_arguments()
+        if experimental:
+            compiler.append("/define:OF_SF_EXPERIMENTAL")
+        subprocess.run([*compiler,version_source,"/out:"+str(exe),
                         "/resource:"+str(artwork)+",Illustration.png",
                         "/resource:"+str(repo/"client_tools/sources/LauncherWindow.xaml")+",LauncherWindow.xaml",
                         str(repo/"client_tools/sources/PlayerPatch.cs"),str(repo/"client_tools/sources/RealmAccounts.cs"),
@@ -133,11 +136,14 @@ def build(repo, output, *, artwork, server_checkout=None):
             settings_command = '@echo off\r\nchcp 65001 >nul\r\nstart "" "%~dp0OF_SF 登陆器.exe" --realm-picker\r\n'.encode("utf8")
             add("区服设置.cmd", settings_command)
             per_file["区服设置.cmd"] = hashlib.sha256(settings_command).hexdigest()
-            add(MARKER,b'{"product":"OF_SF-Player-1.1.12"}\n')
+            marker={"product":"OF_SF-Player-1.1.12"}
+            if experimental:
+                marker["channel"]="experimental"
+            add(MARKER,(json.dumps(marker,separators=(",",":"))+"\n").encode("utf8"))
             add(INDEX,json.dumps({"version":1,"files":per_file},ensure_ascii=False,sort_keys=True).encode())
         standalone=temp/"portable"/TITLE
         standalone.parent.mkdir()
-        subprocess.run([*compiler_arguments(),version_source,"/out:"+str(standalone),"/resource:"+str(target)+",OF_SF.zip",
+        subprocess.run([*compiler,version_source,"/out:"+str(standalone),"/resource:"+str(target)+",OF_SF.zip",
                         str(repo/"client_tools/sources/PortableEntry.cs")],check=True)
         executable=output.parent/TITLE
         digest_exe=hashlib.sha256(standalone.read_bytes()).hexdigest()
@@ -159,5 +165,6 @@ if __name__=="__main__":
     parser.add_argument("--server-checkout",type=Path,required=True,help="Hydrated OF_SF source checkout")
     parser.add_argument("--output",type=Path,default=REPO/"release"/OUTPUT)
     parser.add_argument("--artwork",type=Path,required=True)
+    parser.add_argument("--experimental",action="store_true",help="Build the isolated launcher preview")
     options=parser.parse_args()
-    print(build(options.repo,options.output,artwork=options.artwork,server_checkout=options.server_checkout))
+    print(build(options.repo,options.output,artwork=options.artwork,server_checkout=options.server_checkout,experimental=options.experimental))

@@ -1,5 +1,23 @@
 using System.Reflection;
 
-[assembly: AssemblyVersion("1.1.12.21")]
-[assembly: AssemblyFileVersion("1.1.12.21")]
-[assembly: AssemblyInformationalVersion("1.1.12-r21")]
+#if OF_SF_EXPERIMENTAL
+[assembly: AssemblyVersion("1.1.12.22")]
+[assembly: AssemblyFileVersion("1.1.12.22")]
+[assembly: AssemblyInformationalVersion("1.1.12-r22-experimental")]
+#else
+[assembly: AssemblyVersion("1.1.12.22")]
+[assembly: AssemblyFileVersion("1.1.12.22")]
+[assembly: AssemblyInformationalVersion("1.1.12-r22")]
+#endif
+
+internal static class BuildChannel {
+    internal static bool Experimental {
+        get {
+#if OF_SF_EXPERIMENTAL
+            return true;
+#else
+            return false;
+#endif
+        }
+    }
+}

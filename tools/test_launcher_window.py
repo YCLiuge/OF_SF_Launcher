@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import ssl
+import socket
 import subprocess
 import sys
 from threading import Thread
@@ -146,8 +147,18 @@ def exercise_window(root,temp,cert,key):
             binary=compile_probe(root)
             # Only this in-process test issuer uses deterministic challenge text. The binary and player CLI are unmodified.
             answers=itertools.cycle("23456")
-            with patch.object(player_captcha.secrets,"choice",side_effect=lambda choices:next(answers)):
-                subprocess.run([str(binary)],check=True,timeout=145,env={**os.environ,"OF_TEST_OTHER_REALM":alternate})
+            probe_env = {**os.environ, "OF_TEST_OTHER_REALM": alternate}
+            if os.environ.get("OF_TEST_LAUNCHER_LOCAL") == "1":
+                with socket.socket() as listener:
+                    listener.bind(("0.0.0.0", 0))
+                    probe_env["OF_TEST_UI_LOCAL_PORT"] = str(listener.getsockname()[1])
+            try:
+                with patch.object(player_captcha.secrets,"choice",side_effect=lambda choices:next(answers)):
+                    subprocess.run([str(binary)],check=True,timeout=180,env=probe_env)
+            finally:
+                if "OF_TEST_UI_LOCAL_PORT" in probe_env and (root/"LocalServer/local-server.json").is_file():
+                    subprocess.run([sys.executable, "-B", str(root/"client_tools/player_local_server.py")],
+                                   input=b'{"action":"stop"}',check=True,capture_output=True,timeout=45)
             import private_account_api
             transport={"publicTls":url,"caFile":str(cert)}
             def verify_password(password):

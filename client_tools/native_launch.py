@@ -116,7 +116,7 @@ def loopback(host):
         return False
 
 
-def is_running(home):
+def is_running(home, *, conservative=False):
     try:
         pid = int((home / ".launcher.pid").read_text().strip())
     except (ValueError, OSError):
@@ -130,18 +130,19 @@ def is_running(home):
     k.CloseHandle.argtypes = [wt.HANDLE]
     h = k.OpenProcess(0x1000, False, pid)
     if not h:
-        return False
+        return conservative and ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER: PID no longer exists.
     try:
         k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
         code = wt.DWORD()
-        if not k.GetExitCodeProcess(h, ctypes.byref(code)) or code.value != 259:
+        if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+            return conservative
+        if code.value != 259:
             return False
         buf = ctypes.create_unicode_buffer(32768)
         n = wt.DWORD(len(buf))
-        return (
-            bool(k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)))
-            and Path(buf.value).resolve() == (home / "Client/launcher.exe").resolve()
-        )
+        if not k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return conservative
+        return Path(buf.value).resolve() == (home / "Client/launcher.exe").resolve()
     finally:
         k.CloseHandle(h)
 
@@ -546,7 +547,10 @@ def main():
         game = home / "Client/launcher.exe"
         child_env = dict(os.environ)
         if (home / "Client/version.dll").is_file():
-            bundle_dir = home / "State/dotnet-bundle"
+            from windows_paths import ascii_directory
+            runtime_home = ascii_directory(home)
+            game = runtime_home / "Client/launcher.exe"
+            bundle_dir = runtime_home / "State/dotnet-bundle"
             bundle_dir.mkdir(parents=True, exist_ok=True)
             child_env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(bundle_dir)
             child_env["NO_COLOR"] = "1"
@@ -558,7 +562,7 @@ def main():
                 raise ValueError(DOTNET_MISSING_MSG)
             cur_temp = child_env.get("TEMP", "")
             if not cur_temp or not cur_temp.isascii() or not Path(cur_temp).is_dir():
-                temp_dir = home / "State/temp"
+                temp_dir = runtime_home / "State/temp"
                 temp_dir.mkdir(parents=True, exist_ok=True)
                 child_env["TEMP"] = child_env["TMP"] = str(temp_dir)
         for key in tuple(child_env):
