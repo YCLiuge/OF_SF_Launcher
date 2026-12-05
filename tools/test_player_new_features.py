@@ -20,6 +20,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "client_tools"))
 
 import channel_login
+import player_local_server
 import player_mod
 import player_update
 
@@ -28,6 +29,23 @@ def _free_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+class LocalInviteTests(unittest.TestCase):
+    def test_generated_invitation_uses_the_complete_address(self):
+        urls = ["https://realm.example.invalid:41578", "https://192.168.1.40:18443"]
+        pin = "AB" * 32
+        links = player_local_server.build_invite_links(urls, pin)
+        self.assertEqual(links, [f"{url}#ofsf={pin.lower()}" for url in urls])
+        share = player_local_server.build_share_text({"friendUrls": urls, "friendInviteLinks": links, "port": 18443})
+        self.assertEqual(share.splitlines()[-2:], links)
+        self.assertNotIn("指纹", share)
+
+    def test_empty_or_invalid_invitation(self):
+        self.assertEqual(player_local_server.build_invite_links([], "a" * 64), [])
+        self.assertEqual(player_local_server.build_invite_links(["https://192.168.1.40:18443"], "bad-pin"), [])
+        share = player_local_server.build_share_text({"port": 18443})
+        self.assertIn("https://127.0.0.1:18443", share)
 
 
 class AutoUpdateTests(unittest.TestCase):
@@ -314,8 +332,16 @@ class DotnetAutoProvisionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-512"):
                     channel_login._download_dotnet6_zip(local_zip=zip_path)
             with patch.object(channel_login, "DOTNET6_SHA512", good_sha512), \
-                 patch.object(channel_login, "find_dotnet_root", return_value=(None, None)):
-                exe, installed_root, downloaded = channel_login.ensure_dotnet_runtime(client, local_zip=zip_path)
+                 patch.object(channel_login, "find_dotnet_root", return_value=(None, None)), \
+                 patch.object(channel_login, "BUNDLED_DOTNET", zip_path), \
+                 patch.object(channel_login.urllib.request, "build_opener") as build_opener:
+                progress = []
+                exe, installed_root, downloaded = channel_login.ensure_dotnet_runtime(
+                    client, allow_download=False, progress=progress.append,
+                )
+                build_opener.assert_not_called()
+            self.assertTrue(any("内置 .NET" in message for message in progress))
+            self.assertTrue(any("解包" in message for message in progress))
             self.assertTrue(downloaded)
             self.assertEqual(installed_root, (cache / "6.0.36").resolve())
             self.assertTrue(exe and exe.is_file())
@@ -323,9 +349,67 @@ class DotnetAutoProvisionTests(unittest.TestCase):
             self.assertEqual(channel_login.ensure_dotnet_runtime(client, allow_download=False), (exe, installed_root, False))
             self.assertTrue(channel_login.dotnet_environment({"client": str(client)})["portable"])
 
+    def test_bad_mirror_falls_back_to_verified_official_package(self):
+        class Response(io.BytesIO):
+            def __init__(self, url, data):
+                super().__init__(data)
+                self.url = url
+                self.length = len(data)
+
+            def geturl(self):
+                return self.url
+
+        blob = io.BytesIO()
+        with zipfile.ZipFile(blob, "w") as archive:
+            archive.writestr("dotnet.exe", b"expected contents")
+        archive_bytes = blob.getvalue()
+        checksum = hashlib.sha512(archive_bytes).hexdigest()
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(channel_login, "BUNDLED_DOTNET", Path(td) / "not-bundled.zip"), \
+             patch.object(channel_login, "DOTNET6_SHA512", checksum), \
+             patch.object(channel_login.urllib.request, "build_opener") as build_opener:
+            for mirror in ("https://mirror.example.invalid/runtime.zip", "http://mirror.example.invalid/runtime.zip"):
+                with self.subTest(mirror=mirror), patch.dict(os.environ, {"OF_SF_DOTNET6_MIRROR": mirror}):
+                    opener = build_opener.return_value
+                    opener.reset_mock()
+                    official = channel_login.DOTNET6_URL
+                    responses = [Response(official, archive_bytes)]
+                    expected_urls = [official]
+                    if mirror.startswith("https:"):
+                        responses.insert(0, Response(mirror, b"unexpected contents"))
+                        expected_urls.insert(0, mirror)
+                    opener.open.side_effect = responses
+                    progress = []
+                    with channel_login._download_dotnet6_zip(progress=progress.append) as archive:
+                        self.assertEqual(archive.read("dotnet.exe"), b"expected contents")
+                    self.assertEqual([call.args[0].full_url for call in opener.open.call_args_list], expected_urls)
+                    self.assertEqual([call.kwargs["timeout"] for call in opener.open.call_args_list],
+                                     [8, 30] if mirror.startswith("https:") else [30])
+                    self.assertTrue(any("正在切换" in message for message in progress))
+
+    def test_https_redirect_does_not_read_the_redirect_body(self):
+        class RedirectStream(io.BytesIO):
+            def makefile(self, *_):
+                return self
+
+            def read(self, *_):
+                raise AssertionError("redirect body was read")
+
+        handler = channel_login._HttpsRedirect()
+        request = urllib.request.Request("https://mirror.example.invalid/entry")
+        request.timeout = 8
+        stream = RedirectStream(b"HTTP/1.1 302 Found\r\nLocation: /runtime.zip\r\nContent-Length: 9999\r\n\r\n")
+        response = channel_login.http.client.HTTPResponse(stream)
+        response.begin()
+        with patch.object(handler, "parent", create=True) as opener:
+            handler.http_error_302(request, response, response.status, response.reason, response.headers)
+        self.assertTrue(stream.closed)
+        next_request = opener.open.call_args.args[0]
+        self.assertEqual(next_request.full_url, "https://mirror.example.invalid/runtime.zip")
+
 
 def run_local_server_e2e(unpacked_root):
-    """Run real local OF_SF server start -> TLS probe (CA + fingerprint) -> Admin Web -> backup -> stop."""
+    """Exercise local hosting, automatic LAN trust, invitations, Admin Web, backup and stop."""
     py = unpacked_root / "OverField-Server/runtime-win64/python.exe"
     script = unpacked_root / "client_tools/player_local_server.py"
     assert py.is_file() and script.is_file(), f"Missing runtime or script under {unpacked_root}"
@@ -337,8 +421,8 @@ def run_local_server_e2e(unpacked_root):
             input=json.dumps(payload).encode("utf-8"),
             cwd=str(unpacked_root),
             capture_output=True,
-            check=True,
         )
+        assert res.returncode == 0, f"{payload.get('action')} exited {res.returncode}: {res.stderr.decode(errors='replace')}"
         out = json.loads(res.stdout.decode("utf-8"))
         assert out.get("ok") is True, f"Action {payload.get('action')} failed: {out}"
         return out
@@ -346,11 +430,19 @@ def run_local_server_e2e(unpacked_root):
     with tempfile.TemporaryDirectory(prefix="ofsf-local-srv-test-") as td:
         port = _free_port()
         try:
-            started = call({"action": "start", "port": port, "stateDir": td, "registration": "open"})
+            started = call({"action": "start", "port": port, "stateDir": td, "registration": "open",
+                            "customHost": "192.168.240.222 invite.example.invalid"})
             assert started["running"] is True
             assert len(started["certFingerprint"]) == 64
             assert Path(started["caPath"]).is_file()
             assert started["managerAvailable"] is True
+            invite = started["shareText"]
+            pin = started["certFingerprint"]
+            links = [f"{address}#ofsf={pin}" for address in started["friendUrls"]]
+            assert started["friendInviteLinks"] == links
+            assert f"https://192.168.240.222:{port}#ofsf={pin}" in links
+            assert f"https://invite.example.invalid:{port}#ofsf={pin}" in links
+            assert invite.splitlines()[-len(links):] == links
 
             # 1. Verify player_connection.probe with generated ca.pem over real TLS!
             probe_script = unpacked_root / "client_tools/player_connection.py"
@@ -364,16 +456,31 @@ def run_local_server_e2e(unpacked_root):
             probe_doc = json.loads(pr.stdout.decode("utf-8"))
             assert probe_doc.get("ok") is True and probe_doc.get("nicknameCheck") is True, f"Probe failed: {probe_doc}"
 
-            # 2. Verify fingerprint-based connect flow (without ca.pem) returns matching SHA-256!
-            fp_req = subprocess.run(
-                [str(py), "-B", str(probe_script)],
-                input=json.dumps({"address": started["localUrl"]}).encode(),
-                cwd=str(unpacked_root),
-                capture_output=True,
-                check=True,
+            # 2. Both a plain LAN address and a complete hostname invitation work against real TLS.
+            connect_code = (
+                "import json, sys; from pathlib import Path; "
+                "sys.path.insert(0, str(Path.cwd() / 'client_tools')); from player_connection import connect; "
+                "print(json.dumps(connect(Path(sys.argv[1]), json.load(sys.stdin))))"
             )
-            fp_doc = json.loads(fp_req.stdout.decode("utf-8"))
-            assert fp_doc.get("code") == "fingerprint_required" and fp_doc.get("fingerprint") == started["certFingerprint"], f"Fingerprint mismatch: {fp_doc}"
+            connect_env = dict(os.environ, LOCALAPPDATA=str(Path(td) / "isolated-appdata"))
+
+            def connect(address):
+                result = subprocess.run(
+                    [str(py), "-B", "-c", connect_code, td],
+                    input=json.dumps({"address": address}).encode(), cwd=str(unpacked_root),
+                    env=connect_env, capture_output=True, check=True,
+                )
+                return json.loads(result.stdout)
+
+            joined = connect(started["localUrl"])
+            assert joined.get("ok") is True, joined
+            assert Path(joined["caFile"]).name == f"of-leaf-{started['certFingerprint']}.pem"
+            hostname = started["localUrl"].replace("127.0.0.1", "localhost")
+            requires_invite = connect(hostname)
+            assert requires_invite.get("code") == "invite_required", requires_invite
+            from_invite = connect(f"{hostname}#ofsf={pin}")
+            assert from_invite.get("ok") is True and from_invite["publicTls"] == hostname, from_invite
+            assert Path(from_invite["connectionCaFile"]).name == f"of-leaf-{pin}.pem"
 
             # 3. Verify bundled OF_SF_Manager Web UI responds HTTP 200 on loopback admin port!
             with urllib.request.urlopen(started["adminUrl"], timeout=5) as resp:
@@ -384,7 +491,7 @@ def run_local_server_e2e(unpacked_root):
             bak = call({"action": "backup", "stateDir": td})
             assert Path(bak["backupPath"]).is_file() and bak["restarted"] is True
             assert call({"action": "status", "stateDir": td})["running"] is True
-            print("PASS one-click local OF_SF server: TLS CA + fingerprint, probe, OF_SF_Manager Web UI, backup & restart")
+            print("PASS one-click local OF_SF server: automatic LAN trust, hostname invitation, manager, backup & restart")
         finally:
             call({"action": "stop", "stateDir": td})
         stopped = call({"action": "status", "stateDir": td})

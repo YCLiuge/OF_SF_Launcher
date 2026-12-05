@@ -5,7 +5,9 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using System.Windows.Input;
 using Forms=System.Windows.Forms;
@@ -91,6 +93,45 @@ class LauncherProbe {
         Console.WriteLine("PASS help on three forms, F1/Escape, preserved input, compact/wide layout and visible actions");
     }
     static string Status(){return UI<TextBlock>("Status").Text;}
+    static void LaunchProgressStages(){
+        var busyFlag=type.GetField("busy",P);
+        var progress=type.GetMethod("ReportProgress",P);
+        var setStage=type.GetMethod("SetLaunchState",P);
+        var stageType=type.GetNestedType("LaunchState",BindingFlags.NonPublic);
+        var title=UI<TextBlock>("LaunchProgressTitle");
+        var time=UI<TextBlock>("LaunchProgressTime");
+        var steps=UI<UniformGrid>("LaunchProgressSteps");
+        type.GetMethod("Preview",P).Invoke(page,new object[]{"launch-progress"});
+        busyFlag.SetValue(page,true);
+        try{
+            var labels=steps.Children.Cast<StackPanel>().Select(cell=>(TextBlock)cell.Children[1]).ToArray();
+            Assert(steps.IsVisible&&labels.Length==5&&title.Text.Contains("准备环境"),"real startup stage and five progress segments visible");
+            Assert(!UI<ProgressBar>("FeedbackProgress").IsVisible&&AutomationProperties.GetName(labels[0]).Contains("已完成")&&
+                   AutomationProperties.GetName(labels[4]).Contains("待开始"),"stage segments replace the generic spinner and describe their state");
+            progress.Invoke(page,new object[]{"launch:environment:正在复用 .NET 6.0 和 MelonLoader…"});
+            Assert(Status().Contains("复用"),"worker progress carries actual preparation detail");
+            string initial=time.Text;
+            DateTime deadline=DateTime.UtcNow.AddSeconds(3);
+            while(time.Text==initial&&DateTime.UtcNow<deadline)Pump();
+            Assert(time.Text!=initial,"elapsed time updates while the stage runs");
+            progress.Invoke(page,new object[]{"launch:account:请填写图片验证码。"});
+            progress.Invoke(page,new object[]{"launch:environment:过时的环境消息"});
+            setStage.Invoke(page,new[]{Enum.Parse(stageType,"Waiting")});
+            Assert(title.Text.Contains("等待操作")&&title.Text.Contains("验证账号")&&Status().Contains("验证码")&&
+                   !((DispatcherTimer)type.GetField("launchProgressTimer",P).GetValue(page)).IsEnabled,
+                   "waiting for input pauses time and a stale event cannot regress progress");
+            progress.Invoke(page,new object[]{"launch:resources:正在核对区服资源…"});
+            setStage.Invoke(page,new[]{Enum.Parse(stageType,"Failed")});
+            type.GetMethod("Status",P).Invoke(page,new object[]{"区服连接超时，请重试。",true});
+            Assert(title.Text.Contains("同步区服未完成")&&Status().Contains("超时")&&AutomationProperties.GetName(labels[4]).Contains("待开始"),
+                   "failure retains the failing stage and actionable diagnostic");
+        }finally{
+            busyFlag.SetValue(page,false);
+            type.GetMethod("Status",P).Invoke(page,new object[]{"",false});
+        }
+        Assert(!steps.IsVisible,"later unrelated status clears prior progress");
+        Console.WriteLine("PASS WPF launch-stage details, stage timing, manual pause, and failure retention");
+    }
     static Dictionary<string,object> Line(string address,int port,int? latency){
         return new Dictionary<string,object>{{"publicTls",address},{"port",port},{"latencyMs",latency},
             {"status",latency.HasValue?"online":"unavailable"}};
@@ -181,10 +222,11 @@ class LauncherProbe {
         Assert(start.IsEnabled&&start.IsDefault,"local server shortcut ready");
         UI<TextBox>("ServerPort").Text="123";
         Click("StartLocalServer");Ready();
-        Assert(Status().Contains("1024")&&endpoint.Text==previous&&start.IsVisible,"invalid port keeps local settings open");
+        Assert(Status().Contains("1024")&&endpoint.Text==previous&&start.IsVisible&&UI<TextBlock>("LaunchProgressTitle").Text.Contains("启动本地服未完成"),"invalid port keeps local settings open at the failed stage");
         UI<TextBox>("ServerPort").Text=port;
         Click("StartLocalServer");Ready();
         Assert(endpoint.Text=="https://127.0.0.1:"+port&&UI<Button>("Primary").IsVisible,"one click opens local login: "+Status());
+        Assert(UI<TextBlock>("LaunchProgressTitle").Text.Contains("已完成")&&Status().Contains("本地服已就绪"),"local readiness is shown when opening local account login");
         Assert(UI<TextBox>("Username").Text==""&&UI<PasswordBox>("Secret").Password==""&&!UI<TextBox>("Nickname").IsVisible,
                "local launch cannot reuse remote sign-in details");
         deadline=DateTime.UtcNow.AddSeconds(15);
@@ -242,6 +284,7 @@ class LauncherProbe {
             }
             Assert(page.Title=="登陆器","title");
             HelpAndLayout();
+            LaunchProgressStages();
             Assert(UI<ComboBox>("Endpoint").Text.Contains("localhost")&&UI<TextBox>("Source").Text.EndsWith("Original"),"legacy migration");
             var probeDeadline=DateTime.UtcNow.AddSeconds(12);
             while(!UI<TextBlock>("ProbeText").Text.StartsWith("在线") && DateTime.UtcNow<probeDeadline)Pump();
@@ -276,8 +319,19 @@ class LauncherProbe {
             UI<TextBox>("Source").Text=originalSource;
             UI<ComboBox>("Endpoint").Text=originalEndpoint;
             UI<TextBlock>("ProbeText").Text="暂时无法连接";
-            Click("Test");Ready();Assert(Status().Contains("连接成功"),"saved CA test: "+Status());
+            Click("Test");Ready();Assert(Status().Contains("连接成功"),"existing connection test: "+Status());
             Assert(UI<TextBlock>("ProbeText").Text.StartsWith("在线"),"successful account probe replaces stale offline indicator");
+            Assert(UI<Button>("SelectCa")==null&&UI<Button>("Reverify")==null,"manual certificate controls removed");
+            string invitation=Environment.GetEnvironmentVariable("OF_TEST_REALM_INVITE");
+            Assert(!String.IsNullOrEmpty(invitation),"invitation fixture supplied");
+            endpoint.Text=originalEndpoint+"#ofsf=invalid";
+            Pump();
+            Assert(UI<TextBlock>("ProbeText").Text.Contains("有效"),"malformed invitation rejected");
+            endpoint.Text=invitation;
+            Pump();
+            Assert(endpoint.Text==invitation,"complete invitation retained before joining");
+            Click("Test");Ready();
+            Assert(Status().Contains("连接成功")&&endpoint.Text==originalEndpoint,"pasted invitation verified and reduced to its saved origin: "+Status());
             Click("Options");Click("RegisterTab");Assert(UI<TextBox>("Nickname").IsVisible,"register tab");
             Assert(UI<CheckBox>("Remember").IsChecked!=true,"opt-in default");
             UI<CheckBox>("Remember").IsChecked=true;

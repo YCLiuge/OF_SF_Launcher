@@ -160,7 +160,7 @@ class RealmResponseError(ValueError):
     pass
 
 
-def json_call(url, path, method, body=None, *, timeout=None, headers=None):
+def json_call(url, path, method, body=None, *, timeout=None, headers=None, connect_timeout=None):
     u = urlsplit(url)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
     extra = {"context": ssl.create_default_context()} if u.scheme == "https" else {}
@@ -168,6 +168,11 @@ def json_call(url, path, method, body=None, *, timeout=None, headers=None):
         timeout = 20 if path == "/local/v1/accounts/attach" else 4
     c = cls(u.hostname, u.port, timeout=timeout, **extra)
     try:
+        if connect_timeout is not None:
+            c.timeout = connect_timeout
+            c.connect()
+            c.timeout = timeout
+            c.sock.settimeout(timeout)
         payload = (json.dumps(body).encode("utf8") if body is not None else b"{}") if method == "POST" else None
         request_headers = {"Content-Type": "application/json", "Connection": "close", **(headers or {})}
         c.request(method, path, body=payload, headers=request_headers)
@@ -357,7 +362,9 @@ def revision(server, url, state, remote, account_native=False, *, client_source=
 
 def endpoint_status(url):
     try:
-        reply = json_call(url, "/healthz", "GET")
+        # Winsock can spend seconds probing a closed loopback port. Only shorten
+        # the dial; a listener that accepted us still gets its full reply budget.
+        reply = json_call(url, "/healthz", "GET", connect_timeout=0.35)
     except (ConnectionError, TimeoutError, http.client.RemoteDisconnected):
         return {}
     if reply.get("service") != "overfield-local-v1" or reply.get("nativeBuild") != "online-pc-1.1.12":
@@ -516,7 +523,7 @@ def preflight(url):
             raise ValueError(f"准备区服游戏资源超过 {LAUNCH_STAGE_TIMEOUT} 秒，请稍后重试。") from None
         except RealmHttpError as error:
             if error.code == "resource_tls_invalid":
-                raise ValueError("读取区服资源时证书校验失败。请在设置中核对区服证书。") from None
+                raise ValueError("读取区服资源时连接校验未通过，请粘贴服主发来的最新联机地址。") from None
             if error.code == "resource_plan_invalid":
                 raise ValueError("区服的资源方案未通过校验。请检查客户端版本或联系服主核对资源版本。") from None
             if error.code == "resource_prepare_error":
@@ -576,6 +583,7 @@ def main():
     parser.add_argument("--local-server", action="store_true")
     parser.add_argument("--account-stdin", action="store_true")
     parser.add_argument("--private-channel-login", action="store_true")
+    parser.add_argument("--progress", action="store_true")
     parser.add_argument("--public-tls")
     parser.add_argument("--ca-file", type=Path)
     parser.add_argument("--compact-only", action="store_true")
@@ -585,6 +593,23 @@ def main():
     parser.add_argument("--remote-ssh-port", type=int)
     parser.add_argument("--remote-pair-first", action="store_true")
     args = parser.parse_args()
+    progress = None
+    if args.progress:
+        from channel_login import launcher_progress
+
+        progress = launcher_progress
+
+    def report(stage, message):
+        if progress:
+            if args.action in ("launch", "relaunch"):
+                message = f"launch:{stage}:{message}"
+            progress(message)
+        else:
+            print(message, flush=True)
+
+    def resource_report(message, **_):
+        report("resources", message)
+
     remote = remote_settings(args)
     home = args.home.absolute()
     url = validate_endpoint(args.endpoint)
@@ -623,7 +648,8 @@ def main():
             close_player(home)
         if is_running(home):
             raise ValueError("游戏客户端正在运行，请先在游戏内正常退出后再试。")
-        meta = prepare(src, home, url, compact_only=True) if args.compact_only else prepare(src, home, url)
+        resource_report("正在复核游戏副本…")
+        meta = prepare(src, home, url, progress=resource_report, compact_only=args.compact_only)
         for key in ("remoteSsh", "remoteProfile", "remoteSshPort", "remotePairFirst", "publicTls", "caFile"):
             meta.pop(key, None)
         meta.update({k: v for k, v in remote.items() if k != "slot" and v is not None})
@@ -641,15 +667,15 @@ def main():
         if private_channel:
             from channel_login import ensure
 
-            ensure(client)
+            ensure(client, **({"progress": resource_report} if progress else {}))
         else:
             retire_channel_login(client)
             if (client / "version.dll").is_file():
                 from channel_login import repair_runtime
 
-                repair_runtime(client)
+                repair_runtime(client, progress=resource_report if progress else None)
         if args.local_server or remote:
-            print("正在启动本机区服连接服务…" if remote else "正在启动本机区服…", flush=True)
+            resource_report("正在启动本机区服连接服务…" if remote else "正在启动本机区服…")
             local_start(
                 home,
                 home / "OverField-Server",
@@ -659,11 +685,12 @@ def main():
                 account is not None,
                 private_channel=private_channel,
             )
-        print("正在准备区服游戏资源…", flush=True)
+        resource_report("正在同步区服的资源清单…")
         preflight(url)
         if private_channel and remote:
+            resource_report("正在等待区服签发游戏启动凭证…")
             account["ticket"] = remote_pending_ticket(url, account)
-        print("区服连接已就绪，正在启动游戏客户端…", flush=True)
+        report("client", "区服连接已就绪，正在启动游戏客户端…")
         game = home / "Client/launcher.exe"
         child_env = dict(os.environ)
         if (home / "Client/version.dll").is_file():
@@ -700,7 +727,7 @@ def main():
                 NO_PROXY="127.0.0.1,localhost,::1",
                 no_proxy="127.0.0.1,localhost,::1",
             )
-            print("已启用区服直连票据，正在直接进入游戏…", flush=True)
+            report("client", "已启用区服直连票据，正在直接进入游戏…")
         login_log = client / "MelonLoader/Latest.log"
         previous_log = recent_login_log(login_log) if private_channel else None
         proc = subprocess.Popen(
@@ -712,6 +739,8 @@ def main():
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        if progress:
+            report("client", "游戏进程已启动，正在等待客户端连接区服…")
         if account is not None and not private_channel:
             try:
                 payload = {"ticket": account["ticket"], "pid": proc.pid}

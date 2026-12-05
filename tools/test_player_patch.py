@@ -35,6 +35,54 @@ def wait_ready(get, child):
     raise TimeoutError("isolated test service")
 
 
+def lan_gateway_case(temp, command, quiet, register):
+    from unittest.mock import patch
+    import ssl
+    import private_account_api as accounts
+    from local_game_wire import encode, receive
+    from local_identity import LocalIdentity
+    from network.msg_id import MsgId
+    from player_connection import connect, fingerprint
+    from player_tls_channels import PlayerTlsChannels
+    from proto import net_pb2 as pb
+    from remote_password import RemotePassword
+    from test_launcher_window import ip_certificate
+
+    certificate, key = ip_certificate(temp, "full-lan-gateway")
+    port = three_ports()[0]
+    address = f"https://127.0.0.1:{port}"
+    realm = {"publicTls": address, "caFile": str(certificate)}
+    gate = subprocess.Popen(command + ["player-gateway", "--listen", "127.0.0.1", "--port", str(port),
+                                      "--cert", str(certificate), "--key", str(key)], **quiet)
+    try:
+        wait_ready(lambda: accounts.request(realm, "GET", "/local/v1/region")[0] == 200, gate)
+        digest = fingerprint(ssl.PEM_cert_to_DER_cert(certificate.read_text("ascii")))
+        invitation = f"https://localhost:{port}#ofsf={digest}"
+        for case, entered, nickname in (("lan", address, "局域网玩家"), ("invite", invitation, "邀请玩家")):
+            profile = temp / f"full-{case}-profile"
+            profile.mkdir()
+            with patch.dict(os.environ, LOCALAPPDATA=str(profile)):
+                learned = connect(profile, {"address": entered})
+            assert learned["ok"] and Path(learned["connectionCaFile"]).name == f"of-leaf-{digest}.pem"
+            account = dict(username=f"联机测试账号{case}", password="fixture-test-password")
+            assert register("register", nickname=nickname, **account)["ok"]
+            transport = {"publicTls": learned["publicTls"], "caFile": learned["connectionCaFile"]}
+            logged = accounts.handle({"action": "login", "server": transport, **account})
+            assert logged["ok"] and logged["nickname"] == nickname
+            remote = RemotePassword(LocalIdentity(temp / f"full-{case}-player.sqlite"),
+                                    PlayerTlsChannels(transport["publicTls"], transport["caFile"]), 18881, 11033)
+            grant = remote.reserve(logged["slot"], logged["ticket"])
+            with remote.connect(grant) as player:
+                player.stream.sendall(encode(MsgId.PlayerLoginReq, b"", 2))
+                header, body = receive(player.stream)
+                assert header.msg_id == MsgId.PlayerLoginRsp
+                assert pb.PlayerLoginRsp.FromString(body).player_name == nickname
+    finally:
+        gate.terminate()
+        gate.wait(10)
+    print("PASS LAN IP and complete invitation through account and gameplay TLS", flush=True)
+
+
 def source_cases(temp):
     temp=temp.resolve()
     import hashlib
@@ -287,6 +335,28 @@ def inside(root, temp):
     from unittest.mock import patch as mock_patch
     import channel_login
     from channel_login import ensure as ensure_channel_login, remove_default as remove_channel_login
+    if channel_login.BUNDLED_DOTNET.is_file():
+        client = temp.resolve() / "offline-runtime" / "Client"
+        client.mkdir(parents=True)
+        cache = client.parent / "dotnet" / channel_login.DOTNET6_VERSION
+        assert channel_login.digest(channel_login.BUNDLED_DOTNET, "sha512") == channel_login.DOTNET6_SHA512
+        with (
+            mock_patch.object(channel_login, "_dotnet_candidates", return_value=(cache,)),
+            mock_patch.object(channel_login.urllib.request, "build_opener", side_effect=AssertionError("unexpected download")),
+        ):
+            started = time.perf_counter()
+            exe, runtime_root, installed = channel_login.ensure_dotnet_runtime(client, allow_download=False)
+            install_seconds = time.perf_counter() - started
+            assert installed and runtime_root == cache and exe.is_file()
+            with mock_patch.object(channel_login, "_download_dotnet6_zip", side_effect=AssertionError("runtime was extracted again")):
+                started = time.perf_counter()
+                assert channel_login.ensure_dotnet_runtime(client, allow_download=False) == (exe, runtime_root, False)
+                reuse_seconds = time.perf_counter() - started
+        child_env = os.environ.copy()
+        channel_login.set_dotnet_child_runtime(child_env, runtime_root)
+        runtimes = subprocess.check_output([str(exe), "--list-runtimes"], env=child_env, timeout=15)
+        assert f"Microsoft.NETCore.App {channel_login.DOTNET6_VERSION}".encode("ascii") in runtimes
+        print(f"PASS packaged offline .NET installation ({install_seconds:.2f} s) and reuse ({reuse_seconds:.3f} s)", flush=True)
     mod_clean_dir = temp / "mod-clean-check"
     mod_clean_dir.mkdir()
     (mod_clean_dir / "launcher.exe").write_bytes(b"exe")
@@ -582,6 +652,7 @@ def inside(root, temp):
                     marker=front_home/"State/frontend.json"
                     if marker.is_file():
                         stop_owned(server,front_home/"State",marker,json.loads(marker.read_bytes()))
+            lan_gateway_case(temp, command, quiet, private)
         finally:
             gate.terminate();gate.wait(10)
     finally:

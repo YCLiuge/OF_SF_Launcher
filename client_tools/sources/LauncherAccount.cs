@@ -1,17 +1,115 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace OfSfPlayer {
     using Data = Dictionary<string,object>;
 
     internal sealed partial class PlayerWindow {
+        static readonly string[][] GameLaunchStages = {
+            new[]{"connection","核对区服"}, new[]{"environment","准备环境"}, new[]{"account","验证账号"},
+            new[]{"resources","同步区服"}, new[]{"client","启动游戏"}
+        };
+        enum LaunchState { Running, Waiting, Failed, Complete }
+        sealed class LaunchStep {
+            internal readonly string Id, Label;
+            internal readonly Border Segment;
+            internal readonly TextBlock Caption;
+            internal LaunchStep(string id,string label){
+                Id=id;Label=label;
+                Segment=new Border{Height=4,CornerRadius=new CornerRadius(2),VerticalAlignment=VerticalAlignment.Center};
+                Caption=new TextBlock{Text=label,FontSize=10.5,Margin=new Thickness(0,3,0,0),TextWrapping=TextWrapping.Wrap};
+            }
+        }
+        readonly Stopwatch launchStageClock=new Stopwatch();
+        DispatcherTimer launchProgressTimer;
+        LaunchStep[] launchSteps;
+        int launchStageIndex;
+        LaunchState launchStageState;
+
+        void StartLaunchProgress(string[][] stages,string detail){
+            ClearLaunchProgress();
+            var steps=C<UniformGrid>("LaunchProgressSteps");
+            launchSteps=stages.Select(stage=>new LaunchStep(stage[0],stage[1])).ToArray();
+            foreach(var step in launchSteps){
+                var cell=new StackPanel{Margin=new Thickness(2,0,2,0)};
+                cell.Children.Add(new Grid{Height=6,Children={step.Segment}});
+                cell.Children.Add(step.Caption);
+                steps.Children.Add(cell);
+            }
+            if(launchProgressTimer==null){
+                launchProgressTimer=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+                launchProgressTimer.Tick+=delegate{UpdateLaunchTime();};
+            }
+            launchStageIndex=0;
+            C<StackPanel>("LaunchProgress").Visibility=Visibility.Visible;
+            SetLaunchState(LaunchState.Running);
+            Status(detail);
+        }
+        void ClearLaunchProgress(){
+            if(launchSteps==null)return;
+            launchProgressTimer.Stop();
+            launchStageClock.Reset();
+            launchSteps=null;
+            C<StackPanel>("LaunchProgress").Visibility=Visibility.Collapsed;
+            C<UniformGrid>("LaunchProgressSteps").Children.Clear();
+            UpdateFeedbackVisibility();
+        }
+        void AdvanceLaunchProgress(string stage,string detail){
+            if(launchSteps==null||launchStageState==LaunchState.Failed||launchStageState==LaunchState.Complete)return;
+            int index=Array.FindIndex(launchSteps,step=>step.Id==stage);
+            if(index<launchStageIndex)return;
+            if(index>launchStageIndex){
+                launchStageIndex=index;
+                launchStageClock.Reset();
+                SetLaunchState(LaunchState.Running);
+            }
+            Status(detail);
+        }
+        void SetLaunchState(LaunchState state){
+            if(launchSteps==null)return;
+            launchStageState=state;
+            if(state==LaunchState.Running){launchStageClock.Start();launchProgressTimer.Start();}
+            else{launchStageClock.Stop();launchProgressTimer.Stop();}
+            string label=launchSteps[launchStageIndex].Label;
+            var title=C<TextBlock>("LaunchProgressTitle");
+            switch(state){
+                case LaunchState.Waiting:title.Text="等待操作 · "+label;break;
+                case LaunchState.Failed:title.Text=label+"未完成";break;
+                case LaunchState.Complete:title.Text=launchSteps[launchStageIndex].Id=="client"?"已交给游戏继续连接":"已完成 · "+label;break;
+                default:title.Text=launchSteps.Length>1?"第 "+(launchStageIndex+1)+" / "+launchSteps.Length+" 阶段 · "+label:label+"进行中";break;
+            }
+            string activeColor=state==LaunchState.Failed?"#A1362E":state==LaunchState.Waiting?"#8B571A":"#126B57";
+            title.Foreground=Brush(activeColor);
+            for(int i=0;i<launchSteps.Length;i++){
+                var step=launchSteps[i];
+                bool done=state==LaunchState.Complete||i<launchStageIndex;
+                bool current=!done&&i==launchStageIndex;
+                string caption=done?"已完成":current?(state==LaunchState.Failed?"未完成":state==LaunchState.Waiting?"等待操作":"进行中"):"待开始";
+                step.Segment.Height=current?6:4;
+                step.Segment.Background=Brush(done?"#508B76":current?activeColor:"#C7D9D0");
+                step.Caption.Foreground=Brush(done?"#2D6656":current?activeColor:"#536A60");
+                step.Caption.FontWeight=current?FontWeights.SemiBold:FontWeights.Normal;
+                AutomationProperties.SetName(step.Caption,step.Label+"，"+caption);
+            }
+            UpdateLaunchTime();
+        }
+        void UpdateLaunchTime(){
+            var elapsed=launchStageClock.Elapsed;
+            string value=elapsed.TotalMinutes>=1?(int)elapsed.TotalMinutes+" 分 "+elapsed.Seconds+" 秒":elapsed.Seconds+" 秒";
+            C<TextBlock>("LaunchProgressTime").Text="本阶段 "+value;
+        }
+
         static string Error(Data response) {
             string message=Get(response,"message");
             if(message!="")return message;
@@ -27,45 +125,24 @@ namespace OfSfPlayer {
                 case "password_unchanged":return "新密码须与当前密码不同。";
                 case "invalid_password":return "密码长度须为 8–128 个字符。";
                 case "rate_limited":return "操作频繁，请稍后再试。";
+                case "invite_required":case "trust_changed":return "请粘贴服主发来的完整联机地址。";
+                case "invite_mismatch":return "联机地址已失效，请向服主索取新地址。";
                 default:return Get(response,"status")=="429"?"请求过于频繁，请稍后再试。":"区服未完成请求（"+Get(response,"code")+"）。";
             }
         }
-        bool ConfirmFingerprint(string endpoint,string digest){
-            string upper=digest.ToUpperInvariant();
-            var box=new Window{Title="核对区服证书",Owner=this,SizeToContent=SizeToContent.Height,Width=480,ResizeMode=ResizeMode.NoResize,
-                WindowStartupLocation=WindowStartupLocation.CenterOwner,FontFamily=FontFamily,Background=Brush("#FBFCF9")};
-            var body=new StackPanel{Margin=new Thickness(22)};box.Content=body;
-            body.Children.Add(new TextBlock{Text=endpoint,FontWeight=FontWeights.SemiBold,FontSize=17,TextWrapping=TextWrapping.Wrap});
-            body.Children.Add(new TextBlock{Text="此区服使用独立证书。请通过另一渠道向服主核对完整 SHA-256 指纹。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,10,0,8)});
-            var value=new TextBox{Text=String.Join("  ",Enumerable.Range(0,8).Select(i=>upper.Substring(i*8,8))),FontFamily=new FontFamily("Consolas"),TextWrapping=TextWrapping.Wrap,IsReadOnly=true,Padding=new Thickness(8)};
-            body.Children.Add(value);
-            body.Children.Add(new TextBlock{Text="核对一致后，输入服主提供的指纹末 8 位。",Margin=new Thickness(0,12,0,5)});
-            var confirm=new TextBox{MaxLength=8,Padding=new Thickness(7)};body.Children.Add(confirm);
-            var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};body.Children.Add(buttons);
-            var cancel=new Button{Content="取消",IsCancel=true,Padding=new Thickness(14,6,14,6)};buttons.Children.Add(cancel);
-            var accept=new Button{Content="核对一致并保存",IsEnabled=false,Margin=new Thickness(7,0,0,0),Padding=new Thickness(12,6,12,6)};buttons.Children.Add(accept);
-            confirm.TextChanged+=delegate {accept.IsEnabled=String.Equals(confirm.Text.Trim(),upper.Substring(56),StringComparison.OrdinalIgnoreCase);};
-            accept.Click+=delegate{if(accept.IsEnabled)box.DialogResult=true;};
-            return box.ShowDialog()==true;
-        }
-        async Task EnsureConnection(bool force,bool renew,bool inspectCatalog) {
-            if(Address=="")throw new IOException("请填写服主提供的服务器 IP 或域名。");
-            if(!force&&connection!=null&&verifiedInput==Address)return;
-            var input=new Data{{"address",Address},{"caFile",renew?"":caOverride},{"renew",renew},{"inspectCatalog",inspectCatalog}};
+        async Task EnsureConnection(bool test) {
+            if(RealmAccounts.Endpoint(Address)=="")throw new IOException("请填写有效的服务器地址或粘贴服主发来的联机地址。");
+            if(!test&&connection!=null&&verifiedInput==Address)return;
+            var input=new Data{{"address",Address},{"caFile",caOverride},{"inspectCatalog",test}};
             if(expectedRealmLine!=null)input["expectedLine"]=expectedRealmLine;
-            Status("正在验证区服证书和账号服务…");
+            Status("正在检查区服连接…");
             var result=await Json("player_connection.py",input);
-            if(Get(result,"code")=="fingerprint_required"){
-                string digest=Get(result,"fingerprint");
-                if(digest.Length!=64||!ConfirmFingerprint(Get(result,"address"),digest))throw new IOException("已取消连接。");
-                input["fingerprint"]=digest; result=await Json("player_connection.py",input);
-                if(Flag(result,"ok")&&C<CheckBox>("Remember").IsChecked==true){
-                    C<CheckBox>("Remember").IsChecked=false;
-                    C<PasswordBox>("Secret").Clear();
-                    ResetIdentity();
-                }
-            }
             if(!Flag(result,"ok"))throw new IOException(Error(result));
+            if(Flag(result,"trustReplaced")){
+                if(savedSecretFilled)C<PasswordBox>("Secret").Clear();
+                ResetIdentity();
+                accounts.ForgetPassword(RealmAccounts.Endpoint(Address));
+            }
             var box=C<ComboBox>("Endpoint");string display=DisplayAddress(Get(result,"publicTls"));
             if(!box.Items.Contains(display))box.Items.Add(display);
             normalizingEndpoint=true;
@@ -252,6 +329,10 @@ namespace OfSfPlayer {
                     return "";
                 },(candidate,token)=>CheckNicknameOnServer(candidate,slot,token));
                 profile.Owner=this;
+                if(action=="play"){
+                    Status("请在弹出的窗口填写首次角色资料。");
+                    SetLaunchState(LaunchState.Waiting);
+                }
                 if(profile.ShowDialog()!=true){ResetIdentity();SetMode(false,true);Status(retry);return false;}
             }
             try{RememberSuccess(C<PasswordBox>("Secret").Password);}
@@ -404,18 +485,22 @@ namespace OfSfPlayer {
             C<Button>("BackupLocalServer").IsEnabled=running||Get(info,"caPath")!="";
             var urls=new List<string>();
             object rawUrls;
-            if(info.TryGetValue("friendUrls",out rawUrls)&&rawUrls is System.Collections.IEnumerable)
+            if(info.TryGetValue("friendInviteLinks",out rawUrls)&&rawUrls is System.Collections.IEnumerable)
                 foreach(var u in (System.Collections.IEnumerable)rawUrls){string s=Convert.ToString(u);if(!String.IsNullOrEmpty(s))urls.Add(s);}
-            C<TextBox>("FriendServerUrls").Text=urls.Count>0?String.Join("  |  ",urls):Get(info,"localUrl");
-            string short8=Get(info,"certShort8");
-            C<TextBlock>("LocalCertShort8").Text=short8!=""?short8:"—";
-            C<Button>("CopyServerInvite").IsEnabled=Get(info,"shareText")!="";
+            var invitations=C<ComboBox>("FriendServerUrls");
+            string selected=invitations.SelectedItem as string;
+            invitations.ItemsSource=urls;
+            invitations.SelectedItem=urls.Contains(selected)?selected:urls.FirstOrDefault();
+            C<Button>("CopyServerInvite").IsEnabled=invitations.SelectedItem!=null;
             UpdateAccountHeading();
         }
         async Task HandleLocalServerAction(string action){
             if(refreshingLocalServer)return;
             bool enter=action=="play";
-            if(enter)action="start";
+            if(enter){
+                action="start";
+                StartLaunchProgress(new[]{new[]{"server","启动本地服"}},"正在检查本机区服是否就绪…");
+            }
             string portText=TextOf("ServerPort");
             int port;
             if(portText=="")port=18443;
@@ -439,14 +524,14 @@ namespace OfSfPlayer {
                 return;
             }
             ApplyLocalServerState(res,true);
-            if(enter){UseLocalServerEndpoint();return;}
+            if(enter){SetLaunchState(UseLocalServerEndpoint()?LaunchState.Complete:LaunchState.Failed);return;}
             Status("本地服务器已安全停止。");
         }
-        void UseLocalServerEndpoint(){
-            if(localServerState==null||!Flag(localServerState,"running")){Status("请先启动本地服务器。",true);return;}
+        bool UseLocalServerEndpoint(){
+            if(localServerState==null||!Flag(localServerState,"running")){Status("请先启动本地服务器。",true);return false;}
             string url=Get(localServerState,"localUrl");
             string ca=Get(localServerState,"caPath");
-            if(url==""||ca==""){Status("本机证书尚未就绪。",true);return;}
+            if(url==""||ca==""){Status("本机区服连接尚未就绪。",true);return false;}
             bool resetMode=registering||changingPassword;
             SetPasswordMode(false);
             SetMode(false,true);
@@ -465,12 +550,13 @@ namespace OfSfPlayer {
             C<ScrollViewer>("ContentScroll").ScrollToTop();
             QueueProbe(url);
             Status(TextOf("Username")==""?"本地服已就绪。首次游玩请注册本机区服账号。":"本地服已就绪，可以登录继续游玩。");
+            return true;
         }
         void CopyLocalServerInvite(){
-            string share=Get(localServerState,"shareText");
-            if(share==""){Status("请先启动本地服务器生成证书与联机信息。",true);return;}
-            Clipboard.SetText(share);
-            Status("已复制朋友联机地址与证书指纹末 8 位，可直接发送给朋友。");
+            string address=C<ComboBox>("FriendServerUrls").SelectedItem as string;
+            if(String.IsNullOrEmpty(address)){Status("请先启动本地服务器并选择联机地址。",true);return;}
+            Clipboard.SetText(address);
+            Status("已复制联机地址，朋友可直接粘贴连接。");
         }
         void OpenLocalServerAdmin(){
             string url=Get(localServerState,"adminUrl");
@@ -503,19 +589,20 @@ namespace OfSfPlayer {
             }else{
                 badge.Background=Brush("#FDF3E1");label.Foreground=Brush("#9C5E14");
                 label.Text="缺失 .NET 6.0";
-                hint.Text="未检测到 64 位 .NET 6.0 运行时；启动游戏时将自动免管理员下载微软官方便携版（"+ver+"，约 26 MB），也可立即点击下方按钮补全。";
+                hint.Text="未检测到 64 位 .NET 6.0。启动游戏时会优先校验并安装随包提供的便携版（"+ver+"）。缺少安装包时会自动下载，也可在这里提前补全。";
                 btn.Content="一键补全 .NET 6.0 环境";
             }
         }
         async Task InstallDotnetAction(){
-            Status("正在检测并自动补全微软官方 .NET 6.0 便携运行环境（约 26 MB，免管理员）…");
-            var res=await Json("channel_login.py",DotnetRequest("install-dotnet"));
+            StartLaunchProgress(new[]{new[]{"environment","准备运行环境"}},"正在检查 .NET 6.0 运行环境…");
+            var res=await Json("channel_login.py",DotnetRequest("install-dotnet"),ReportProgress);
             if(!Flag(res,"ok"))throw new IOException(Error(res));
             ApplyDotnetStatus(res);
             RefreshModStatusAsync();
             Status(Flag(res,"downloaded")
-                ?"已自动补全 64 位 .NET 6.0 便携运行环境（SHA-512 校验通过），可直接启动游戏或部署 Mod！"
+                ?"已补全 64 位 .NET 6.0 便携运行环境，SHA-512 校验通过。"
                 :"本机 64 位 .NET 6.0 运行环境已就绪，无需重复下载。");
+            SetLaunchState(LaunchState.Complete);
         }
         async void RefreshModStatusAsync(bool includeEnvironment=false){
             if(demo)return;
@@ -576,7 +663,7 @@ namespace OfSfPlayer {
             string curCa=connection!=null?Get(connection,"caFile"):probedCa;
             if(curUrl!=""){files["publicTls"]=curUrl;files["caFile"]=curCa;}
             Status("正在检查游戏副本与 Mod 安装文件…");
-            var result=await RunModWithProgress(files);
+            var result=await Json("player_mod.py",files,ReportProgress);
             if(Get(result,"code")=="loader_required"){
                 var target=Get(result,"client");
                 Status("安装 MelonLoader 后返回此处，再点安装。");
@@ -599,16 +686,18 @@ namespace OfSfPlayer {
             }
             Status("一键 Mod 部署完成！进入游戏后按 Alt+9，输入 ofcatalog 查看区服内容与小游戏。");
         }
-        async Task<Data> RunModWithProgress(Data files){
-            bool receiving=true;
-            try{return await Json("player_mod.py",files,message=>{if(receiving&&IsLoaded)Status(message);});}
-            finally{receiving=false;}
+        void ReportProgress(string message){
+            const string prefix="launch:";
+            if(!message.StartsWith(prefix,StringComparison.Ordinal)){Status(message);return;}
+            int end=message.IndexOf(':',prefix.Length);
+            if(end>prefix.Length&&end+1<message.Length)
+                AdvanceLaunchProgress(message.Substring(prefix.Length,end-prefix.Length),message.Substring(end+1));
         }
         async Task ImportExtraModAction(){
             var box=new Microsoft.Win32.OpenFileDialog{Title="选择要导入的 Mod 文件（.dll 或 .zip）",Filter="Mod 模块或安装包|*.dll;*.zip"};
             if(box.ShowDialog(this)!=true)return;
             Status("正在导入自定义 Mod 模块…");
-            var res=await RunModWithProgress(new Data{{"action","import-extra"},{"source",TextOf("Source")},{"base",TextOf("Work")},{"file",box.FileName}});
+            var res=await Json("player_mod.py",new Data{{"action","import-extra"},{"source",TextOf("Source")},{"base",TextOf("Work")},{"file",box.FileName}},ReportProgress);
             if(!Flag(res,"ok"))throw new IOException(Error(res));
             object stObj;
             if(res.TryGetValue("status",out stObj)&&stObj is Data)ApplyModStatus((Data)stObj);
@@ -630,8 +719,10 @@ namespace OfSfPlayer {
         }
         async void Run(string action) {
             if(busy)return;
+            bool refreshingLaunchCaptcha=action=="refresh"&&pending=="play"&&launchSteps!=null&&launchStageState==LaunchState.Waiting;
             busy=true;view.IsEnabled=false;
             try{
+                if(!refreshingLaunchCaptcha)ClearLaunchProgress();
                 if(action=="mod"||action=="mod-local"){await InstallMod(action=="mod-local");return;}
                 if(action=="mod-import"){await ImportExtraModAction();return;}
                 if(action=="mod-uninstall"){await UninstallModAction();return;}
@@ -651,33 +742,34 @@ namespace OfSfPlayer {
                     await Execute("player_patch.py","uninstall",new Data(),false);
                     C<ComboBox>("Endpoint").Items.Clear();C<ComboBox>("Endpoint").Text="";C<TextBox>("Work").Clear();C<PasswordBox>("Secret").Clear();InvalidateConnection();Status("已清除本机副本。");return;
                 }
-                if(action=="renew"&&MessageBox.Show(this,"重新检查此地址的证书？如服主已更换私有证书，请先准备新的 SHA-256 指纹。","重新核对",MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK)return;
                 if(action=="save"){
                     await Execute("player_patch.py","save-preferences",Config(),false);
                     ShowSettings(false);Status("设置已保存。");return;
                 }
-                if(action=="play"){
-                    var source=TextOf("Source");
-                    if(!Directory.Exists(source)){ShowSettings(true);throw new IOException("请先在「设置 → 原游戏目录」选择已安装的客户端目录。");}
-                    Status("正在核对客户端版本与启动方式…");
-                    try{
-                        await Execute("player_patch.py","check-launch",new Data{{"source",source}},false);
-                    }catch(Exception){
-                        ShowSettings(true);
-                        throw;
-                    }
+                if(action=="play"&&!Directory.Exists(TextOf("Source"))){
+                    ShowSettings(true);
+                    throw new IOException("请先在「设置 → 原游戏目录」选择已安装的客户端目录。");
                 }
-                await EnsureConnection(action=="test"||action=="renew",action=="renew",action=="test");
-                if(action=="test"||action=="renew"){
+                if(action=="play"){
+                    if(TextOf("Username")=="")throw new IOException("请输入区服账号。");
+                    StartLaunchProgress(GameLaunchStages,"正在检查区服连接…");
+                }
+                await EnsureConnection(action=="test");
+                if(action=="test"){
                     string message="连接成功，区服账号服务可用。";
-                    if(action=="test")message+=connection.ContainsKey("catalogItems")
+                    message+=connection.ContainsKey("catalogItems")
                         ?" 已验证扩展目录（"+Get(connection,"catalogItems")+" 项）。"
                         :" 扩展目录未验证。";
                     Status(message);ShowSettings(true);return;
                 }
                 if(TextOf("Username")=="")throw new IOException("请输入区服账号。");
                 if(action=="change-password"){await UpdatePassword();return;}
-                if(action=="refresh"){if(pending!="")await NewChallenge(purpose,pending);return;}
+                if(action=="refresh"){
+                    if(refreshingLaunchCaptcha){SetLaunchState(LaunchState.Running);Status("正在更换验证码…");}
+                    if(pending!="")await NewChallenge(purpose,pending);
+                    if(refreshingLaunchCaptcha)SetLaunchState(LaunchState.Waiting);
+                    return;
+                }
                 if(action=="check"){
                     if(!Flag(connection,"lookup")){Status("此版本的区服不支持检查账号，可直接登录。");return;}
                     if(challenge==""||purpose!="lookup"){await NewChallenge("lookup","check");return;}
@@ -695,11 +787,12 @@ namespace OfSfPlayer {
                     Status(exists?"账号已注册，输入密码即可登录。":"账号可用，设置密码后即可注册。");return;
                 }
                 if(action=="play"){
-                    Status("正在检查 .NET 6.0 运行环境、隔离副本与 MelonLoader 直连组件（首次约需 1–3 分钟）…");
-                    await Execute("player_patch.py","prepare-launch",Config(),false);
-                    Status("客户端副本与运行环境已就绪，正在验证区服账号…");
+                    AdvanceLaunchProgress("environment","正在检查 .NET 6.0、游戏副本和 MelonLoader…");
+                    try{await Execute("player_patch.py","prepare-launch",Config(),false,progress:ReportProgress);}
+                    catch(Exception){ShowSettings(true);throw;}
+                    AdvanceLaunchProgress("account","客户端和运行环境已就绪，正在验证区服账号…");
                 }
-                if(!await Auth(action))return;
+                if(!await Auth(action)){SetLaunchState(LaunchState.Waiting);return;}
                 if(action=="register"){
                     string name=Get(session,"nickname");
                     Status(name==""?"账号已创建。可继承存档或进入游戏。":"账号已创建，角色名为「"+name+"」。可继承存档或进入游戏。");
@@ -717,11 +810,20 @@ namespace OfSfPlayer {
                 }
                 var config=Config();
                 config["account"]=new Data{{"slot",Get(session,"slot")},{"ticket",Get(session,"ticket")},{"nickname",Get(session,"nickname")}};
-                session=null;Status("正在准备游戏资源，并等待游戏连接所选区服…");
-                await Execute("player_patch.py",picker?"relaunch":"launch",config,false);busy=false;Close();
+                session=null;AdvanceLaunchProgress("resources","正在准备连接和游戏资源…");
+                await Execute("player_patch.py",picker?"relaunch":"launch",config,false,progress:ReportProgress);
+                AdvanceLaunchProgress("client","游戏进程已启动，请在游戏窗口等待区服连接。");
+                SetLaunchState(LaunchState.Complete);
+                busy=false;Close();
             }
-            catch(Exception error){Status(error.Message,true);}
-            finally{busy=false;view.IsEnabled=true;C<ProgressBar>("FeedbackProgress").Visibility=Visibility.Collapsed;}
+            catch(Exception error){SetLaunchState(LaunchState.Failed);Status(error.Message,true);}
+            finally{
+                busy=false;view.IsEnabled=true;UpdateFeedbackVisibility();
+                if(launchSteps!=null&&launchStageState==LaunchState.Waiting&&pending=="play"){
+                    var captcha=C<StackPanel>("CaptchaPanel");
+                    if(captcha.IsVisible){captcha.BringIntoView();C<TextBox>("Answer").Focus();}
+                }
+            }
         }
     }
 }

@@ -33,7 +33,7 @@ namespace OfSfPlayer {
         string caOverride="", verifiedInput="", proof="", challenge="", purpose="", pending="";
         Data connection, session, latestUpdate, localServerState;
         readonly RealmAccounts accounts;
-        bool filling, changingPassword, updateDismissed;
+        bool filling, savedSecretFilled, changingPassword, updateDismissed;
         string shownRealm="",filledUser="";
         string probedEndpoint="",probedCa="";
         bool probedNicknameCheck,nicknameBlocked;
@@ -72,13 +72,13 @@ namespace OfSfPlayer {
             Click("BackupLocalServer",()=>Run("server-backup")); Click("AllowLocalFirewall",()=>Run("server-firewall"));
             Click("CopyServerInvite",CopyLocalServerInvite);
             Click("OpenLocalAdmin",OpenLocalServerAdmin);
-            Click("OpenCertFolder",()=>OpenLocalFolder("certsDir")); Click("OpenServerFolder",()=>OpenLocalFolder("stateDir"));
+            Click("OpenServerFolder",()=>OpenLocalFolder("stateDir"));
             Click("CheckUpdateBtn",()=>Run("update-check")); Click("ApplyUpdateBtn",()=>Run("update-apply"));
             Click("ApplyUpdateBanner",()=>Run("update-apply"));
             Click("DismissUpdate",()=>{updateDismissed=true;C<Border>("UpdateBanner").Visibility=Visibility.Collapsed;});
             Click("OpenReleasesBtn",()=>OpenPage("https://github.com/YCLiuge/OF_SF_Launcher/releases"));
             Click("InspectSource",()=>Run("inspect")); Click("SourceBrowse",()=>Browse("Source")); Click("BaseBrowse",()=>Browse("Work"));
-            Click("SelectCa",SelectCa); Click("Test",()=>Run("test")); Click("Reverify",()=>Run("renew"));
+            Click("Test",()=>Run("test"));
             Click("ModProject",()=>OpenPage("https://github.com/jianx14/overfiled-mod"));
             Click("InstallMod",()=>Run("mod")); Click("LocalMod",()=>Run("mod-local"));
             Click("ImportExtraMod",()=>Run("mod-import")); Click("UninstallMod",()=>Run("mod-uninstall"));
@@ -90,6 +90,7 @@ namespace OfSfPlayer {
             Click("Forgot",()=>Status("请联系管理员修改密码"));
             Click("ChangePassword",()=>{SetMode(false,true);SetPasswordMode(!changingPassword);});
             C<TextBox>("Source").TextChanged+=delegate{UpdateChannelHint();};
+            C<PasswordBox>("Secret").PasswordChanged+=delegate{savedSecretFilled=false;};
             C<CheckBox>("Remember").Unchecked+=delegate{
                 if(!filling){
                     try{
@@ -123,7 +124,7 @@ namespace OfSfPlayer {
                 }
             }));
             Closing+=delegate(object s,System.ComponentModel.CancelEventArgs e){if(busy)e.Cancel=true;};
-            Closed+=delegate{if(pendingProbe!=null)pendingProbe.Cancel();if(pendingNicknameCheck!=null)pendingNicknameCheck.Cancel();if(pendingUpdateCheck!=null)pendingUpdateCheck.Cancel();};
+            Closed+=delegate{if(pendingProbe!=null)pendingProbe.Cancel();if(pendingNicknameCheck!=null)pendingNicknameCheck.Cancel();if(pendingUpdateCheck!=null)pendingUpdateCheck.Cancel();if(launchProgressTimer!=null)launchProgressTimer.Stop();};
             Loaded+=delegate{QueueProbe(Address);QueueStartupUpdateCheck();RepairLegacyDrivesAsync();};
             InitVersionLabels();
             SetMode(false,true); if(!demo){Restore();FillAccount(RealmAccounts.Endpoint(Address));}
@@ -150,13 +151,19 @@ namespace OfSfPlayer {
         }
         void Status(string value,bool isError=false){
             var box=C<Border>("Feedback");var text=C<TextBlock>("Status");
+            if(!busy&&launchSteps!=null)ClearLaunchProgress();
             statusError=isError;
             text.Text=value;
             box.Background=Brush(isError?"#FDEEEC":"#EAF3EE");
             box.BorderBrush=Brush(isError?"#ECC6C2":"#CBE0D5");
             text.Foreground=Brush(isError?"#9A2F26":"#284B3E");
-            box.Visibility=!inHelp&&!String.IsNullOrEmpty(value)?Visibility.Visible:Visibility.Collapsed;
-            C<ProgressBar>("FeedbackProgress").Visibility=busy&&!isError?Visibility.Visible:Visibility.Collapsed;
+            UpdateFeedbackVisibility();
+        }
+        void UpdateFeedbackVisibility(){
+            bool hasDetail=!String.IsNullOrEmpty(C<TextBlock>("Status").Text);
+            C<Border>("Feedback").Visibility=!inHelp&&(hasDetail||launchSteps!=null)?Visibility.Visible:Visibility.Collapsed;
+            C<TextBlock>("Status").Visibility=hasDetail?Visibility.Visible:Visibility.Collapsed;
+            C<ProgressBar>("FeedbackProgress").Visibility=busy&&!statusError&&launchSteps==null?Visibility.Visible:Visibility.Collapsed;
         }
         static string ChannelFromDir(string dir){
             try{
@@ -367,7 +374,7 @@ namespace OfSfPlayer {
             C<Button>("Primary").IsDefault=onAccount;
             C<Button>("AcceptSettings").IsDefault=inSettings&&!inHelp;
             C<Button>("StartLocalServer").IsDefault=inLocalServer&&!inHelp;
-            Status(C<TextBlock>("Status").Text,statusError);
+            UpdateFeedbackVisibility();
         }
         void ShowHelp(bool show){
             if(inHelp==show)return;
@@ -378,7 +385,7 @@ namespace OfSfPlayer {
                 C<Expander>("HelpAccount").IsExpanded=!inSettings&&!inLocalServer;
                 C<Expander>("HelpGame").IsExpanded=inSettings;
                 C<Expander>("HelpLocalServer").IsExpanded=inLocalServer;
-                foreach(var topic in new[]{"HelpLaunch","HelpImport","HelpTrust","HelpIssues","HelpModUpdate"})C<Expander>(topic).IsExpanded=false;
+                foreach(var topic in new[]{"HelpLaunch","HelpImport","HelpIssues","HelpModUpdate"})C<Expander>(topic).IsExpanded=false;
             }
             inHelp=show;UpdatePage();view.UpdateLayout();
             if(show){
@@ -546,9 +553,17 @@ namespace OfSfPlayer {
                 }
                 else{
                     MarkRealmLineUnavailable(address);
-                    if(Get(result,"code")=="untrusted")ProbeStatus("区服证书待核对","#AF7026");
-                    else if(Get(result,"code")=="wrong_realm")ProbeStatus("此地址未提供 OF_SF 玩家服务","#B05E49");
-                    else ProbeStatus("暂时无法连接","#B05E49");
+                    switch(Get(result,"code")){
+                        case "invite_required":case "trust_changed":
+                            ProbeStatus("请粘贴服主发来的完整联机地址","#AF7026");break;
+                        case "invite_mismatch":
+                            ProbeStatus("联机地址已失效，请向服主索取新地址","#AF7026");break;
+                        case "lan_unseen":
+                            ProbeStatus("局域网地址 · 登录时自动连接","#178766");break;
+                        case "wrong_realm":
+                            ProbeStatus("此地址未提供 OF_SF 玩家服务","#B05E49");break;
+                        default:ProbeStatus("暂时无法连接","#B05E49");break;
+                    }
                 }
             }catch(Exception){
                 if(pendingProbe==probe&&IsLoaded){
@@ -575,7 +590,6 @@ namespace OfSfPlayer {
                 scroll.ScrollToVerticalOffset(show?settingsOffset:accountOffset);
             }
             UpdateChannelHint();
-            C<TextBlock>("TrustLabel").Text=Flag(connection,"bundledPublicCa")?"已通过登陆器内置的公有根证书验证。":caOverride!=""?"已选择本地 CA 文件":connection!=null&&Get(connection,"caFile")!=""?"此区服使用已核对的专用证书。":"优先使用系统及已保存的可信证书。";
             if(show)RefreshModStatusAsync(true);
         }
         void ShowLocalServer(bool show){
@@ -630,7 +644,11 @@ namespace OfSfPlayer {
                 C<CheckBox>("Remember").IsChecked=false;
                 string[] saved=accounts.Read(realm);
                 C<TextBox>("Username").Text=saved[0];filledUser=saved[0];
-                if(!registering&&saved[1]!=""){C<PasswordBox>("Secret").Password=saved[1];C<CheckBox>("Remember").IsChecked=true;}
+                if(!registering&&saved[1]!=""){
+                    C<PasswordBox>("Secret").Password=saved[1];
+                    savedSecretFilled=true;
+                    C<CheckBox>("Remember").IsChecked=true;
+                }
             }catch(Exception){Status("无法读取 Windows 中的区服账号，请手动输入。");}
             finally{filling=false;}
         }
@@ -661,7 +679,10 @@ namespace OfSfPlayer {
             challenge="";purpose="";pending="";C<TextBox>("Answer").Clear();
             C<Image>("CaptchaImage").Source=null;C<StackPanel>("CaptchaPanel").Visibility=Visibility.Collapsed;Caption();
         }
-        void ResetIdentity(){session=null;proof="";ClearChallenge();}
+        void ResetIdentity(){
+            session=null;proof="";ClearChallenge();
+            if(!busy&&launchSteps!=null)Status("");
+        }
         void InvalidateConnection(){connection=null;verifiedInput="";probedEndpoint="";probedCa="";probedNicknameCheck=false;ResetIdentity();}
         static string DisplayAddress(string uri){
             Uri value;
@@ -721,16 +742,11 @@ namespace OfSfPlayer {
                 if(box.ShowDialog(new DialogOwner(this))==Forms.DialogResult.OK)C<TextBox>(id).Text=box.SelectedPath;
             }
         }
-        void SelectCa(){
-            var box=new Microsoft.Win32.OpenFileDialog{Title="选择服主提供的 CA 证书",Filter="PEM 证书|*.pem;*.crt",CheckFileExists=true};
-            if(box.ShowDialog(this)==true){InvalidateConnection();caOverride=box.FileName;ShowSettings(true);QueueProbe(Address);}
-        }
         internal sealed class DialogOwner : Forms.IWin32Window {
             public IntPtr Handle {get;private set;}
             internal DialogOwner(Window w){Handle=new WindowInteropHelper(w).Handle;}
         }
         async Task<Data> Json(string module,Data data,Action<string> progress=null){
-            if(progress!=null)data["progress"]=true;
             string text=await Execute(module,"",data,true,progress:progress);
             return new JavaScriptSerializer().Deserialize<Data>(text);
         }
@@ -751,30 +767,43 @@ namespace OfSfPlayer {
             }
             return errors.ToString();
         }
-        Task<string> Execute(string module,string action,Data data,bool json,CancellationToken cancellation=default(CancellationToken),Action<string> progress=null){
-            return Task.Run(delegate{
-                string py=Path.Combine(root,@"OverField-Server\runtime-win64\python.exe"), script=Path.Combine(root,"client_tools",module);
-                if(!File.Exists(py)||!File.Exists(script))throw new IOException("请先完整解压登陆器。");
-                var psi=new ProcessStartInfo(py,"-B \""+script+"\" "+action){
-                    WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
-                    StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-                psi.EnvironmentVariables["PYTHONUTF8"]="1";
-                cancellation.ThrowIfCancellationRequested();
-                using(var process=Process.Start(psi))
-                using(cancellation.Register(delegate{
-                    try{if(!process.HasExited)process.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
-                })){
-                    var output=process.StandardOutput.ReadToEndAsync();
-                    var error=progress==null?process.StandardError.ReadToEndAsync():ReadProgress(process.StandardError,progress);
-                    var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(data));
-                    try{process.StandardInput.BaseStream.Write(bytes,0,bytes.Length);}finally{Array.Clear(bytes,0,bytes.Length);process.StandardInput.Close();}
-                    process.WaitForExit();
+        async Task<string> Execute(string module,string action,Data data,bool json,CancellationToken cancellation=default(CancellationToken),Action<string> progress=null){
+            bool receiving=true;
+            if(progress!=null){
+                data=new Data(data);
+                data["progress"]=true;
+            }
+            try{
+                return await Task.Run(delegate{
+                    string py=Path.Combine(root,@"OverField-Server\runtime-win64\python.exe"), script=Path.Combine(root,"client_tools",module);
+                    if(!File.Exists(py)||!File.Exists(script))throw new IOException("请先完整解压登陆器。");
+                    var psi=new ProcessStartInfo(py,"-B \""+script+"\" "+action){
+                        WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                        StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+                    psi.EnvironmentVariables["PYTHONUTF8"]="1";
                     cancellation.ThrowIfCancellationRequested();
-                    if(progress!=null)error.GetAwaiter().GetResult();
-                    if(process.ExitCode!=0)throw new IOException(json?"账号服务未完成请求。":error.Result.Trim());
-                    return output.Result;
-                }
-            });
+                    using(var process=Process.Start(psi))
+                    using(cancellation.Register(delegate{
+                        try{if(!process.HasExited)process.Kill();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+                    })){
+                        var output=process.StandardOutput.ReadToEndAsync();
+                        var error=progress==null?process.StandardError.ReadToEndAsync():ReadProgress(process.StandardError,message=>{
+                            if(receiving&&IsLoaded)progress(message);
+                        });
+                        var bytes=Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(data));
+                        try{process.StandardInput.BaseStream.Write(bytes,0,bytes.Length);}finally{Array.Clear(bytes,0,bytes.Length);process.StandardInput.Close();}
+                        process.WaitForExit();
+                        cancellation.ThrowIfCancellationRequested();
+                        if(progress!=null)error.GetAwaiter().GetResult();
+                        if(process.ExitCode!=0){
+                            if(json)throw new IOException("账号服务未完成请求。");
+                            var failure=error.Result.Trim();
+                            throw new IOException(failure.Length>0?failure:"本机操作未完成。请查看启动器日志后重试。");
+                        }
+                        return output.Result;
+                    }
+                });
+            }finally{receiving=false;}
         }
         internal void Render(string file){
             UpdateLayout();
@@ -786,6 +815,12 @@ namespace OfSfPlayer {
             if(mode=="register")SetMode(true,false);
             else if(mode=="settings")ShowSettings(true);
             else if(mode=="help")ShowHelp(true);
+            else if(mode=="launch-progress"){
+                busy=true;
+                StartLaunchProgress(GameLaunchStages,"正在检查区服连接…");
+                AdvanceLaunchProgress("environment","正在校验随包提供的 .NET 6.0.36 便携运行时…");
+                busy=false;
+            }
             else if(mode=="local"){
                 ShowLocalServer(true);
                 ApplyLocalServerState(new Data{{"port",18443},{"running",false}},true);

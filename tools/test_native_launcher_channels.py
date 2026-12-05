@@ -159,6 +159,12 @@ def launch_stage_timeout(url, account):
         invalid(lambda: native.remote_pending_ticket(url, account), "等待区服启动凭证超过 60 秒")
         assert native.endpoint_status(url) == {}
         assert [call.kwargs["timeout"] for call in connection.call_args_list] == [30, 60, 4]
+        connection.return_value.connect.assert_called_once()
+        connection.return_value.sock.settimeout.assert_called_once_with(4)
+
+    with patch.object(native, "json_call", side_effect=ConnectionRefusedError) as request:
+        assert native.endpoint_status(url) == {}
+        request.assert_called_once_with(url, "/healthz", "GET", connect_timeout=0.35)
 
 
 def resource_preflight_retries(url):
@@ -307,6 +313,7 @@ def preparation_before_auth(root, tap, bili, realm):
         mocks.enter_context(patch.object(launcher, "endpoints", return_value={"http": 18881}))
         prepare = mocks.enter_context(patch.object(prepare_client, "prepare_installed", return_value=ready))
         ensure = mocks.enter_context(patch.object(channel_login, "ensure"))
+        progress = mocks.enter_context(patch.object(channel_login, "launcher_progress"))
         mocks.enter_context(patch.object(launcher, "retire_channel_login"))
         mocks.enter_context(patch.object(sys, "argv", ["player_patch", "prepare-launch"]))
         mocks.enter_context(redirect_stdout(StringIO()))
@@ -323,6 +330,7 @@ def preparation_before_auth(root, tap, bili, realm):
         saved = json.loads((home / launcher.PREFS).read_bytes())
         assert saved["channelLogin"] is True and saved["channelLoginManual"] is False
         assert saved["publicTls"] == realm
+        progress.assert_not_called()
 
         (client / ".of-private-client.json").write_bytes(b"{}")
         (home / "client-config.json").write_bytes(b"{}")
@@ -331,14 +339,20 @@ def preparation_before_auth(root, tap, bili, realm):
             file.parent.mkdir(exist_ok=True, parents=True)
             file.touch()
         with patch.object(channel_login, "generated_assemblies_present", return_value=True):
-            setup(root_patch)
+            setup(dict(root_patch, progress=True))
         assert prepare.call_count == stage.call_count == 1, "an existing TapTap direct runtime was prepared twice"
+        assert progress.call_count == 2
+        assert all(event.args[0].startswith("launch:environment:") for event in progress.call_args_list)
+        progress.reset_mock()
 
         direct_patch = dict(root_patch, source=str(bili))
         with patch.object(channel_login, "generated_assemblies_present", return_value=False):
-            setup(direct_patch)
+            setup(dict(direct_patch, progress=True))
         assert prepare.call_count == stage.call_count == 2, "an unprepared direct login must finish setup before authentication"
         assert ensure.call_count == 2
+        ensure.call_args.kwargs["progress"]("runtime")
+        assert progress.call_count == 3
+        assert all(event.args[0].startswith("launch:environment:") for event in progress.call_args_list)
         with patch.object(channel_login, "generated_assemblies_present", return_value=True):
             setup(direct_patch)
         assert prepare.call_count == stage.call_count == 2, "an existing BiliBili runtime was prepared twice"
@@ -350,6 +364,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     import windows_paths
 
     calls = []
+    stages = []
     home = root / ("direct-" + expected_channel)
     home.mkdir()
     game = home / "Client" / "launcher.exe"
@@ -369,6 +384,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         return {"ok": True, "pending": pending_ticket}
 
     def launch_game(command, *, env, cwd, **kwargs):
+        assert stages[-1] == ["launch", "client"]
         assert Path(command[0]) == runtime_game and cwd == runtime_game.parent
         assert env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] == str(runtime_home / "State/dotnet-bundle")
         assert env["OF_SF_SLOT"] == account["slot"]
@@ -379,16 +395,22 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         calls.append("open")
         return SimpleNamespace(pid=pid, poll=lambda: None)
 
+    def prepare_runtime(_, *, progress):
+        calls.append("prepare-runtime")
+        progress("runtime")
+
     args = ["native_launch", "launch", "--source", str(source), "--home", str(home),
             "--endpoint", local, "--public-tls", realm, "--account-stdin",
-            "--private-channel-login", "--compact-only"]
+            "--private-channel-login", "--compact-only", "--progress"]
     with ExitStack() as mocks:
         mocks.enter_context(patch.object(sys, "argv", args))
         mocks.enter_context(patch.object(sys, "stdin", fixture_input(dict(account))))
         mocks.enter_context(patch.object(native, "recent"))
         mocks.enter_context(patch.object(native, "prepare", return_value={}))
         mocks.enter_context(patch.object(native, "is_running", return_value=False))
-        mocks.enter_context(patch.object(channel_login, "ensure", side_effect=lambda *_: calls.append("prepare-runtime")))
+        mocks.enter_context(patch.object(channel_login, "ensure", side_effect=prepare_runtime))
+        mocks.enter_context(patch.object(channel_login, "launcher_progress",
+                                         side_effect=lambda message: stages.append(message.split(":", 2)[:2])))
         mocks.enter_context(patch.object(channel_login, "find_dotnet_root", return_value=(dotnet_root / "dotnet.exe", dotnet_root)))
         mocks.enter_context(patch.dict(os.environ, {"DOTNET_ROOT_X64": str(home / "stale-sdk")}))
         gate = mocks.enter_context(patch.object(native, "local_start", side_effect=lambda *_, **__: calls.append("gateway")))
@@ -399,6 +421,7 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         mocks.enter_context(patch.object(native, "json_call", side_effect=prepare_ticket))
         mocks.enter_context(patch.object(native.time, "sleep"))
         native.main()
+        assert stages == [["launch", stage] for stage in ["resources"] * 5 + ["client"] * 3], stages
 
     assert calls == ["prepare-runtime", "gateway", "preflight", "prepare-ticket", "open"], calls
     assert gate.call_args.args[:3] == (home, home / "OverField-Server", game.parent)

@@ -15,8 +15,12 @@ import time
 from unittest.mock import patch
 
 
+def certificate_pin(path):
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(path.read_text("ascii"))).hexdigest()
+
+
 def trust_cases(root, temp, address, certificate):
-    from player_connection import connect, probe
+    from player_connection import connect, is_lan_ip, parse_address, probe
     from player_tls_channels import PlayerTlsChannels, entered_address
     for value,want in (("example.org","https://example.org:18443"),("https://example.org","https://example.org:18443"),
                        ("localhost:443","https://localhost"),("::1","https://[::1]:18443"),("[::1]:1324","https://[::1]:1324")):
@@ -25,18 +29,42 @@ def trust_cases(root, temp, address, certificate):
         try:entered_address(bad)
         except ValueError:pass
         else:raise AssertionError(bad)
+    for host in ("10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.2", "127.0.0.1", "::1", "fd00::20"):
+        assert is_lan_ip(entered_address(host)), host
+    for host in ("localhost", "realm.lan", "8.8.8.8", "100.64.0.1", "172.15.255.254", "172.32.0.1", "2001:4860::1"):
+        assert not is_lan_ip(entered_address(host)), host
+    fingerprint = certificate_pin(certificate)
+    invite = address + "#ofsf=" + fingerprint
+    assert parse_address(address) == (address, "")
+    assert parse_address(address + "#ofsf=" + fingerprint.upper()) == (address, fingerprint)
+    for bad in (address + "#ofsf=", address + "#ofsf=" + "g" * 64,
+                address + "#other=" + fingerprint, invite + "#other", invite + "?x=1",
+                address + "/other#ofsf=" + fingerprint, address + "?foo=bar#ofsf=" + fingerprint):
+        try:parse_address(bad)
+        except ValueError:pass
+        else:raise AssertionError(bad)
     scratch=temp/"empty trust profile";scratch.mkdir()
     with patch.dict(os.environ,LOCALAPPDATA=str(scratch)):
-        assert probe(scratch, {"address":address}) == {"ok":False, "code":"untrusted"}
+        assert probe(scratch, {"address":address}) == {"ok":False, "code":"invite_required"}
         assert not (scratch/"player-settings.json").exists()
         result=connect(scratch,{"address":address})
-        fingerprint=hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.read_text("ascii"))).hexdigest()
-        assert result["code"]=="fingerprint_required" and result["fingerprint"]==fingerprint and not (scratch/"player-settings.json").exists()
-        result=connect(scratch,{"address":address,"fingerprint":"0"*64})
-        assert result["code"]=="trust_changed" and not (scratch/"player-settings.json").exists()
-        result=connect(scratch,{"address":address,"fingerprint":fingerprint})
+        assert result["code"]=="invite_required" and "fingerprint" not in result
+        assert connect(scratch, {"address": address, "fingerprint": fingerprint, "renew": True})["code"]=="invite_required"
+        bad_invite = address + "#ofsf=" + "0" * 64
+        assert connect(scratch, {"address": bad_invite})["code"] == "invite_mismatch"
+        assert probe(scratch, {"address": bad_invite})["code"] == "invite_mismatch"
+        discovered = probe(scratch, {"address": invite})
+        assert discovered["ok"] and discovered["publicTls"]==address and discovered["caFile"]==""
+        assert discovered["nicknameCheck"] is False and "lines" not in discovered
+        assert not (scratch/"player-settings.json").exists() and not (scratch/"OF_SF/Certificates").exists()
+        wrong_host = invite.replace("localhost", "127.0.0.1")
+        assert connect(scratch, {"address": wrong_host})["code"]=="invite_mismatch"
+        assert not (scratch/"player-settings.json").exists() and not (scratch/"OF_SF/Certificates").exists()
+        result=connect(scratch,{"address":invite})
         assert result["ok"] and Path(result["caFile"]).name=="of-leaf-"+fingerprint+".pem"
+        assert result["publicTls"]==address
         before = (scratch/"player-settings.json").read_bytes()
+        assert b"#ofsf=" not in before
         observed = probe(scratch, {"address":address})
         assert observed["ok"] and observed["latencyMs"] > 0 and observed["nicknameCheck"] is True
         with patch("player_connection._probe_region", return_value=(200, {"realm":"another-service"}, 1, b"")) as check:
@@ -51,15 +79,12 @@ def trust_cases(root, temp, address, certificate):
                 assert tls.call_count == 1
         assert connect(scratch,{"address":address,"inspectCatalog":True})["catalogItems"] == 0
         assert inspect_catalog(address, str(certificate)) == 0
-        try:connect(scratch,{"address":address.replace("localhost","127.0.0.1"),"fingerprint":fingerprint})
-        except ssl.SSLCertVerificationError:pass
-        else:raise AssertionError("wrong hostname accepted")
     import player_connection
     assert player_connection.public_root_path().is_file()
     isolated = temp/"no system CAs"
     isolated.mkdir()
     with patch.object(ssl, "create_default_context", side_effect=lambda: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)):
-        assert connect(isolated, {"address":address})["code"]=="fingerprint_required"
+        assert connect(isolated, {"address":address})["code"]=="invite_required"
         with patch.object(player_connection, "PUBLIC_ROOT", certificate), patch.object(player_connection, "PUBLIC_ROOT_SHA256", fingerprint):
             result = connect(isolated, {"address":address})
             assert result["ok"] and Path(result["caFile"]) == certificate.resolve()
@@ -70,7 +95,110 @@ def trust_cases(root, temp, address, certificate):
             try: player_connection.public_root_path()
             except ValueError: pass
             else: raise AssertionError("Changed bundled root accepted")
-    print("PASS system and bundled public roots, empty trust store, private CA confirmation, existing pins and wrong hostname",flush=True)
+    print("PASS system and bundled public roots, public invitations, existing pins and wrong hostname",flush=True)
+
+
+def ip_certificate(temp, name):
+    cert, key = temp / (name + ".pem"), temp / (name + ".key")
+    subprocess.run(["openssl", "req", "-config", str(temp / "openssl-test.cnf"),
+                    "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1", "-subj", "/CN=localhost",
+                    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
+                    "-keyout", str(key), "-out", str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cert, key
+
+
+def lan_pin_cases(temp, endpoint, cert, key, wrong_ip_cert, wrong_ip_key):
+    from player_connection import connect, probe
+    from private_account_api import request
+
+    profile = temp / "lan-pin-profile"
+    profile.mkdir()
+    preferences = profile / "player-settings.json"
+    cert_cache = profile / "OF_SF/Certificates"
+    with patch.dict(os.environ, LOCALAPPDATA=str(profile)), endpoint(cert, key) as server:
+        address = f"https://127.0.0.1:{server.server_port}"
+        form = {"address": address}
+        assert probe(profile, form) == {"ok": False, "code": "lan_unseen"}
+        assert not server.requests and not preferences.exists() and not cert_cache.exists()
+        assert connect(profile, {**form, "caFile": str(wrong_ip_cert)})["code"] == "trust_changed"
+        server.metadata = {"realm": "different-realm"}
+        assert connect(profile, form)["code"] == "wrong_realm"
+        assert not preferences.exists() and not cert_cache.exists()
+
+        server.metadata = {}
+        result = connect(profile, form)
+        assert result["ok"] and result["lanCertificate"] is True
+        pin = Path(result["connectionCaFile"])
+        digest = certificate_pin(cert)
+        assert pin.is_file() and pin.name == "of-leaf-" + digest + ".pem"
+        assert Path(json.loads(preferences.read_bytes())["caFile"]) == pin
+        assert probe(profile, form)["ok"] and connect(profile, form)["lanCertificate"] is True
+        server.metadata = {"realm_id": "a" * 32, "public_endpoints": [address, "https://public.invalid:18443"]}
+        assert [line["publicTls"] for line in probe(profile, form)["lines"]] == [address]
+        server.metadata = {}
+
+        rotated, rotated_key = ip_certificate(temp, "lan-rotation")
+        server.test_context.load_cert_chain(rotated, rotated_key)
+        requests_before = list(server.requests)
+        assert connect(profile, form)["code"] == "trust_changed"
+        try:
+            request({"publicTls": address, "caFile": str(pin)}, "POST", "/local/v1/accounts/login", {"password": "fixture-only"})
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise AssertionError("the account request accepted a different LAN certificate")
+        assert server.requests == requests_before
+        renewed = connect(profile, {"address": address + "#ofsf=" + certificate_pin(rotated)})
+        assert renewed["ok"] and renewed["lanCertificate"] is True and Path(renewed["connectionCaFile"]) != pin
+
+    with patch.dict(os.environ, LOCALAPPDATA=str(profile)), endpoint(wrong_ip_cert, wrong_ip_key) as server:
+        address = f"https://127.0.0.1:{server.server_port}"
+        saved = preferences.read_bytes()
+        try:
+            connect(profile, {"address": address})
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise AssertionError("LAN trust accepted a certificate with no matching IP SAN")
+        assert not server.requests and preferences.read_bytes() == saved
+    print("PASS first-use LAN trust, rejection of the wrong realm and SAN, and pinned certificate rotation", flush=True)
+
+
+def public_invite_cases(temp, endpoint, cert, key, replacement_cert, replacement_key):
+    from player_connection import connect, probe
+
+    profile = temp / "public-invite-profile"
+    profile.mkdir()
+    preferences = profile / "player-settings.json"
+    pin_home = profile / "OF_SF/Certificates"
+    with patch.dict(os.environ, LOCALAPPDATA=str(profile)), endpoint(cert, key) as server:
+        address = f"https://localhost:{server.server_port}"
+        replacement_invite = address + "#ofsf=" + certificate_pin(replacement_cert)
+        valid = address + "#ofsf=" + certificate_pin(cert)
+        for action in (probe, connect):
+            assert action(profile, {"address": replacement_invite, "caFile": str(cert)})["code"] == "invite_mismatch"
+            assert server.requests == [] and not pin_home.exists() and not preferences.exists()
+
+        assert connect(profile, {"address": address, "caFile": str(cert)})["ok"]
+        saved = preferences.read_bytes()
+        server.metadata = {"realm": "different-realm"}
+        assert connect(profile, {"address": valid})["code"] == "wrong_realm"
+        assert preferences.read_bytes() == saved and not pin_home.exists()
+
+        server.metadata = {}
+        pinned = connect(profile, {"address": valid})
+        old_pin = Path(pinned["connectionCaFile"])
+        assert pinned["ok"] and old_pin.is_file()
+        frozen = preferences.read_bytes()
+        server.test_context.load_cert_chain(replacement_cert, replacement_key)
+        before = list(server.requests)
+        assert probe(profile, {"address": address})["code"] == "trust_changed"
+        assert connect(profile, {"address": valid})["code"] == "invite_mismatch"
+        assert server.requests == before and preferences.read_bytes() == frozen
+        renewed = connect(profile, {"address": replacement_invite})
+        assert renewed["ok"] and Path(renewed["connectionCaFile"]) != old_pin
+        assert b"#ofsf=" not in preferences.read_bytes()
+    print("PASS public invitation leaf pinning, rejection before HTTP, wrong realm, and invitation-only rotation", flush=True)
 
 
 def line_probe_cases(temp, certificate, key, untrusted_certificate, untrusted_key):
@@ -81,7 +209,11 @@ def line_probe_cases(temp, certificate, key, untrusted_certificate, untrusted_ke
             pass
 
         def handle(self):
-            if self.rfile.readline(64) == b"OF-SF/1 ACCOUNT\n":
+            try:
+                preface = self.rfile.readline(64)
+            except (ConnectionResetError, ConnectionAbortedError):
+                return  # Fingerprint discovery and rejection send no application protocol data.
+            if preface == b"OF-SF/1 ACCOUNT\n":
                 super().handle()
 
         def parse_request(self):
@@ -179,11 +311,9 @@ def line_probe_cases(temp, certificate, key, untrusted_certificate, untrusted_ke
 
     # Two different authorities for the same gateway, and a separate realm
     # whose public metadata deliberately duplicates the selected realm's list.
-    gateway_cert, gateway_key = temp / "lines.pem", temp / "lines.key"
-    subprocess.run(["openssl", "req", "-config", str(temp / "openssl-test.cnf"),
-                    "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1", "-subj", "/CN=localhost",
-                    "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1", "-addext", "basicConstraints=critical,CA:TRUE",
-                    "-keyout", str(gateway_key), "-out", str(gateway_cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    gateway_cert, gateway_key = ip_certificate(temp, "lines")
+    lan_pin_cases(temp, endpoint, gateway_cert, gateway_key, untrusted_certificate, untrusted_key)
+    public_invite_cases(temp, endpoint, certificate, key, untrusted_certificate, untrusted_key)
     with ExitStack() as stack:
         origin = stack.enter_context(endpoint(gateway_cert, gateway_key, delay=1.2))
         fast = stack.enter_context(endpoint(gateway_cert, gateway_key))
@@ -287,17 +417,16 @@ def exercise_window(root,temp,cert,key):
             rotation=temp/"rotation-profile";rotation.mkdir()
             with patch.dict(os.environ, LOCALAPPDATA=str(rotation)):
                 from player_connection import connect
-                leaf=connect(rotation,{"address":url})
-                assert connect(rotation,{"address":url,"fingerprint":leaf["fingerprint"]})["ok"]
+                invite=url+"#ofsf="+certificate_pin(cert)
+                assert connect(rotation,{"address":invite})["ok"]
                 second,key2=temp/"rotation.pem",temp/"rotation.key"
                 subprocess.run(["openssl","req","-config",str(temp/"openssl-test.cnf"),"-newkey","rsa:2048","-nodes","-x509","-days","1","-subj","/CN=localhost",
                                 "-addext","subjectAltName=DNS:localhost","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,digitalSignature,keyCertSign",
                                 "-keyout",str(key2),"-out",str(second)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
                 context.load_cert_chain(second,key2)
                 assert connect(rotation,{"address":url})["code"]=="trust_changed"
-                new=connect(rotation,{"address":url,"renew":True})
-                assert new["code"]=="fingerprint_required" and new["fingerprint"]!=leaf["fingerprint"]
-                assert connect(rotation,{"address":url,"renew":True,"fingerprint":new["fingerprint"]})["ok"]
+                assert connect(rotation,{"address":invite})["code"]=="invite_mismatch"
+                assert connect(rotation,{"address":url+"#ofsf="+certificate_pin(second)})["ok"]
                 context.load_cert_chain(cert,key)
             line_probe_cases(temp, cert, key, second, key2)
             legacy = connect(rotation,{"address":url,"caFile":str(cert),"inspectCatalog":True})
@@ -305,7 +434,8 @@ def exercise_window(root,temp,cert,key):
             binary=compile_probe(root)
             # Only this in-process test issuer uses deterministic challenge text. The binary and player CLI are unmodified.
             answers=itertools.cycle("23456")
-            probe_env = {**os.environ, "OF_TEST_OTHER_REALM": alternate}
+            probe_env = {**os.environ, "OF_TEST_OTHER_REALM": alternate,
+                         "OF_TEST_REALM_INVITE": url + "#ofsf=" + certificate_pin(cert)}
             if os.environ.get("OF_TEST_LAUNCHER_LOCAL") == "1":
                 with socket.socket() as listener:
                     listener.bind(("0.0.0.0", 0))

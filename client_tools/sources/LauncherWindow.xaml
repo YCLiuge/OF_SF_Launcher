@@ -254,7 +254,7 @@
             <TextBlock x:Name="Heading" Text="登录区服" Style="{StaticResource PageTitle}" Margin="0,0,0,11"/>
             <Border Style="{StaticResource Card}" Padding="12,8,12,9" Margin="0,0,0,10"><StackPanel>
             <DockPanel Margin="0,0,0,5"><TextBlock DockPanel.Dock="Right" Text="默认端口 18443" FontSize="11" Foreground="#5A7064" VerticalAlignment="Bottom"/><TextBlock Text="服务器地址" FontSize="12.5" FontWeight="SemiBold" Foreground="#3D544A"/></DockPanel>
-            <ComboBox x:Name="Endpoint" IsEditable="True" IsTextSearchEnabled="False" Tag="输入服主提供的域名或 IP，例如 game.example.com" AutomationProperties.Name="服务器 IP 或域名"/>
+            <ComboBox x:Name="Endpoint" IsEditable="True" IsTextSearchEnabled="False" Tag="填写内网 IP 或粘贴服主发来的联机地址" AutomationProperties.Name="服务器地址或联机地址"/>
             <StackPanel Orientation="Horizontal" Margin="2,6,0,0" ToolTip="延迟包含 TLS 握手">
               <Ellipse x:Name="ProbeDot" Width="7" Height="7" Fill="#A5B3AB" Margin="0,0,6,0" VerticalAlignment="Center"/>
               <TextBlock x:Name="ProbeText" Text="等待输入地址" Foreground="#4A6357" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
@@ -337,7 +337,7 @@
                 </Border>
                 <TextBlock Text=".NET 6.0 运行环境" FontSize="12.5" FontWeight="SemiBold" Foreground="#2A443B" VerticalAlignment="Center"/>
               </DockPanel>
-              <TextBlock x:Name="DotnetHint" Style="{StaticResource Note}" Margin="0,4,0,8" Text="MelonLoader 需 64 位 .NET 6.0 运行时；缺少时启动游戏会自动下载微软官方便携版（免管理员，约 26 MB），也可点击下方按钮提前补全。"/>
+              <TextBlock x:Name="DotnetHint" Style="{StaticResource Note}" Margin="0,4,0,8" Text="MelonLoader 使用 64 位 .NET 6.0。已有运行环境会直接复用，缺少时会优先校验并安装随包提供的便携版，也可在这里提前补全。"/>
               <WrapPanel>
                 <Button x:Name="InstallDotnetBtn" Style="{StaticResource Secondary}" Content="一键补全 .NET 6.0 环境" Padding="11,5" FontSize="12" MinHeight="28"/>
               </WrapPanel>
@@ -375,14 +375,7 @@
               </WrapPanel>
             </StackPanel></Border>
             <Border Style="{StaticResource Card}" Margin="0,10,0,0"><StackPanel>
-              <Expander Header="连接与证书"><StackPanel Margin="0,6,0,0">
-                <TextBlock x:Name="TrustLabel" Style="{StaticResource Note}" Margin="0,0,0,8"/>
-                <WrapPanel>
-                  <Button x:Name="SelectCa" Content="选择 CA 证书" Margin="0,0,6,6" Padding="10,5" FontSize="12"/>
-                  <Button x:Name="Reverify" Content="重新核对证书" Margin="0,0,6,6" Padding="10,5" FontSize="12"/>
-                  <Button x:Name="Test" Style="{StaticResource Secondary}" Content="测试区服连接" Margin="0,0,0,6" Padding="10,5" FontSize="12" MinHeight="28"/>
-                </WrapPanel>
-              </StackPanel></Expander>
+              <Button x:Name="Test" Style="{StaticResource Secondary}" Content="测试区服连接" HorizontalAlignment="Left" Padding="10,5" FontSize="12" MinHeight="28"/>
               <Border Height="1" Background="#E6EEE9" Margin="0,10"/>
               <Expander Header="本机副本管理"><StackPanel Margin="0,6,0,0">
                 <TextBlock Style="{StaticResource Note}" Margin="0,0,0,8" Text="仅清理本机生成的隔离副本与连接配置，不改动原版游戏目录，也不影响保存在区服上的角色存档。"/>
@@ -408,8 +401,8 @@
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="120"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
-                  <TextBlock Text="对外 TLS 端口" Style="{StaticResource Field}" Margin="0,4,0,4"/>
-                  <TextBox x:Name="ServerPort" MaxLength="5" Tag="18443" AutomationProperties.Name="对外 TLS 端口"/>
+                  <TextBlock Text="联机端口" Style="{StaticResource Field}" Margin="0,4,0,4"/>
+                  <TextBox x:Name="ServerPort" MaxLength="5" Tag="18443" AutomationProperties.Name="联机端口"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                   <TextBlock Text="公网/穿透域名或 IP（选填）" Style="{StaticResource Field}" Margin="0,4,0,4"/>
@@ -421,14 +414,10 @@
             </Expander></Border>
             <Border x:Name="ServerShareCard" Style="{StaticResource Card}" Margin="0,10,0,0" Visibility="Collapsed"><StackPanel>
               <TextBlock Text="邀请朋友" Style="{StaticResource CardTitle}"/>
-              <TextBlock Text="朋友连接地址（局域网 / 自定义域名）" Style="{StaticResource Field}" Margin="0,8,0,4"/>
-              <TextBox x:Name="FriendServerUrls" IsReadOnly="True" Tag="启动服务器后自动生成连接地址"/>
-              <DockPanel Margin="0,8,0,4">
-                <TextBlock x:Name="LocalCertShort8" DockPanel.Dock="Right" Text="—" FontFamily="Consolas" FontWeight="Bold" FontSize="13" Foreground="#126B57"/>
-                <TextBlock Text="证书 SHA-256 指纹末 8 位" FontSize="12" FontWeight="SemiBold" Foreground="#3D544A"/>
-              </DockPanel>
-              <WrapPanel Margin="0,3,0,0">
-                <Button x:Name="CopyServerInvite" Content="复制联机邀请" Margin="0,0,6,3" Padding="10,5" FontSize="12"/>
+              <TextBlock Text="选择朋友可访问的线路" Style="{StaticResource Field}" Margin="0,8,0,4"/>
+              <ComboBox x:Name="FriendServerUrls" AutomationProperties.Name="选择要复制的联机地址"/>
+              <WrapPanel Margin="0,8,0,0">
+                <Button x:Name="CopyServerInvite" Content="复制联机地址" Margin="0,0,6,3" Padding="10,5" FontSize="12"/>
                 <Button x:Name="AllowLocalFirewall" Style="{StaticResource Secondary}" Content="放行防火墙端口" Margin="0,0,0,3" Padding="10,5" FontSize="12" MinHeight="28"/>
               </WrapPanel>
             </StackPanel></Border>
@@ -438,20 +427,18 @@
                 <Button x:Name="OpenLocalAdmin" Style="{StaticResource Secondary}" Content="Web 管理台" Margin="0,0,6,6" Padding="10,5" FontSize="12" MinHeight="28"/>
                 <Button x:Name="BackupLocalServer" Style="{StaticResource Secondary}" Content="备份存档" Margin="0,0,6,6" Padding="10,5" FontSize="12" MinHeight="28"/>
                 <Button x:Name="OpenServerFolder" Style="{StaticResource Ghost}" Content="存档目录" Margin="0,0,6,6"/>
-                <Button x:Name="OpenCertFolder" Style="{StaticResource Ghost}" Content="证书目录" Margin="0,0,6,6"/>
                 <Button x:Name="StopLocalServer" Style="{StaticResource Danger}" Content="停止服务器" Margin="0,0,0,6"/>
               </WrapPanel>
             </StackPanel></Border>
           </StackPanel>
           <StackPanel x:Name="HelpPanel" Visibility="Collapsed">
             <TextBlock Text="使用帮助" Style="{StaticResource PageTitle}" Margin="0,0,0,12"/>
-            <Expander x:Name="HelpAccount" Header="如何连接区服并注册账号？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="在「服务器地址」填写服主提供的域名或 IP（默认端口 18443，非默认端口请填 域名:端口）。下方指示灯变为绿色「在线」后，老玩家直接登录，新玩家切换到「注册」。&#10;&#10;区服账号与原平台账号相互独立：账号长度为 3–40 位（支持汉字、字母、数字及 _ . -），密码为 8–128 位字符；角色名全服唯一，输入时会自动连服查重，留空则由区服自动生成。首次进图前可确认队长昵称并设置生日。"/></Expander>
+            <Expander x:Name="HelpAccount" Header="如何连接区服并注册账号？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="在「服务器地址」粘贴服主发来的完整联机地址。同一局域网内也可直接填写服主的内网 IP。默认端口为 18443，使用其他端口时，请在地址后加上端口。老玩家直接登录，新玩家切换到「注册」。&#10;&#10;区服账号与原平台账号相互独立：账号长度为 3–40 位（支持汉字、字母、数字及 _ . -），密码为 8–128 位字符；角色名全服唯一，留空可由区服自动生成。首次进图前可确认队长昵称并设置生日。"/></Expander>
             <Expander x:Name="HelpGame" Header="TapTap / B 站客户端目录怎么选？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="支持直接将单文件登陆器放入原游戏目录运行（自动识别），也可放在任意目录后在「设置 → 游戏客户端」选择 TapTap 或 B 站国服 1.1.12 游戏安装目录（或对应启动器游戏库），点击「检查客户端版本」即可核对。Steam 国际版（1.0.9）因活动、卡池及配置表差异较大，暂不支持。&#10;&#10;登陆器通过同分区 NTFS 硬链接在独立子目录创建隔离副本，不会修改原版客户端文件。与原游戏在同一磁盘分区时，「副本存放位置」留空即可。"/></Expander>
-            <Expander x:Name="HelpLaunch" Header="如何使用区服直连？缺 .NET 怎么办？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="TapTap 和 B 站国服 1.1.12 均使用 OF_SF 区服账号和 MelonLoader 直连。升级后会自动启用区服直连。&#10;&#10;• MelonLoader 需要 64 位 .NET 6.0 运行时。若本机缺少这个版本，登陆器会在启动时下载微软官方便携版（约 26 MB、免管理员、SHA-512 校验）。也可在设置页提前补全。&#10;• 首次初始化约需 1–3 分钟。若内置解析组件无法启动，请核对安全软件的拦截记录和登陆器文件。"/></Expander>
+            <Expander x:Name="HelpLaunch" Header="如何使用区服直连？缺 .NET 怎么办？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="TapTap 和 B 站国服 1.1.12 均使用 OF_SF 区服账号和 MelonLoader 直连。升级后会自动启用区服直连。&#10;&#10;• MelonLoader 会优先复用已安装的 64 位 .NET 6.0。缺少时，启动器会先使用随包提供的官方便携运行时，缺少安装包时再下载。补全前会校验 SHA-512，也可在设置页提前补全。&#10;• 首次准备游戏文件和资源时可以在登录页查看当前进度。启动交接后，请在游戏窗口等待区服连接。"/></Expander>
             <Expander x:Name="HelpImport" Header="怎样导入或继承已有存档？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="仅限新账号首次进入场景前使用。请先注册并登录区服账号，点击「继承已有存档」，选择全进度备份工具导出的 ZIP、snapshot.json 或备份目录。&#10;&#10;在预览窗口核对 UID、角色名、探索员与物品无误后再确认导入；首次进入场景前可随时在同一窗口撤销导入。建议妥善保留原始备份文件。"/></Expander>
-            <Expander x:Name="HelpTrust" Header="出现证书核对提示怎么处理？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="使用受信任公有证书的区服会自动完成校验。若区服使用自签私有证书，请通过群公告等可信渠道向服主核对完整 SHA-256 指纹，输入指纹末 8 位确认；也可在「设置 → 连接与证书」直接导入服主提供的 PEM/CRT 证书文件。"/></Expander>
-            <Expander x:Name="HelpIssues" Header="连不上区服、忘记密码或黑屏怎么排查？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="连不上区服时，请核对域名与端口，在「设置 → 连接与证书」点击「测试区服连接」并确认区服已开放；图形验证码失效请点「换一张」。&#10;&#10;记得旧密码可在登录页点「修改密码」，忘记密码请联系服主管理员重置。若启动游戏出现黑屏，先退出游戏，在「设置 → 游戏显示模式」切换为「窗口模式（1280 × 720，黑屏恢复）」，保存后重试。"/></Expander>
-            <Expander x:Name="HelpLocalServer" Header="怎样一键本地开服并开放给朋友？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="在「本地开服」点击「一键启动本地服」。服务器就绪后会自动切到本机区服，已有账号可登录，首次游玩请选择注册。游戏仍需要 TapTap 或 B 站国服 1.1.12 客户端。&#10;&#10;• 局域网朋友：回到「本地开服」，放行防火墙端口后复制联机邀请。朋友首次连接时需核对证书指纹。&#10;• 公网联机：在「开服设置」填写已配置好的公网或穿透域名，再启动服务器签发对应证书。关闭启动器后服务器继续运行，可在「本地开服」里停服。"/></Expander>
+            <Expander x:Name="HelpIssues" Header="连不上区服、忘记密码或黑屏怎么排查？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="连不上区服时，可在设置页点击「测试区服连接」。联机地址失效时，请向服主索取新地址并完整粘贴。图形验证码失效时请点「换一张」。&#10;&#10;记得旧密码可在登录页点「修改密码」，忘记密码请联系服主管理员重置。若启动游戏出现黑屏，先退出游戏，在「设置 → 游戏显示模式」切换为「窗口模式（1280 × 720，黑屏恢复）」，保存后重试。"/></Expander>
+            <Expander x:Name="HelpLocalServer" Header="怎样一键本地开服并开放给朋友？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="在「本地开服」点击「一键启动本地服」。服务器就绪后会自动切到本机区服，已有账号可登录，首次游玩请选择注册。游戏仍需要 TapTap 或 B 站国服 1.1.12 客户端。&#10;&#10;• 局域网朋友：放行防火墙端口后，选择内网线路并复制联机地址。朋友可以粘贴完整地址，也可以直接填入内网 IP 和端口。&#10;• 公网联机：在「开服设置」填写已配置好的公网或穿透域名或 IP，开服后选择该线路并把完整地址发给朋友。关闭启动器后服务器继续运行，可在「本地开服」里停服。"/></Expander>
             <Expander x:Name="HelpModUpdate" Header="如何自动更新登陆器与一键部署 Mod？" Style="{StaticResource HelpTopic}"><TextBlock Style="{StaticResource HelpBody}" Text="• 自动更新：默认每次启动自动查询 GitHub 最新正式版，有新版时顶部会弹出更新横幅；也可在「设置 → 版本与自动更新」手动检查，下载后会自动校验 SHA-256 并原位升级，不会丢失配置与副本。&#10;• 一键部署 Mod：在「设置 → 一键 Mod 部署」点击「一键在线部署 Mod」，会自动安装 MelonLoader、离线生成组件、overfiled-mod 宿主与区服扩展目录并配置当前区服地址；也支持一键导入额外 .dll/.zip 模块或安全卸载扩展。"/></Expander>
           </StackPanel>
         </Grid>
@@ -466,6 +453,13 @@
         <Button x:Name="ReturnHelp" Content="返回登录" Visibility="Collapsed" Style="{StaticResource Primary}"/>
       </Grid>
       <Border x:Name="Feedback" Grid.Row="3" Visibility="Collapsed" Background="#EAF3EE" BorderBrush="#CBE0D5" BorderThickness="1" CornerRadius="7" Padding="10,7" Margin="0,8,4,0"><StackPanel>
+        <StackPanel x:Name="LaunchProgress" Visibility="Collapsed" Margin="0,0,0,6">
+          <DockPanel>
+            <TextBlock x:Name="LaunchProgressTime" DockPanel.Dock="Right" Foreground="#526D62" FontSize="11" Margin="8,2,0,0"/>
+            <TextBlock x:Name="LaunchProgressTitle" Foreground="#126B57" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+          </DockPanel>
+          <UniformGrid x:Name="LaunchProgressSteps" Rows="1" Margin="-2,6,-2,0"/>
+        </StackPanel>
         <TextBlock x:Name="Status" TextWrapping="Wrap" Foreground="#284B3E" FontSize="12" LineHeight="17" AutomationProperties.LiveSetting="Polite"/>
         <ProgressBar x:Name="FeedbackProgress" Height="3" Margin="0,5,0,1" Foreground="#126B57" IsIndeterminate="True" Visibility="Collapsed" AutomationProperties.Name="正在处理"/>
       </StackPanel></Border>

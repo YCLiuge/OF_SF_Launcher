@@ -3,6 +3,7 @@ from concurrent.futures import Future, wait
 from contextlib import closing
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,32 @@ sys.path.insert(0, str(ROOT/"client_tools"))
 from player_tls_channels import PIN_FILE, PlayerTlsChannels, entered_address, player_address
 
 UNKNOWN_CA = (18, 19, 20, 21)
+INVITE_FRAGMENT = re.compile(r"ofsf=([0-9a-fA-F]{64})")
+LAN_NETWORKS = tuple(ipaddress.ip_network(prefix) for prefix in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+))
+
+
+def parse_address(value):
+    address, separator, fragment = value.strip().partition("#")
+    if not separator:
+        return entered_address(address), ""
+    match = INVITE_FRAGMENT.fullmatch(fragment)
+    if not match or not address.lower().startswith("https://"):
+        raise ValueError("联机地址格式不正确，请粘贴服主发来的完整地址。")
+    return entered_address(address), match.group(1).lower()
+
+
+def is_lan_ip(address):
+    """Limit first-use trust to explicitly entered private IP literals."""
+    try:
+        url = urlsplit(address)
+        if url.scheme != "https":
+            return False
+        host = ipaddress.ip_address(url.hostname)
+    except ValueError:
+        return False
+    return host.is_loopback or any(host in network for network in LAN_NETWORKS)
 
 
 def fingerprint(der):
@@ -61,13 +88,10 @@ def observed_leaf(channels):
             return tls.getpeercert(binary_form=True)
 
 
-def validated_leaf(address, der, folder):
+def temporary_leaf(der, folder):
     name = folder/("of-leaf-"+fingerprint(der)+".pem")
     name.write_text(ssl.DER_cert_to_PEM_cert(der), encoding="ascii")
-    # Validate expiry, TLS server purpose and SAN against that exact certificate before offering it.
-    with PlayerTlsChannels(address, str(name)).verified_socket():
-        pass
-    return name
+    return str(name)
 
 
 PUBLIC_ROOT = Path(__file__).with_name("certificates")/"sectigo-public-server-r46.crt"
@@ -173,6 +197,19 @@ def _probe_region(address, ca, expected_leaf=""):
             return response.status, region, max(1, round((time.perf_counter() - start) * 1000)), der
 
 
+def region_with_pin(address, invite_pin=""):
+    der = observed_leaf(PlayerTlsChannels(address, ""))
+    leaf = fingerprint(der)
+    if invite_pin and invite_pin != leaf:
+        raise ssl.SSLCertVerificationError("此联机地址与区服当前身份不一致。")
+    with tempfile.TemporaryDirectory(prefix="ofsf-cert-") as tmp:
+        return _probe_region(address, temporary_leaf(der, Path(tmp)), leaf)
+
+
+def has_invite_pin(ca, invite_pin):
+    return bool(ca and Path(ca).name == f"of-leaf-{invite_pin}.pem" and Path(ca).is_file())
+
+
 def _port_group(ports):
     if not isinstance(ports, list) or not 1 <= len(ports) <= MAX_PUBLIC_PORTS:
         return frozenset()
@@ -212,6 +249,9 @@ def _discover_lines(address, ca, group, latency, leaf):
     alternatives = set(group["endpoints"])
     alternatives.update(player_address(f"https://{authority}:{port}") for port in group["ports"])
     alternatives.discard(address)
+    if is_lan_ip(address) and PIN_FILE.fullmatch(Path(ca).name):
+        # First-use trust from a LAN address cannot authorize a public alternative.
+        alternatives = {target for target in alternatives if is_lan_ip(target)}
     lines = {address: {"publicTls": address, "port": urlsplit(address).port or 443, "latencyMs": latency, "status": "online"}}
     probes = {}
     for target in alternatives:
@@ -231,10 +271,14 @@ def _discover_lines(address, ca, group, latency, leaf):
 def probe(root, form):
     from private_account_api import PRIVATE_REALM
 
-    address = entered_address(form["address"])
+    address, invite_pin = parse_address(form["address"])
     ca = selected_ca(root, address, form.get("caFile"))
 
     def read_seed():
+        if invite_pin:
+            if has_invite_pin(ca, invite_pin):
+                return ca, _probe_region(address, ca, invite_pin)
+            return "", region_with_pin(address, invite_pin)
         try:
             return ca, _probe_region(address, ca)
         except ssl.SSLCertVerificationError as error:
@@ -245,15 +289,23 @@ def probe(root, form):
 
     try:
         anchor, (status, region, elapsed, der) = _start_probe(read_seed).result(timeout=SEED_PROBE_SECONDS)
-    except ssl.SSLCertVerificationError:
-        return {"ok": False, "code": "untrusted"}
+    except ssl.SSLCertVerificationError as error:
+        if invite_pin:
+            return {"ok": False, "code": "invite_mismatch"}
+        if ca:
+            return {"ok": False, "code": "trust_changed"}
+        if is_lan_ip(address) and getattr(error, "verify_code", None) in UNKNOWN_CA:
+            return {"ok": False, "code": "lan_unseen"}
+        return {"ok": False, "code": "invite_required"}
     if status != 200 or region.get("realm") != PRIVATE_REALM:
         return {"ok": False, "code": "wrong_realm"}
     features = region.get("account_features") or []
-    result = {"ok": True, "latencyMs": elapsed, "publicTls": address, "caFile": anchor, "nicknameCheck": "nickname_check_v1" in features}
+    temporary_invite = bool(invite_pin and not anchor)
+    result = {"ok": True, "latencyMs": elapsed, "publicTls": address, "caFile": anchor,
+              "nicknameCheck": not temporary_invite and "nickname_check_v1" in features}
     group = _line_group(region)
     leaf = fingerprint(der)
-    lines = _discover_lines(address, anchor, group, elapsed, leaf) if group else []
+    lines = _discover_lines(address, anchor, group, elapsed, leaf) if group and not temporary_invite else []
     if lines and (len(lines) > 1 or group["realmId"]):
         result["lines"] = lines
         result["publicPorts"] = group["ports"]
@@ -278,45 +330,42 @@ def save_verified_leaf(der):
 def connect(root, form):
     from private_account_api import PRIVATE_REALM
 
-    address = entered_address(form["address"])
+    address, invite_pin = parse_address(form["address"])
     expected = form.get("expectedLine")
     expected_leaf = expected.get("leaf") if isinstance(expected, dict) else ""
-    line_changed = {"ok": False, "code": "line_group_changed", "message": "所选线路的证书或区服信息已变化，请重新输入可信入口并测速。"}
-    if expected is not None and (not isinstance(expected_leaf, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_leaf)):
+    line_changed = {"ok": False, "code": "line_group_changed", "message": "所选线路的连接信息已变化，请使用服主提供的最新联机地址。"}
+    if expected is not None and (not isinstance(expected_leaf, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_leaf)
+                                 or (invite_pin and invite_pin != expected_leaf)):
         return line_changed
-    existing_ca = selected_ca(root, address, "")
-    ca = form.get("caFile") or existing_ca
-    renew = form.get("renew") is True and bool(existing_ca) and (PIN_FILE.fullmatch(Path(existing_ca).name) or configured_public_root(existing_ca))
-    if renew and not form.get("caFile"):
-        ca = ""
-    if configured_public_root(ca) and not Path(ca).exists():
-        ca = str(public_root_path())
-    try:
-        region_response = _probe_region(address, ca, expected_leaf)
-    except ssl.SSLCertVerificationError as err:
-        if expected is not None:
-            return line_changed
-        if ca:
-            return {"ok":False,"code":"trust_changed","message":"此区服与已保存的证书不符。请联系服主核实；证书确已更新时可在设置中重新核对。"}
-        if getattr(err, "verify_code", None) not in UNKNOWN_CA:
-            raise
-        ca = str(public_root_path())
+    ca = selected_ca(root, address, form.get("caFile"))
+    lan_ip = is_lan_ip(address)
+    learned = False
+    if invite_pin:
+        learned = not has_invite_pin(ca, invite_pin)
         try:
-            region_response = _probe_region(address, ca)
-        except ssl.SSLCertVerificationError as public_error:
-            if getattr(public_error, "verify_code", None) not in UNKNOWN_CA:
+            region_response = region_with_pin(address, invite_pin) if learned else _probe_region(address, ca, invite_pin)
+        except ssl.SSLCertVerificationError:
+            return {"ok": False, "code": "invite_mismatch", "message": "联机地址已失效或与此区服不符，请向服主索取最新邀请。"}
+    else:
+        try:
+            region_response = _probe_region(address, ca, expected_leaf)
+        except ssl.SSLCertVerificationError as error:
+            if expected is not None:
+                return line_changed
+            if ca:
+                return {"ok": False, "code": "trust_changed", "message": "此区服的连接信息已变化，请粘贴服主发来的最新联机地址。"}
+            if getattr(error, "verify_code", None) not in UNKNOWN_CA:
                 raise
-            der = observed_leaf(PlayerTlsChannels(address, ""))
-            digest = fingerprint(der)
-            requested = form.get("fingerprint", "")
-            if requested and requested != digest:
-                return {"ok":False,"code":"trust_changed","message":"两次连接看到的证书不同。请重新向服主核实。"}
-            with tempfile.TemporaryDirectory(prefix="ofsf-cert-") as tmp:
-                validated_leaf(address, der, Path(tmp))
-            if not requested:
-                return {"ok":False,"code":"fingerprint_required","fingerprint":digest,"address":address}
-            ca = save_verified_leaf(der)
-            region_response = _probe_region(address, ca)
+            ca = str(public_root_path())
+            try:
+                region_response = _probe_region(address, ca)
+            except ssl.SSLCertVerificationError as public_error:
+                if getattr(public_error, "verify_code", None) not in UNKNOWN_CA:
+                    raise
+                if not lan_ip:
+                    return {"ok": False, "code": "invite_required", "message": "请粘贴服主发来的完整联机地址。"}
+                region_response = region_with_pin(address)
+                learned = True
     status, region, _, der = region_response
     if status != 200 or region.get("realm") != PRIVATE_REALM:
         return {"ok":False,"code":"wrong_realm","message":"此端口未提供兼容的 OF_SF 玩家区服。"}
@@ -332,14 +381,20 @@ def connect(root, form):
         elif selected_line != expected:
             return line_changed
     # Bind the actual account and gameplay TLS streams to the verified line certificate as well.
+    if learned:
+        ca = save_verified_leaf(der)
     connection_ca = save_verified_leaf(der) if expected is not None else ca
     remember(root,address,ca,selected_line)
     features=region.get("account_features") or []
     detail = {}
+    if invite_pin and learned:
+        detail["trustReplaced"] = True
+    if lan_ip and PIN_FILE.fullmatch(Path(connection_ca).name):
+        detail["lanCertificate"] = True
     if selected_line is not None:
         detail["lineProof"] = selected_line
     if form.get("inspectCatalog") is True:
-        count = inspect_catalog(address, ca)
+        count = inspect_catalog(address, connection_ca)
         if count is not None:
             detail["catalogItems"] = count
     return {"ok":True, **detail, "publicTls":address, "caFile":ca, "connectionCaFile":connection_ca, "bundledPublicCa":configured_public_root(ca), "lookup":"captcha_lookup_v1" in features, "passwordChange":"password_change_v1" in features, "nicknameCheck":"nickname_check_v1" in features}
@@ -349,8 +404,6 @@ def main():
     form = json.loads(sys.stdin.buffer.read(16385))
     if not isinstance(form,dict) or not isinstance(form.get("address"),str) or len(form["address"])>2048:
         raise ValueError("请输入有效的区服地址。")
-    if form.get("fingerprint") and not re.fullmatch(r"[0-9a-f]{64}",form["fingerprint"]):
-        raise ValueError("指纹格式无效。")
     return probe(ROOT, form) if form.get("probe") is True else connect(ROOT, form)
 
 
@@ -358,7 +411,7 @@ if __name__ == "__main__":
     try:
         result = main()
     except ssl.SSLCertVerificationError:
-        result = {"ok":False,"message":"证书的有效期、域名或信任链不匹配。请向服主核对地址及证书。"}
+        result = {"ok": False, "message": "区服连接信息校验失败，请向服主获取最新联机地址。"}
     except (ValueError, OSError, KeyError, TypeError, http.client.HTTPException, RecursionError):
         result = {"ok":False,"message":"连接失败。请核对 IP 或域名、端口及服务是否在线。"}
     print(json.dumps(result, ensure_ascii=True))

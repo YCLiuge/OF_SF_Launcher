@@ -47,6 +47,8 @@ TITLE="OF_SF 登陆器.exe"
 OUTPUT="OF_SF-Launcher-1.1.12-Windows-x64.zip"
 MARKER=".of-player-patch.json"
 INDEX="player-files.json"
+DOTNET_RUNTIME = "client_tools/channel_login/dotnet-runtime-6.0.36-win-x64.zip"
+DOTNET_RUNTIME_SHA512 = "935db5c6cee19f2c016e67168bfae7b491044735de76c673abb3b125dd325fd5e779d7efe12ba80178d46689ae70a25e558a3fa846417d44c5f4ca256e7f4bf2"
 CLIENT=("native_endpoint.py","client_media.py","native_launch.py","prepare_client.py","realm_addresses.py",
         "private_account_api.py","private_channel_privacy.py","player_patch.py","player_connection.py","player_mod.py",
         "channel_login.py","player_update.py","apply_launcher_update.ps1","player_local_server.py","windows_paths.py")
@@ -76,7 +78,7 @@ def bundled_gateway_entries(repo, checkout, server_name, temp):
     return entries
 
 
-def build(repo, output, *, artwork, server_checkout=None, experimental=False):
+def build(repo, output, *, artwork, server_checkout=None, experimental=False, dotnet_runtime=None):
     repo=repo.resolve()
     checkout=(server_checkout or repo).resolve()
     inputs=server_inputs(checkout)
@@ -118,6 +120,8 @@ def build(repo, output, *, artwork, server_checkout=None, experimental=False):
             repo/"client_tools/channel_login/Il2CppGeneratorOffline.zip",
             "627009ed3746f11289e8f0c845d6c4b1a319cadcf185b1c96666473de8145de4",
         )
+        if dotnet_runtime is not None:
+            entries[DOTNET_RUNTIME] = (dotnet_runtime.absolute(), None)
         entries["client_tools/interop_gen/OFInteropGen.cs"]=(repo/"client_tools/interop_gen/OFInteropGen.cs",None)
         entries["client_tools/interop_gen/OFInteropGen.csproj"]=(repo/"client_tools/interop_gen/OFInteropGen.csproj",None)
         root_cert = "client_tools/certificates/sectigo-public-server-r46.crt"
@@ -152,7 +156,13 @@ def build(repo, output, *, artwork, server_checkout=None, experimental=False):
             for key,(path,expected) in sorted(entries.items()):
                 if not path.is_file() or path.is_symlink():
                     raise ValueError("Expected plain input: "+key)
-                data=path.read_bytes()
+                if key==DOTNET_RUNTIME:
+                    with path.open("rb") as runtime:
+                        data=runtime.read(64*1024*1024+1)
+                    if len(data)>64*1024*1024 or hashlib.sha512(data).hexdigest()!=DOTNET_RUNTIME_SHA512:
+                        raise ValueError("The bundled .NET ZIP must match Microsoft's .NET 6.0.36 Windows x64 SHA-512.")
+                else:
+                    data=path.read_bytes()
                 digest=hashlib.sha256(data).hexdigest()
                 if expected is not None and digest!=expected:
                     raise ValueError("Unexpected player build input: "+key)
@@ -191,5 +201,7 @@ if __name__=="__main__":
     parser.add_argument("--output",type=Path,default=REPO/"release"/OUTPUT)
     parser.add_argument("--artwork",type=Path,required=True)
     parser.add_argument("--experimental",action="store_true",help="Build the isolated launcher preview")
+    parser.add_argument("--dotnet-runtime",type=Path,help="Bundle the original Microsoft .NET 6.0.36 Windows x64 ZIP for offline setup")
     options=parser.parse_args()
-    print(build(options.repo,options.output,artwork=options.artwork,server_checkout=options.server_checkout,experimental=options.experimental))
+    print(build(options.repo, options.output, artwork=options.artwork, server_checkout=options.server_checkout,
+                experimental=options.experimental, dotnet_runtime=options.dotnet_runtime))

@@ -360,19 +360,23 @@ def _resolve_base(form=None):
     return DEFAULT_BASE.resolve()
 
 
+def build_invite_links(urls, leaf_sha256):
+    if not isinstance(leaf_sha256, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", leaf_sha256):
+        return []
+    pin = leaf_sha256.lower()
+    return [f"{url}#ofsf={pin}" for url in urls]
+
+
 def build_share_text(status):
     urls = status.get("friendUrls") or []
-    addr_lines = "\n".join(f"  - {u}" for u in urls) if urls else f"  - https://127.0.0.1:{status['port']}"
-    fp = status.get("certFingerprint", "").upper()
-    fp_grouped = " ".join(fp[i : i + 8] for i in range(0, len(fp), 8)) if len(fp) == 64 else fp
-    short8 = fp[-8:] if len(fp) == 64 else ""
-    return (
-        "【OF_SF 联机区服邀请】\n"
-        f"服务器地址：\n{addr_lines}\n"
-        f"证书 SHA-256 末 8 位：{short8}\n"
-        f"完整指纹：{fp_grouped}\n"
-        "连接方法：在 OF_SF 登陆器填入上方地址，首次连接弹窗核对一致后输入末 8 位指纹即可（或直接导入我发给你的 ca.pem 证书）。"
-    )
+    links = status.get("friendInviteLinks")
+    if links is None:
+        links = build_invite_links(urls, status.get("certFingerprint"))
+    if links:
+        return "\n".join(["【OF_SF 联机区服邀请】", "在 OF_SF 登陆器中粘贴一条完整联机地址。", *links])
+    if urls:
+        return "当前还无法生成联机地址，请完成区服启动。"
+    return f"当前只有本机测试地址 https://127.0.0.1:{status['port']}，可在开服设置中填写朋友可访问的地址。"
 
 
 def get_status(form=None):
@@ -425,10 +429,10 @@ def get_status(form=None):
         "caPath": str(ca_path) if ca_path.is_file() else "",
         "certPath": str(cert_path) if cert_path.is_file() else "",
         "certFingerprint": fp,
-        "certShort8": fp[-8:].upper() if len(fp) == 64 else "",
         "lanIps": lan_ips,
         "localUrl": f"https://127.0.0.1:{port}",
         "friendUrls": friend_urls,
+        "friendInviteLinks": build_invite_links(friend_urls, fp),
         "adminUrl": f"http://127.0.0.1:{admin_port}/admin/",
         "managerAvailable": manager_ready,
     }

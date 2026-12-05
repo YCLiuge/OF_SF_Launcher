@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
@@ -12,7 +13,14 @@ namespace OfSfPlayer {
 
         internal static string Endpoint(string input) {
             string raw=(input??"").Trim();
-            if(raw.Length==0||raw.IndexOfAny(new[]{'\\','@','?','#','%'})>=0)return "";
+            int fragment=raw.IndexOf('#');
+            if(fragment>=0){
+                if(!raw.StartsWith("https://",StringComparison.OrdinalIgnoreCase)||
+                   !Regex.IsMatch(raw.Substring(fragment),@"\A#ofsf=[0-9a-fA-F]{64}\z"))return "";
+                // Invitations change verification, not the account's per-origin key.
+                raw=raw.Substring(0,fragment);
+            }
+            if(raw.Length==0||raw.IndexOfAny(new[]{'\\','@','?','%'})>=0)return "";
             if(!raw.Contains("://")){
                 System.Net.IPAddress ip;
                 if(!raw.StartsWith("[")&&System.Net.IPAddress.TryParse(raw,out ip)&&ip.AddressFamily==System.Net.Sockets.AddressFamily.InterNetworkV6)

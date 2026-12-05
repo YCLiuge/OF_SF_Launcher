@@ -1,6 +1,8 @@
 """Install the MelonLoader host, offline Il2Cpp generator dependencies, and OF_SF channel-login mod."""
 import hashlib
+import http.client
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -11,6 +13,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+from urllib.parse import urlsplit
 import zipfile
 
 from windows_paths import ascii_directory
@@ -81,6 +84,7 @@ AV_BLOCKED_MSG = (
 )
 
 DOTNET6_VERSION = "6.0.36"
+BUNDLED_DOTNET = HERE / "channel_login" / f"dotnet-runtime-{DOTNET6_VERSION}-win-x64.zip"
 DOTNET6_URL = "https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-runtime-6.0.36-win-x64.zip"
 DOTNET6_SHA512 = "935db5c6cee19f2c016e67168bfae7b491044735de76c673abb3b125dd325fd5e779d7efe12ba80178d46689ae70a25e558a3fa846417d44c5f4ca256e7f4bf2"
 DOTNET6_MAX_BYTES = 64 * 1024 * 1024
@@ -88,6 +92,11 @@ DOTNET_MISSING_MSG = (
     "未检测到可用的 64 位 .NET 6.0 运行时。"
     "请在「设置 → 渠道登录与运行环境」补全 .NET 6.0，或安装 Microsoft .NET 6.0 Runtime (x64)。"
 )
+
+
+def launcher_progress(message):
+    if sys.stderr is not None:
+        print("OF_PROGRESS " + json.dumps(message, ensure_ascii=True), file=sys.stderr, flush=True)
 
 
 def digest(path, algorithm="sha256"):
@@ -102,19 +111,89 @@ def safe_name(name):
     return rel
 
 
-def download(local_zip):
+def _require_https(url):
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.password is not None or parsed.fragment):
+        raise ValueError("组件下载地址必须使用无账号信息的 HTTPS 链接。")
+
+
+class _HttpsRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            _require_https(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+        finally:
+            # urllib otherwise drains the whole redirect body before following it.
+            fp.close()
+
+
+def _verified_zip(source, *, label, max_bytes, algorithm, checksum, deadline=None, progress=None, source_label=""):
+    content = io.BytesIO()
+    hasher = hashlib.new(algorithm)
+    amount = 0
+    last_progress = 0
+    archive_size = getattr(source, "length", None) if deadline is not None else None
+    if archive_size is not None and archive_size > max_bytes:
+        raise ValueError(f"{label} 安装包超过预期大小。")
+    read = source.read1 if deadline is not None else source.read
+    while True:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError(f"{label} 下载超过允许时限。")
+        chunk = read(256 * 1024)
+        if not chunk:
+            break
+        amount += len(chunk)
+        if amount > max_bytes:
+            raise ValueError(f"{label} 安装包超过预期大小。")
+        content.write(chunk)
+        hasher.update(chunk)
+        if progress and amount - last_progress >= 4 * 1024 * 1024:
+            downloaded = f"{amount / 1024**2:.1f} MiB"
+            total = f" / {archive_size / 1024**2:.1f} MiB" if archive_size else ""
+            progress(f"正在从{source_label}下载 {label}（{downloaded}{total}）…")
+            last_progress = amount
+    if hasher.hexdigest() != checksum:
+        hash_name = "SHA-512" if algorithm == "sha512" else "SHA-256"
+        raise ValueError(f"{label} 安装包 {hash_name} 校验不匹配。")
+    content.seek(0)
+    return zipfile.ZipFile(content)
+
+
+def _download_package(official_url, mirror_variable, *, progress=None, **verification):
+    mirror_url = os.environ.get(mirror_variable, "").strip()
+    sources = [(official_url, "官方来源", 30, 600)]
+    if mirror_url and mirror_url != official_url:
+        sources.insert(0, (mirror_url, "玩家配置的镜像", 8, 75))
+    opener = urllib.request.build_opener(_HttpsRedirect())
+    label = verification["label"]
+    for url, source_label, timeout, budget in sources:
+        if progress:
+            progress(f"正在从{source_label}下载 {label}…")
+        try:
+            _require_https(url)
+            request = urllib.request.Request(url, headers={"User-Agent": "OF-SF-Launcher"})
+            deadline = time.monotonic() + budget
+            with opener.open(request, timeout=timeout) as response:
+                _require_https(response.geturl())
+                return _verified_zip(response, **verification, deadline=deadline,
+                                     progress=progress, source_label=source_label)
+        except (OSError, ValueError, http.client.HTTPException, zipfile.BadZipFile) as error:
+            if url == official_url:
+                if isinstance(error, ValueError):
+                    raise
+                raise ValueError(f"无法从官方来源下载并验证 {label}，请检查网络后重试。") from error
+            if progress:
+                progress(f"镜像下载或校验失败，正在切换 {label} 官方来源…")
+
+
+def download(local_zip, *, progress=None):
+    verification = {"label": "MelonLoader", "max_bytes": 32 * 1024 * 1024,
+                    "algorithm": "sha256", "checksum": MELONLOADER_SHA256}
     if local_zip:
-        source = Path(local_zip)
-        data = source.read_bytes()
-    else:
-        request = urllib.request.Request(MELONLOADER_URL, headers={"User-Agent": "OF-SF-Launcher"})
-        with urllib.request.urlopen(request, timeout=45) as response:
-            data = response.read(32 * 1024 * 1024 + 1)
-    if len(data) > 32 * 1024 * 1024:
-        raise ValueError("MelonLoader 安装包过大。")
-    if hashlib.sha256(data).hexdigest() != MELONLOADER_SHA256:
-        raise ValueError("MelonLoader 安装包 SHA-256 不匹配。")
-    return zipfile.ZipFile(io.BytesIO(data))
+        with Path(local_zip).open("rb") as source:
+            return _verified_zip(source, **verification)
+    return _download_package(MELONLOADER_URL, "OF_SF_MELONLOADER_MIRROR", progress=progress, **verification)
 
 
 def _strip_zone_identifier(path):
@@ -172,7 +251,7 @@ def _core_melon_ready(client):
     return all(item.is_file() and item.stat().st_size > 0 for item in required)
 
 
-def _ensure_melon_host(client, local_zip=None, *, offline=False):
+def _ensure_melon_host(client, local_zip=None, *, offline=False, progress=None):
     melon = client / "MelonLoader" / "net6" / "MelonLoader.dll"
     version = client / "version.dll"
     installed = False
@@ -181,7 +260,9 @@ def _ensure_melon_host(client, local_zip=None, *, offline=False):
             local_zip = BUNDLED
         if offline and not local_zip:
             raise ValueError("离线安装还需要选择 MelonLoader.x64.zip。")
-        archive = download(local_zip)
+        archive = download(local_zip, progress=progress)
+        if progress:
+            progress("正在解包并部署 MelonLoader…")
         with archive:
             for member in archive.infolist():
                 name = safe_name(member.filename)
@@ -463,32 +544,34 @@ def set_dotnet_child_runtime(env, root):
     env.pop("DOTNET_ROOT(x86)", None)
 
 
-def _download_dotnet6_zip(local_zip=None):
+def _download_dotnet6_zip(local_zip=None, *, allow_download=True, progress=None):
+    verification = {"label": ".NET 6.0 运行时", "max_bytes": DOTNET6_MAX_BYTES,
+                    "algorithm": "sha512", "checksum": DOTNET6_SHA512}
     if local_zip:
-        data = Path(local_zip).read_bytes()
-    else:
-        req = urllib.request.Request(DOTNET6_URL, headers={"User-Agent": "OF-SF-Launcher"})
+        with Path(local_zip).open("rb") as source:
+            return _verified_zip(source, **verification)
+    if BUNDLED_DOTNET.is_file():
+        if progress:
+            progress("正在校验内置 .NET 6.0 运行时…")
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                if not resp.geturl().startswith("https://"):
-                    raise ValueError(".NET 运行时下载需要 HTTPS。")
-                data = resp.read(DOTNET6_MAX_BYTES + 1)
-        except OSError as exc:
-            raise ValueError(f"自动下载 .NET 6.0 运行时失败（{exc}）。请检查网络后重试。") from exc
-    if len(data) > DOTNET6_MAX_BYTES:
-        raise ValueError(".NET 6.0 运行时安装包超过预期大小。")
-    actual = hashlib.sha512(data).hexdigest()
-    if actual != DOTNET6_SHA512:
-        raise ValueError(".NET 6.0 运行时安装包 SHA-512 校验不匹配。")
-    return zipfile.ZipFile(io.BytesIO(data))
+            with BUNDLED_DOTNET.open("rb") as source:
+                return _verified_zip(source, **verification)
+        except (OSError, ValueError, zipfile.BadZipFile) as error:
+            if not allow_download:
+                raise ValueError("内置 .NET 6.0 运行时安装包无效，请重新获取完整登陆器。") from error
+            if progress:
+                progress("内置 .NET 6.0 运行时校验失败，正在尝试联网补全…")
+    if not allow_download:
+        raise ValueError(DOTNET_MISSING_MSG)
+    return _download_package(DOTNET6_URL, "OF_SF_DOTNET6_MIRROR", progress=progress, **verification)
 
 
-def ensure_dotnet_runtime(client=None, *, local_zip=None, allow_download=True):
-    """Ensure a 64-bit .NET 6.0 runtime exists; download portable Microsoft runtime if missing."""
+def ensure_dotnet_runtime(client=None, *, local_zip=None, allow_download=True, progress=None):
+    """Reuse an existing x64 .NET 6 runtime or deploy the verified portable package."""
     exe, root = find_dotnet_root(client, require_net6=True)
     if root is not None:
         return exe, root, False
-    if not allow_download and not local_zip:
+    if not allow_download and not local_zip and not BUNDLED_DOTNET.is_file():
         raise ValueError(DOTNET_MISSING_MSG)
 
     dest = _portable_dotnet_dir(client) / DOTNET6_VERSION
@@ -497,7 +580,9 @@ def ensure_dotnet_runtime(client=None, *, local_zip=None, allow_download=True):
     with tempfile.TemporaryDirectory(prefix=".dotnet-", dir=dest.parent) as work:
         staging = Path(work) / "runtime"
         staging.mkdir()
-        with _download_dotnet6_zip(local_zip=local_zip) as archive:
+        with _download_dotnet6_zip(local_zip=local_zip, allow_download=allow_download, progress=progress) as archive:
+            if progress:
+                progress("正在解包并部署 .NET 6.0 运行时…")
             for member in archive.infolist():
                 rel = safe_name(member.filename)
                 if not rel.parts:
@@ -507,7 +592,9 @@ def ensure_dotnet_runtime(client=None, *, local_zip=None, allow_download=True):
                     target.mkdir(parents=True, exist_ok=True)
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    write_atomic(target, archive.read(member))
+                    # The private staging directory is published atomically after validation.
+                    with archive.open(member) as source, target.open("wb") as output:
+                        shutil.copyfileobj(source, output, 256 * 1024)
         if not (_is_x64_binary(staging / exe_name) and _has_supported_fxr(staging) and _has_net6_shared_runtime(staging)):
             raise ValueError("解压后的 .NET 6.0 运行时不完整。")
         try:
@@ -522,7 +609,7 @@ def ensure_dotnet_runtime(client=None, *, local_zip=None, allow_download=True):
     return dest / exe_name, dest, True
 
 
-def dotnet_environment(request, *, install=False):
+def dotnet_environment(request, *, install=False, progress=None):
     client = request.get("client")
     if "source" in request:
         from player_patch import ROOT, choose_home, installed_source, stage
@@ -536,7 +623,7 @@ def dotnet_environment(request, *, install=False):
         from native_launch import changing
 
         with changing(_portable_dotnet_dir(client).parent):
-            _, root, downloaded = ensure_dotnet_runtime(client, local_zip=request.get("zip"))
+            _, root, downloaded = ensure_dotnet_runtime(client, local_zip=request.get("zip"), progress=progress)
     else:
         _, root = find_dotnet_root(client)
         downloaded = False
@@ -577,13 +664,13 @@ def ensure_il2cpp_assemblies(client, *, progress=None):
         return False
 
     current_hash = digest(client / "GameAssembly.dll", "sha512").upper()
+    if progress:
+        progress("正在检查 .NET 6.0 运行时…")
     if _read_config_hash(cfg_path) == current_hash and _assemblies_complete(assemblies_dir):
-        ensure_dotnet_runtime(client, allow_download=True)
+        ensure_dotnet_runtime(client, allow_download=True, progress=progress)
         return False
 
-    if progress:
-        progress("正在检查并补全 .NET 6.0 运行时…")
-    dotnet_exe, dotnet_root, _ = ensure_dotnet_runtime(client, allow_download=True)
+    dotnet_exe, dotnet_root, _ = ensure_dotnet_runtime(client, allow_download=True, progress=progress)
     if dotnet_exe is None and dotnet_root is None:
         raise ValueError(DOTNET_MISSING_MSG)
     if dotnet_exe is None:
@@ -723,15 +810,21 @@ def ensure_il2cpp_assemblies(client, *, progress=None):
     return True
 
 
+def _prepare_runtime(client, progress):
+    if progress:
+        progress("正在校验 MelonLoader 的离线生成组件…")
+    ensure_loader_config(client)
+    ensure_generator_dependencies(client)
+    return ensure_il2cpp_assemblies(client, progress=progress)
+
+
 def ensure_loader_only(client, local_zip=None, *, offline=False, progress=None):
     """Install/repair MelonLoader host and offline Cpp2IL environment without adding OFChannelLogin.dll."""
     client = Path(client).absolute()
     if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
         raise ValueError("客户端副本目录不完整，请先准备游戏副本。")
-    installed = _ensure_melon_host(client, local_zip, offline=offline)
-    ensure_loader_config(client)
-    ensure_generator_dependencies(client)
-    generated = ensure_il2cpp_assemblies(client, progress=progress)
+    installed = _ensure_melon_host(client, local_zip, offline=offline, progress=progress)
+    generated = _prepare_runtime(client, progress)
     return {"ok": True, "installed": installed, "generated": generated, "version": MOD_VERSION}
 
 
@@ -742,10 +835,8 @@ def repair_runtime(client, *, progress=None):
             or not (client / "launcher.exe").is_file()
             or not (client / "GameAssembly.dll").is_file()):
         return False
-    _ensure_melon_host(client)
-    ensure_loader_config(client)
-    ensure_generator_dependencies(client)
-    return ensure_il2cpp_assemblies(client, progress=progress)
+    _ensure_melon_host(client, progress=progress)
+    return _prepare_runtime(client, progress)
 
 
 def sync_module(client):
@@ -758,15 +849,13 @@ def sync_module(client):
         write_atomic(mod, data)
 
 
-def ensure(client, local_zip=None, *, offline=False):
+def ensure(client, local_zip=None, *, offline=False, progress=None):
     client = Path(client).absolute()
     if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
         raise ValueError("客户端副本目录不完整，请先准备游戏副本。")
-    installed = _ensure_melon_host(client, local_zip, offline=offline)
+    installed = _ensure_melon_host(client, local_zip, offline=offline, progress=progress)
     sync_module(client)
-    ensure_loader_config(client)
-    ensure_generator_dependencies(client)
-    generated = ensure_il2cpp_assemblies(client)
+    generated = _prepare_runtime(client, progress)
     return {"ok": True, "installed": installed, "generated": generated, "version": MOD_VERSION}
 
 
@@ -812,13 +901,14 @@ def remove_default(client):
 
 if __name__ == "__main__":
     try:
-        import json
         request = json.loads(sys.stdin.buffer.read(8193) or b"{}")
         action = request.get("action") or "ensure"
+        progress = launcher_progress if request.get("progress") is True else None
         if action in ("check-env", "install-dotnet"):
-            result = dotnet_environment(request, install=action == "install-dotnet")
+            result = dotnet_environment(request, install=action == "install-dotnet", progress=progress)
         else:
-            result = ensure(request["client"], request.get("zip"), offline=bool(request.get("offline")))
+            result = ensure(request["client"], request.get("zip"), offline=bool(request.get("offline")),
+                            progress=progress)
     except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
         result = {"ok": False, "message": str(error)}
     print(json.dumps(result, ensure_ascii=True))

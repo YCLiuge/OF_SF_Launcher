@@ -262,7 +262,7 @@ def channel_login_ready(home):
     )
 
 
-def launch(home, prefs, account, relaunch=False):
+def launch(home, prefs, account, relaunch=False, *, report_progress=False):
     source = prefs.get("source") or ""
     private_channel = requires_direct_login(verify_channel_source(source))
     home = Path(home).absolute()
@@ -289,6 +289,8 @@ def launch(home, prefs, account, relaunch=False):
     ]
     if private_channel:
         command.append("--private-channel-login")
+    if report_progress:
+        command.append("--progress")
     if prefs["caFile"]:
         command.extend(["--ca-file", prefs["caFile"]])
     env = dict(os.environ, OF_LOCAL_GAME_PORT=str(ports["game"]), PYTHONUTF8="1")
@@ -300,10 +302,13 @@ def launch(home, prefs, account, relaunch=False):
             env=env,
             cwd=home,
             check=False,
-            stderr=subprocess.PIPE,
+            stderr=None if report_progress else subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         if result.returncode:
+            if report_progress:
+                # The caller is already reading the child's progress and errors.
+                raise SystemExit(result.returncode)
             detail = (result.stderr or b"").decode("utf-8", errors="replace").strip()
             raise ValueError(detail or "启动未完成，请根据提示检查设置后重试。")
     finally:
@@ -410,6 +415,14 @@ def main():
         repair_legacy_drives(ROOT, read(ROOT / PREFS, {}))
         return
     data = json.loads(sys.stdin.buffer.read(24577))
+    progress = None
+    if data.get("progress") is True:
+        from channel_login import launcher_progress
+
+        def progress(message):
+            if args.action == "prepare-launch":
+                message = f"launch:environment:{message}"
+            launcher_progress(message)
     prefs = read(ROOT / PREFS, {})
     if args.action == "repair-drives":
         print(json.dumps({"ok": True, "removed": repair_legacy_drives(ROOT, prefs)}))
@@ -474,6 +487,8 @@ def main():
         save(ROOT / PREFS, prefs)
         print("设置已保存。")
         return
+    if progress and args.action == "prepare-launch":
+        progress("正在检查原版游戏文件…")
     source = installed_source(data["source"])
     enabled = requires_direct_login(verify_channel_source(source))
     home = choose_home(ROOT, source, data.get("base", ""))
@@ -515,6 +530,8 @@ def main():
         print("设置已保存。")
         return
     if args.action == "prepare-launch" and can_defer_preparation(home, enabled):
+        if progress:
+            progress("已找到游戏副本和运行环境，启动时会复核关键文件。")
         print("已找到客户端副本，启动时将核对完整性。")
         return
     stage(ROOT, home)
@@ -531,11 +548,15 @@ def main():
                 print("当前游戏客户端正在运行。")
                 return
             port = endpoints(home)["http"]
-            result = prepare_installed(source, home, "http://127.0.0.1:" + str(port), compact_only=True)
+            if progress:
+                progress("正在准备原版游戏副本…")
+            copy_progress = (lambda message, **_: progress(message)) if progress else print
+            result = prepare_installed(source, home, "http://127.0.0.1:" + str(port),
+                                       progress=copy_progress, compact_only=True)
             if enabled:
                 from channel_login import ensure as ensure_channel_login
 
-                ensure_channel_login(home / "Client")
+                ensure_channel_login(home / "Client", **({"progress": progress} if progress else {}))
             else:
                 retire_channel_login(home / "Client")
         print(
@@ -543,7 +564,8 @@ def main():
             % (result["sharedBytes"] / 2**30, result["privateBytes"] / 2**30)
         )
     else:
-        launch(home, {**record, "caFile": ca_file}, data["account"], args.action == "relaunch")
+        launch(home, {**record, "caFile": ca_file}, data["account"], args.action == "relaunch",
+               report_progress=progress is not None)
 
 
 if __name__ == "__main__":
