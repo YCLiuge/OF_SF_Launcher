@@ -127,6 +127,11 @@ namespace OfSfPlayer {
                 case "rate_limited":return "操作频繁，请稍后再试。";
                 case "invite_required":case "trust_changed":return "请粘贴服主发来的完整联机地址。";
                 case "invite_mismatch":return "联机地址已失效，请向服主索取新地址。";
+                case "dns_failed":return "区服域名无法解析，请核对地址。";
+                case "connection_timeout":return "区服连接超时，请确认区服在线后重试。";
+                case "connection_refused":return "区服端口拒绝连接，请核对端口和服务器状态。";
+                case "connection_reset":return "区服连接被对方断开，请核对端口和服务器状态。";
+                case "wrong_realm":case "incompatible_endpoint":return "此地址未提供兼容的 OF_SF 玩家区服。";
                 default:return Get(response,"status")=="429"?"请求过于频繁，请稍后再试。":"区服未完成请求（"+Get(response,"code")+"）。";
             }
         }
@@ -138,15 +143,14 @@ namespace OfSfPlayer {
             Status("正在检查区服连接…");
             var result=await Json("player_connection.py",input);
             if(!Flag(result,"ok"))throw new IOException(Error(result));
+            string display=DisplaySavedEndpoint(result);
+            if(display=="")throw new IOException("区服返回了无效的服务器地址。");
             if(Flag(result,"trustReplaced")){
                 if(savedSecretFilled)C<PasswordBox>("Secret").Clear();
                 ResetIdentity();
                 accounts.ForgetPassword(RealmAccounts.Endpoint(Address));
             }
-            var box=C<ComboBox>("Endpoint");string display=DisplayAddress(Get(result,"publicTls"));
-            if(!box.Items.Contains(display))box.Items.Add(display);
-            normalizingEndpoint=true;
-            try{if(box.Text!=display)box.Text=display;}finally{normalizingEndpoint=false;}
+            AddEndpointHistory(display,true);
             object updatedLine;
             if(expectedRealmLine!=null&&result.TryGetValue("lineProof",out updatedLine)&&updatedLine is Data)
                 expectedRealmLine=(Data)updatedLine;

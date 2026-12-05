@@ -331,7 +331,28 @@ class LauncherProbe {
             Pump();
             Assert(endpoint.Text==invitation,"complete invitation retained before joining");
             Click("Test");Ready();
-            Assert(Status().Contains("连接成功")&&endpoint.Text==originalEndpoint,"pasted invitation verified and reduced to its saved origin: "+Status());
+            Assert(Status().Contains("连接成功")&&endpoint.Text==invitation,"complete invitation retained after verification: "+Status());
+            var inviteConfig=(System.Collections.IDictionary)type.GetMethod("Config",P).Invoke(page,null);
+            Assert((string)inviteConfig["publicTls"]==originalEndpoint,"game transport receives only the canonical origin");
+            string prefsFile=Path.Combine(dir,"player-settings.json"), currentPrefs=File.ReadAllText(prefsFile);
+            try{
+                foreach(bool legacy in new[]{false,true}){
+                    if(legacy){
+                        string legacyPrefs=System.Text.RegularExpressions.Regex.Replace(currentPrefs,@",\s*""inviteFingerprint""\s*:\s*""[a-f0-9]{64}""","");
+                        Assert(legacyPrefs!=currentPrefs,"legacy fixture has no explicit saved invitation field");
+                        File.WriteAllText(prefsFile,legacyPrefs);
+                    }
+                    var inviteRestart=(Window)Activator.CreateInstance(type,P,null,new object[]{false,false,false,memoryKey},null);
+                    try{
+                        var restored=(ComboBox)((FrameworkElement)inviteRestart.Content).FindName("Endpoint");
+                        Assert(restored.Text==invitation&&restored.Items.Contains(invitation)&&!restored.Items.Contains(originalEndpoint),
+                            "restart restores one complete invitation in the current address and history, legacy="+legacy);
+                        Assert(restored.Items.Contains(Environment.GetEnvironmentVariable("OF_TEST_OTHER_REALM")),
+                            "unrelated history address remains independent");
+                    }finally{inviteRestart.Close();}
+                }
+            }finally{File.WriteAllText(prefsFile,currentPrefs);}
+            Console.WriteLine("PASS WPF invitation retained after verification and restart; legacy domain restored and transport stays canonical");
             Click("Options");Click("RegisterTab");Assert(UI<TextBox>("Nickname").IsVisible,"register tab");
             Assert(UI<CheckBox>("Remember").IsChecked!=true,"opt-in default");
             UI<CheckBox>("Remember").IsChecked=true;

@@ -3,7 +3,10 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -540,7 +543,7 @@ namespace OfSfPlayer {
                 ProbeStatus("等待检测","#ACB6A9");
                 await Task.Delay(800,probe.Token);
                 ProbeStatus("正在连接…","#C38C43");
-                probe.CancelAfter(12000);
+                probe.CancelAfter(38000);
                 var payload=new Data{{"address",address},{"caFile",caOverride},{"probe",true}};
                 var raw=await Execute("player_connection.py","",payload,true,probe.Token);
                 probe.Token.ThrowIfCancellationRequested();
@@ -560,10 +563,18 @@ namespace OfSfPlayer {
                             ProbeStatus("联机地址已失效，请向服主索取新地址","#AF7026");break;
                         case "lan_unseen":
                             ProbeStatus("局域网地址 · 登录时自动连接","#178766");break;
-                        case "wrong_realm":
-                            ProbeStatus("此地址未提供 OF_SF 玩家服务","#B05E49");break;
+                        case "dns_failed":ProbeStatus("域名解析失败","#B05E49");break;
+                        case "connection_timeout":ProbeStatus("区服连接超时","#B05E49");break;
+                        case "connection_refused":ProbeStatus("端口拒绝连接","#B05E49");break;
+                        case "connection_reset":ProbeStatus("连接被对方断开","#B05E49");break;
+                        case "wrong_realm":case "incompatible_endpoint":ProbeStatus("此地址未提供 OF_SF 玩家服务","#B05E49");break;
                         default:ProbeStatus("暂时无法连接","#B05E49");break;
                     }
+                }
+            }catch(OperationCanceledException){
+                if(pendingProbe==probe&&IsLoaded){
+                    MarkRealmLineUnavailable(address);
+                    ProbeStatus("区服连接超时","#B05E49");
                 }
             }catch(Exception){
                 if(pendingProbe==probe&&IsLoaded){
@@ -686,8 +697,71 @@ namespace OfSfPlayer {
         void InvalidateConnection(){connection=null;verifiedInput="";probedEndpoint="";probedCa="";probedNicknameCheck=false;ResetIdentity();}
         static string DisplayAddress(string uri){
             Uri value;
-            if(!Uri.TryCreate(uri,UriKind.Absolute,out value)||value.Scheme!="https")return "";
-            return value.IsDefaultPort?"https://"+value.Host+":443":uri;
+            if(!Uri.TryCreate(uri,UriKind.Absolute,out value)||value.Scheme!="https"||value.Port<1||
+               value.AbsolutePath!="/"||value.Query!=""||value.UserInfo!=""||value.Fragment!="")return "";
+            string origin=uri.Trim().TrimEnd('/');
+            string authority=origin.Substring(origin.IndexOf("://",StringComparison.Ordinal)+3);
+            bool explicitPort=authority.LastIndexOf(':')>authority.LastIndexOf(']');
+            return explicitPort?origin:origin+":443";
+        }
+        static string DisplaySavedEndpoint(Data record,bool recoverLegacy=false){
+            string address=DisplayAddress(Get(record,"publicTls"));
+            string fingerprint=RealmAccounts.InviteFingerprint(Get(record,"inviteFingerprint"));
+            if(fingerprint==""&&recoverLegacy&&address!=""&&!record.ContainsKey("inviteFingerprint")&&!record.ContainsKey("lineProof"))
+                fingerprint=LegacyInviteFingerprint(address,Get(record,"caFile"));
+            return address==""||fingerprint==""?address:address+RealmAccounts.InviteMarker+fingerprint;
+        }
+        static bool CanRestoreLegacyInvite(string address){
+            var uri=new Uri(address);
+            if(uri.HostNameType==UriHostNameType.Dns)return Uri.CheckHostName(uri.IdnHost)==UriHostNameType.Dns;
+            IPAddress ip;
+            if(!IPAddress.TryParse(uri.IdnHost.Trim('[',']'),out ip)||IPAddress.IsLoopback(ip))return false;
+            byte[] bytes=ip.GetAddressBytes();
+            // Older profiles use the same certificate filenames for invitations and LAN first-use trust.
+            if(bytes.Length==16)return (bytes[0]&0xfe)!=0xfc;
+            int a=bytes[0],b=bytes[1];
+            return a!=10&&!(a==172&&b>=16&&b<32)&&!(a==192&&b==168);
+        }
+        static string LegacyInviteFingerprint(string address,string caFile){
+            if(caFile==""||!CanRestoreLegacyInvite(address))return "";
+            const string prefix="of-leaf-",suffix=".pem";
+            const string begin="-----BEGIN CERTIFICATE-----",end="-----END CERTIFICATE-----";
+            try{
+                string profile=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+                if(String.IsNullOrEmpty(profile)||!Path.IsPathRooted(caFile))return "";
+                string path=Path.GetFullPath(caFile);
+                string name=Path.GetFileName(path);
+                if(name.Length!=prefix.Length+64+suffix.Length||!name.StartsWith(prefix,StringComparison.Ordinal)||
+                   !name.EndsWith(suffix,StringComparison.Ordinal))return "";
+                string fingerprint=RealmAccounts.InviteFingerprint(name.Substring(prefix.Length,64));
+                string expected=Path.GetFullPath(Path.Combine(profile,"OF_SF","Certificates",name));
+                if(fingerprint==""||!String.Equals(path,expected,StringComparison.OrdinalIgnoreCase))return "";
+                var cache=new FileInfo(path);
+                if(!cache.Exists||cache.Length>65536)return "";
+                string pem=File.ReadAllText(path,Encoding.ASCII).Trim();
+                if(!pem.StartsWith(begin,StringComparison.Ordinal)||!pem.EndsWith(end,StringComparison.Ordinal))return "";
+                byte[] der=Convert.FromBase64String(pem.Substring(begin.Length,pem.Length-begin.Length-end.Length));
+                if(der.Length==0||X509Certificate2.GetCertContentType(der)!=X509ContentType.Cert)return "";
+                using(var hash=SHA256.Create()){
+                    string found=BitConverter.ToString(hash.ComputeHash(der)).Replace("-","").ToLowerInvariant();
+                    return fingerprint==found?fingerprint:"";
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}catch(ArgumentException){}catch(FormatException){}catch(NotSupportedException){}catch(CryptographicException){}
+            return "";
+        }
+        void AddEndpointHistory(string address,bool select=false){
+            string origin=RealmAccounts.Endpoint(address);
+            if(origin=="")return;
+            var box=C<ComboBox>("Endpoint");
+            normalizingEndpoint=true;
+            try{
+                for(int i=box.Items.Count-1;i>=0;i--){
+                    string previous=box.Items[i] as string;
+                    if(previous!=address&&RealmAccounts.Endpoint(previous)==origin)box.Items.RemoveAt(i);
+                }
+                if(!box.Items.Contains(address))box.Items.Add(address);
+                if(select&&box.Text!=address)box.Text=address;
+            }finally{normalizingEndpoint=false;}
         }
         void Restore(){
             try{
@@ -699,13 +773,12 @@ namespace OfSfPlayer {
                     if((string)mode.Tag==Get(saved,"display"))C<ComboBox>("DisplayMode").SelectedItem=mode;
                 C<CheckBox>("AutoUpdate").IsChecked=!BuildChannel.Experimental&&(!saved.ContainsKey("autoUpdate")||Flag(saved,"autoUpdate"));
                 UpdateChannelHint();
-                object history;var box=C<ComboBox>("Endpoint");
+                object history;
                 if(saved.TryGetValue("servers",out history)&&history is IEnumerable)
-                    foreach(object obj in (IEnumerable)history){var address=DisplayAddress(Get(obj as Data,"publicTls"));if(address!=""&&!box.Items.Contains(address))box.Items.Add(address);}
-                string current=DisplayAddress(Get(saved,"publicTls"));
+                    foreach(object obj in (IEnumerable)history)AddEndpointHistory(DisplaySavedEndpoint(obj as Data,true));
+                string current=DisplaySavedEndpoint(saved,true);
                 if(current!=""){
-                    if(!box.Items.Contains(current))box.Items.Add(current);
-                    box.Text=current;caOverride=Get(saved,"caFile");
+                    AddEndpointHistory(current,true);caOverride=Get(saved,"caFile");
                     object proof;if(saved.TryGetValue("lineProof",out proof))expectedRealmLine=proof as Data;
                 }
             }catch(Exception){Status("无法读取原连接设置，请重新选择区服。");}

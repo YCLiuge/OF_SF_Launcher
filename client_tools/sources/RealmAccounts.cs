@@ -8,15 +8,21 @@ using Microsoft.Win32;
 
 namespace OfSfPlayer {
     internal sealed class RealmAccounts {
+        internal const string InviteMarker="#ofsf=";
         readonly string branch;
         internal RealmAccounts(string branch) { this.branch=branch; }
+
+        internal static string InviteFingerprint(string value){
+            return Regex.IsMatch(value??"",@"\A[0-9a-fA-F]{64}\z")?value.ToLowerInvariant():"";
+        }
 
         internal static string Endpoint(string input) {
             string raw=(input??"").Trim();
             int fragment=raw.IndexOf('#');
             if(fragment>=0){
                 if(!raw.StartsWith("https://",StringComparison.OrdinalIgnoreCase)||
-                   !Regex.IsMatch(raw.Substring(fragment),@"\A#ofsf=[0-9a-fA-F]{64}\z"))return "";
+                   !raw.Substring(fragment).StartsWith(InviteMarker,StringComparison.Ordinal)||
+                   InviteFingerprint(raw.Substring(fragment+InviteMarker.Length))=="")return "";
                 // Invitations change verification, not the account's per-origin key.
                 raw=raw.Substring(0,fragment);
             }

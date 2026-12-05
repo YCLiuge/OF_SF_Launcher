@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import itertools
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,10 @@ def trust_cases(root, temp, address, certificate):
         assert result["publicTls"]==address
         before = (scratch/"player-settings.json").read_bytes()
         assert b"#ofsf=" not in before
+        saving = json.loads(before)
+        assert saving["inviteFingerprint"] == fingerprint
+        assert saving["servers"][0]["inviteFingerprint"] == fingerprint
+        assert result["inviteFingerprint"] == fingerprint
         observed = probe(scratch, {"address":address})
         assert observed["ok"] and observed["latencyMs"] > 0 and observed["nicknameCheck"] is True
         with patch("player_connection._probe_region", return_value=(200, {"realm":"another-service"}, 1, b"")) as check:
@@ -75,7 +80,7 @@ def trust_cases(root, temp, address, certificate):
         with patch("player_connection.inspect_catalog", side_effect=AssertionError("Ordinary login read the catalog")):
             with patch.object(PlayerTlsChannels, "verified_socket", autospec=True,
                               side_effect=PlayerTlsChannels.verified_socket) as tls:
-                assert connect(scratch,{"address":address})["ok"]
+                assert connect(scratch,{"address":address})["inviteFingerprint"] == fingerprint
                 assert tls.call_count == 1
         assert connect(scratch,{"address":address,"inspectCatalog":True})["catalogItems"] == 0
         assert inspect_catalog(address, str(certificate)) == 0
@@ -197,8 +202,43 @@ def public_invite_cases(temp, endpoint, cert, key, replacement_cert, replacement
         assert server.requests == before and preferences.read_bytes() == frozen
         renewed = connect(profile, {"address": replacement_invite})
         assert renewed["ok"] and Path(renewed["connectionCaFile"]) != old_pin
-        assert b"#ofsf=" not in preferences.read_bytes()
+        updated = preferences.read_bytes()
+        assert b"#ofsf=" not in updated
+        saved = json.loads(updated)
+        assert saved["publicTls"] == address and saved["inviteFingerprint"] == certificate_pin(replacement_cert)
+        assert [row["inviteFingerprint"] for row in saved["servers"]] == [saved["inviteFingerprint"]]
     print("PASS public invitation leaf pinning, rejection before HTTP, wrong realm, and invitation-only rotation", flush=True)
+
+
+def legacy_domain_cases(temp, endpoint, cert, key):
+    from player_connection import PUBLIC_ROOT, connect, probe
+
+    profile = temp / "legacy-domain"
+    profile.mkdir()
+    with endpoint(cert, key, delay=7.25) as server, ThreadPoolExecutor(max_workers=2) as workers:
+        address = f"https://localhost:{server.server_port}"
+        form = {"address": address, "caFile": str(cert)}
+        observed = workers.submit(probe, profile, form)
+        verified = workers.submit(connect, profile, form)
+        assert observed.result()["latencyMs"] >= 7250
+        assert verified.result()["publicTls"] == address
+        assert "inviteFingerprint" not in json.loads((profile / "player-settings.json").read_bytes())
+
+    expected = (200, {"realm": "overfield-local-v1"}, 1, ssl.PEM_cert_to_DER_cert(cert.read_text("ascii")))
+    for action in (probe, connect):
+        with patch("player_connection._probe_region", side_effect=(ssl.SSLCertVerificationError(), expected)) as read:
+            assert action(profile, {"address": address, "caFile": str(PUBLIC_ROOT)})["ok"]
+            assert [call.args[1] for call in read.call_args_list] == [str(PUBLIC_ROOT), ""]
+        with patch("player_connection._probe_region", side_effect=ssl.SSLCertVerificationError()) as read:
+            assert action(profile, {"address": address, "caFile": str(cert)})["code"] == "trust_changed"
+            read.assert_called_once_with(address, str(cert))
+        with patch("player_connection._probe_region", side_effect=(socket.gaierror(), expected)) as read:
+            assert action(profile, {"address": address, "caFile": str(cert)})["ok"]
+            assert read.call_count == 2
+        with patch("player_connection._probe_region", side_effect=socket.gaierror()) as read:
+            assert action(profile, {"address": address, "caFile": str(cert)})["code"] == "dns_failed"
+            assert read.call_count == 2
+    print("PASS older HTTPS domains with slow replies, one DNS retry, bundled public CA recovery, and strict custom CA", flush=True)
 
 
 def line_probe_cases(temp, certificate, key, untrusted_certificate, untrusted_key):
@@ -314,6 +354,7 @@ def line_probe_cases(temp, certificate, key, untrusted_certificate, untrusted_ke
     gateway_cert, gateway_key = ip_certificate(temp, "lines")
     lan_pin_cases(temp, endpoint, gateway_cert, gateway_key, untrusted_certificate, untrusted_key)
     public_invite_cases(temp, endpoint, certificate, key, untrusted_certificate, untrusted_key)
+    legacy_domain_cases(temp, endpoint, certificate, key)
     with ExitStack() as stack:
         origin = stack.enter_context(endpoint(gateway_cert, gateway_key, delay=1.2))
         fast = stack.enter_context(endpoint(gateway_cert, gateway_key))

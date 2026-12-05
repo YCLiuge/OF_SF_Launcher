@@ -521,8 +521,15 @@ def main():
         "channelLoginManual": False,
         "autoUpdate": bool(data.get("autoUpdate", prefs.get("autoUpdate", True))),
     }
+    from player_connection import saved_invite_fingerprint
+
+    entry = {"publicTls": address, "caFile": saved_ca}
+    invite_pin = saved_invite_fingerprint(prefs, address, saved_ca)
+    if invite_pin:
+        entry["inviteFingerprint"] = invite_pin
+        record["inviteFingerprint"] = invite_pin
     rows = [row for row in prefs.get("servers", []) if row.get("publicTls") != address]
-    record["servers"] = [{"publicTls": address, "caFile": saved_ca}, *rows[:23]]
+    record["servers"] = [entry, *rows[:23]]
     if isinstance(data.get("lineProof"), dict):
         record["lineProof"] = data["lineProof"]
     if args.action == "save":
