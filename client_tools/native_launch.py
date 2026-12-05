@@ -22,8 +22,6 @@ from native_endpoint import validate_endpoint
 from prepare_client import ASSEMBLY, BUILD, LAUNCHER, channel_records, plain_path, prepare, save, sha, short_text
 from realm_addresses import recent, ssh_address
 
-VERIFY_URL = "https://sdkapi-of.inutan.com/webapi/checkUserInfo"
-
 
 def verify_channel_source(source):
     version = short_text(Path(source) / "version")
@@ -54,6 +52,19 @@ def retire_channel_login(client):
 LAUNCH_STAGE_TIMEOUT = 30
 # Resource preflight also uses the initial account ticket's lifetime before reservation.
 LAUNCH_TICKET_TIMEOUT = 60
+# A launcher upgrade must restart gateways started with the previous environment.
+GATEWAY_CONFIG_REVISION = b"preselected-realm-v5"
+LOGIN_LOG_LIMIT = 128 * 1024
+LOGIN_LOG_MARKERS = (
+    (b"[OFChannelLogin] Game gateway login requested.", "gateway"),
+    (b"[OFChannelLogin] No realm ticket in environment", "missing-session"),
+    (b"[OFChannelLogin] Could not install:", "component-error"),
+    (b"[OFChannelLogin] Could not prepare SDK state:", "component-error"),
+    (b"[OFChannelLogin] Login callback failed:", "attempt-error"),
+    (b"[OFChannelLogin] Direct LoginYield failed:", "attempt-error"),
+    (b"[OFChannelLogin] Direct gateway session prepared for bilibili.", "bilibili-ready"),
+    (b"[OFChannelLogin] Realm ticket installed for channel:", "initializing"),
+)
 
 
 def remote_pending_ticket(url, account):
@@ -82,55 +93,88 @@ def remote_pending_ticket(url, account):
     return pending
 
 
+def _login_log_checkpoint(file, size):
+    sample_size = min(size, 256)
+    file.seek(0)
+    header = file.read(sample_size)
+    file.seek(size - sample_size)
+    return header, file.read(sample_size)
+
+
 def recent_login_log(log):
+    """Remember which log bytes existed before this game was launched."""
     try:
         with log.open("rb") as file:
-            stat = os.fstat(file.fileno())
-            return stat.st_mtime_ns, stat.st_size, file.read(256)
-    except OSError:
+            current = os.fstat(file.fileno())
+            return current, _login_log_checkpoint(file, current.st_size)
+    except FileNotFoundError:
         return None
+    except OSError:
+        # If the old log is locked, don't treat its existing bytes as current output.
+        try:
+            return log.stat(), None
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return None, None
 
 
 def realm_start_state(log, previous):
-    current = recent_login_log(log)
-    if current is None or current == previous:
-        return "waiting"
     try:
         with log.open("rb") as file:
-            earliest = max(0, current[1] - 131072)
-            if previous and current[1] >= previous[1] and current[2].startswith(previous[2]):
-                earliest = max(earliest, previous[1])
+            current = os.fstat(file.fileno())
+            earliest = max(0, current.st_size - LOGIN_LOG_LIMIT)
+            if previous is not None:
+                old, checkpoint = previous
+                if old is None:
+                    return "log-unreadable"
+                # A rewritten log can retain both the same file identity and its opening banner.
+                if (
+                    os.path.samestat(old, current)
+                    and current.st_size >= old.st_size
+                    and (checkpoint is None or checkpoint == _login_log_checkpoint(file, old.st_size))
+                ):
+                    earliest = max(earliest, old.st_size)
             file.seek(earliest)
-            data = file.read(131072)
-    except OSError:
+            data = file.read(current.st_size - earliest)
+    except FileNotFoundError:
         return "waiting"
-    if b"[OFChannelLogin] Game gateway login requested." in data:
-        return "gateway"
-    if b"[OFChannelLogin] No realm ticket in environment" in data:
-        return "missing-session"
-    if b"[OFChannelLogin] Could not install:" in data or b"[OFChannelLogin] Could not prepare SDK state:" in data:
-        return "component-error"
-    if b"[OFChannelLogin] Realm ticket installed for channel:" in data:
-        return "initializing"
-    return "waiting"
+    except OSError:
+        return "log-unreadable"
+    if not data:
+        return "waiting"
+    index, state = max((data.rfind(marker), state) for marker, state in LOGIN_LOG_MARKERS)
+    return state if index >= 0 else "log-active"
 
 
 def wait_for_realm_start(proc, log, previous):
     deadline = time.monotonic() + LAUNCH_STAGE_TIMEOUT
-    state = "waiting"
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            raise ValueError("游戏在连接区服前退出。请在「设置」检查游戏客户端和 .NET 6.0 运行环境后重试。")
+    while True:
         state = realm_start_state(log, previous)
-        if state == "gateway":
-            return
         if state == "missing-session":
             raise ValueError("本次游戏未收到区服登录会话。请关闭游戏白框，再从本启动器重新登录区服。")
         if state == "component-error":
             raise ValueError("游戏的区服登录组件启动失败。请退出游戏，再从本启动器登录以重新检查组件。")
-        time.sleep(0.25)
+        if proc.poll() is not None:
+            if state == "attempt-error":
+                raise ValueError("区服登录初始化报错后游戏退出。请查看本次游戏启动日志。")
+            raise ValueError("游戏在连接区服前退出。请在「设置」检查游戏客户端和 .NET 6.0 运行环境后重试。")
+        if state == "gateway":
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.25, remaining))
+    if state == "bilibili-ready":
+        raise ValueError(f"B 站客户端已初始化 OF_SF 区服会话，{LAUNCH_STAGE_TIMEOUT} 秒内还未发起区服连接。如果一直停在登录页，请退出游戏后再从 OF_SF 启动器连接。")
     if state == "initializing":
         raise ValueError(f"游戏已启动，{LAUNCH_STAGE_TIMEOUT} 秒内还未发起区服连接。首次加载可继续等候。如果一直停在白框，请退出游戏后再试。")
+    if state == "attempt-error":
+        raise ValueError(f"游戏日志记录了区服登录初始化错误，{LAUNCH_STAGE_TIMEOUT} 秒内未确认区服连接。请退出游戏并查看本次游戏启动日志。")
+    if state == "log-unreadable":
+        raise ValueError("启动器无法读取或核对本次游戏启动日志。若游戏停在白框，请先退出游戏。")
+    if state == "log-active":
+        raise ValueError(f"游戏已写入本次启动日志，但 {LAUNCH_STAGE_TIMEOUT} 秒内未记录区服登录组件启动。若游戏停在白框，请先退出游戏。")
     raise ValueError(f"游戏窗口已启动，{LAUNCH_STAGE_TIMEOUT} 秒内未确认区服登录组件加载。若出现白框，请先退出游戏，再从本启动器重新登录区服。")
 
 
@@ -350,7 +394,7 @@ def revision(server, url, state, remote, account_native=False, *, client_source=
         version.update(file.read_bytes())
     version.update((server / "of.py").read_bytes())
     source = [str(client_source.resolve()), short_text(client_source / "version")] if client_source else None
-    version.update(b"preselected-realm-v4")
+    version.update(GATEWAY_CONFIG_REVISION)
     version.update(
         json.dumps(
             [url, str(state.resolve()), remote, account_native, managed_game_port(), source, bool(private_channel)],
@@ -424,8 +468,9 @@ def local_start(home, tools, src, url, remote, account_native=False, private_cha
     ):
         raise ValueError("客户端核心执行文件校验不通过，请确认原游戏安装目录完整且未被篡改。")
 
-    u = urlsplit(url)
-    if not loopback(u.hostname or "") or u.scheme != "http":
+    endpoint = urlsplit(url)
+    bind_host = endpoint.hostname or ""
+    if endpoint.scheme != "http" or not loopback(bind_host):
         raise ValueError("自动运行的本机登录服务必须使用 http://127.0.0.1:端口。")
     state = realm_state(home, remote)
     state.parent.mkdir(exist_ok=True)
@@ -439,21 +484,17 @@ def local_start(home, tools, src, url, remote, account_native=False, private_cha
         if status.get("nativeSession") == desired:
             return
         raise ValueError("已有其他本机网关占用派发端口，请先正常退出正在运行的游戏。")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("OF_")}
-    bind_host = urlsplit(url).hostname
-    if bind_host is None or not loopback(bind_host):
-        bind_host = "127.0.0.1"
+    # Use the same realm-ticket auth as the one-click server, independent of inherited settings.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("OF_")}
     env.update(
         OF_BIND=bind_host,
         OF_GAME_HOST="127.0.0.1",
         OF_CLIENT_ROOT=str(src),
-        OF_HTTP_PORT=str(u.port or 80),
+        OF_HTTP_PORT=str(endpoint.port or 80),
         OF_HTTP_HOSTS="localhost,127.0.0.1," + bind_host,
         OF_DISPATCH_URL=url,
         OF_GAME_PORT=str(managed_game_port()),
         OF_STAGE_DIAGNOSTICS="1",
-        OF_QUICKSDK_VERIFY_URL=VERIFY_URL,
-        OF_QUICKSDK_CREATE_PLAYERS="1",
         OF_NATIVE_SESSION=desired,
         OF_NATIVE_PICKER="launcher",
         OF_ACCOUNT_REGISTRATION="open",
@@ -665,44 +706,30 @@ def main():
             return
         client = home / "Client"
         if private_channel:
-            from channel_login import ensure
+            from channel_login import ensure, startup_components_available
 
-            ensure(client, **({"progress": resource_report} if progress else {}))
+            ensure(client, progress=resource_report if progress else None)
+            if not startup_components_available(client):
+                raise ValueError("OF_SF 区服启动组件未就绪，游戏尚未打开。请在启动器设置中检查客户端和运行环境。")
         else:
             retire_channel_login(client)
             if (client / "version.dll").is_file():
                 from channel_login import repair_runtime
 
                 repair_runtime(client, progress=resource_report if progress else None)
-        if args.local_server or remote:
-            resource_report("正在启动本机区服连接服务…" if remote else "正在启动本机区服…")
-            local_start(
-                home,
-                home / "OverField-Server",
-                home / "Client",
-                url,
-                remote,
-                account is not None,
-                private_channel=private_channel,
-            )
-        resource_report("正在同步区服的资源清单…")
-        preflight(url)
-        if private_channel and remote:
-            resource_report("正在等待区服签发游戏启动凭证…")
-            account["ticket"] = remote_pending_ticket(url, account)
-        report("client", "区服连接已就绪，正在启动游戏客户端…")
-        game = home / "Client/launcher.exe"
-        child_env = dict(os.environ)
-        if (home / "Client/version.dll").is_file():
+        game = client / "launcher.exe"
+        child_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("OF_SF_")}
+        if (client / "version.dll").is_file():
+            from channel_login import DOTNET_MISSING_MSG, find_dotnet_root, set_dotnet_child_runtime
             from windows_paths import ascii_directory
+
             runtime_home = ascii_directory(home)
             game = runtime_home / "Client/launcher.exe"
             bundle_dir = runtime_home / "State/dotnet-bundle"
             bundle_dir.mkdir(parents=True, exist_ok=True)
             child_env["DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = str(bundle_dir)
             child_env["NO_COLOR"] = "1"
-            from channel_login import DOTNET_MISSING_MSG, find_dotnet_root, set_dotnet_child_runtime
-            _, dotnet_root = find_dotnet_root(home / "Client", require_net6=True)
+            _, dotnet_root = find_dotnet_root(client, require_net6=True)
             if dotnet_root is not None:
                 set_dotnet_child_runtime(child_env, dotnet_root)
             elif private_channel:
@@ -712,9 +739,18 @@ def main():
                 temp_dir = runtime_home / "State/temp"
                 temp_dir.mkdir(parents=True, exist_ok=True)
                 child_env["TEMP"] = child_env["TMP"] = str(temp_dir)
-        for key in tuple(child_env):
-            if key.upper().startswith("OF_SF_"):
-                child_env.pop(key)
+        if args.local_server or remote:
+            resource_report("正在启动本机区服连接服务…" if remote else "正在启动本机区服…")
+            local_start(
+                home, home / "OverField-Server", client, url, remote,
+                account_native=account is not None, private_channel=private_channel,
+            )
+        resource_report("正在同步区服的资源清单…")
+        preflight(url)
+        if private_channel and remote:
+            resource_report("正在等待区服签发游戏启动凭证…")
+            account["ticket"] = remote_pending_ticket(url, account)
+        report("client", "区服连接已就绪，正在启动游戏客户端…")
         if private_channel:
             if not re.fullmatch(r"(?:oft|ofh)_[A-Za-z0-9_-]{43}", account["ticket"]):
                 raise ValueError("区服启动票据格式无效，请重新登录区服账号。")

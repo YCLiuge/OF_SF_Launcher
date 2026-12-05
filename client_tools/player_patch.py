@@ -253,15 +253,6 @@ def repair_legacy_drives(root, prefs):
     return removed
 
 
-def channel_login_ready(home):
-    client = Path(home) / "Client"
-    return (
-        (client / "version.dll").is_file()
-        and (client / "MelonLoader/net6/MelonLoader.dll").is_file()
-        and (client / "Mods/OFChannelLogin.dll").is_file()
-    )
-
-
 def launch(home, prefs, account, relaunch=False, *, report_progress=False):
     source = prefs.get("source") or ""
     private_channel = requires_direct_login(verify_channel_source(source))
@@ -391,10 +382,10 @@ def can_defer_preparation(home, private_channel):
         return False
     if not private_channel:
         return True
-    from channel_login import find_dotnet_root, generated_assemblies_present
+    from channel_login import find_dotnet_root, generated_assemblies_present, melon_host_ready
 
     return (
-        channel_login_ready(home)
+        melon_host_ready(client)
         and generated_assemblies_present(client)
         and (not (client / "GameAssembly.dll").is_file() or (client / "GameAssembly.dll").stat().st_size < 1024 * 1024 or find_dotnet_root(client, require_net6=True)[1] is not None)
     )
@@ -561,10 +552,11 @@ def main():
             result = prepare_installed(source, home, "http://127.0.0.1:" + str(port),
                                        progress=copy_progress, compact_only=True)
             if enabled:
-                from channel_login import ensure as ensure_channel_login
+                from channel_login import ensure, ensure_loader_only
 
-                ensure_channel_login(home / "Client", **({"progress": progress} if progress else {}))
-            else:
+                prepare_environment = ensure_loader_only if args.action == "prepare-launch" else ensure
+                prepare_environment(home / "Client", progress=progress)
+            elif args.action == "prepare":
                 retire_channel_login(home / "Client")
         print(
             "客户端副本已就绪（硬链接复用 %.2f GiB，副本独立占用 %.2f GiB）。"

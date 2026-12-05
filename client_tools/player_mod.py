@@ -18,9 +18,6 @@ HOST_URL = f"https://raw.githubusercontent.com/jianx14/overfiled-mod/{HOST_COMMI
 PACKAGE_URL = "https://github.com/YCLiuge/OF_Contracts/releases/download/v0.1.0/OF_SF-ModCatalog-0.1.0-Windows.zip"
 HOST_HASH = "ca023007efa1de20b4756341ce5f8728f639dff1615e179c2dd4eea43d8f14ba"
 PACKAGE_HASH = "bfc9c7fcdb39a06ed1773dc0cb3ba910f234e816f49a8e5db9d19334d3c649e3"
-MOD_HASH = "a9a9e445bd5f6108edebda969b0ba799fb60b8742c976bcaad2841147ee34e9a"
-CHAT_HASH = "5b0e169235ec8d51ea469d4ca3165ece58ed859c22643582b4e89c6b7b77dcf0"
-CATALOG_HASH = "05551ba97e7d35c593464b0212288fe49b3af35998acd87a94f06be8cc70ee05"
 LIMIT = 20 * 1024 * 1024
 EXTRA_LIMIT = 64 * 1024 * 1024
 
@@ -35,12 +32,15 @@ def archive(url, expected, local=None):
     else:
         request = urllib.request.Request(url, headers={"User-Agent": "OF-SF-Launcher"})
         stream = urllib.request.urlopen(request, timeout=30)
+    limit = EXTRA_LIMIT if local else LIMIT
     with stream:
         if not local and not stream.geturl().startswith("https://"):
             raise ValueError("下载连接必须使用 HTTPS。")
-        data = stream.read(LIMIT + 1)
-    if len(data) > LIMIT or digest(data) != expected:
-        raise ValueError("安装包 SHA-256 不匹配。请下载此版本对应的安装包。")
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"Mod 安装包过大（上限 {limit // (1024 * 1024)} MiB）。")
+    if not local and digest(data) != expected:
+        raise ValueError("下载的 Mod 安装包 SHA-256 不匹配。")
     return zipfile.ZipFile(io.BytesIO(data))
 
 
@@ -92,21 +92,29 @@ def write_catalog_config(origin, ca_file=""):
     return target
 
 
-def _installed(path, expected, conflict):
-    try:
-        stream = path.open("rb")
-    except FileNotFoundError:
-        return False
-    with stream:
-        if os.fstat(stream.fileno()).st_size > LIMIT or hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-            raise ValueError(conflict)
-    return True
-
-
 def _archive_members(request):
     url, expected, local, members = request
+    contents = {}
     with archive(url, expected, local) as source:
-        return {path: source.read(name) for path, name in members.items()}
+        for path, name in members.items():
+            try:
+                member = source.getinfo(name)
+            except KeyError:
+                filename = PurePosixPath(name).name
+                if not local:
+                    raise ValueError(f"Mod 安装包缺少 {filename}。") from None
+                matches = [
+                    entry for entry in source.infolist()
+                    if not entry.is_dir()
+                    and PurePosixPath(entry.filename.replace("\\", "/")).name.casefold() == filename.casefold()
+                ]
+                if len(matches) != 1:
+                    raise ValueError(f"本地 Mod 安装包需要包含一份 {filename}。") from None
+                member = matches[0]
+            if member.file_size > EXTRA_LIMIT:
+                raise ValueError(f"Mod 安装包里的 {path.name} 过大（上限 64 MiB）。")
+            contents[path] = source.read(member)
+    return contents
 
 
 def install(client, package=None, host=None):
@@ -118,11 +126,7 @@ def install(client, package=None, host=None):
     ]
     mod, chat, catalog, manifest = paths
     _check_no_reparse(client, paths)
-    host_members = {}
-    for path, expected in ((mod, MOD_HASH), (chat, CHAT_HASH)):
-        conflict = f"{path.name} 是其他版本，请从项目主页核对兼容性。原文件已保留。"
-        if not _installed(path, expected, conflict):
-            host_members[path] = "桂/" + path.name
+    host_members = {path: "桂/" + path.name for path in (mod, chat) if not path.is_file()}
     try:
         with manifest.open("rb") as stream:
             previous_manifest = stream.read(2 * 1024 * 1024 + 1)
@@ -136,12 +140,10 @@ def install(client, package=None, host=None):
     entries = [row for row in state["modules"] if row.get("id") == "ofsf_catalog"]
     if len(entries) > 1:
         raise ValueError("已有清单包含重复的目录模块。")
-    if entries and (entries[0].get("hash") != CATALOG_HASH or entries[0].get("version") != "0.1.0"):
-        raise ValueError("现有目录模块是其他版本。请通过上游更新，已保留原版本。")
     requests = []
     if host_members:
         requests.append((HOST_URL, HOST_HASH, host, host_members))
-    if not _installed(catalog, CATALOG_HASH, "现有目录模块与本版不同，已保留原文件。"):
+    if not catalog.is_file():
         requests.append((PACKAGE_URL, PACKAGE_HASH, package, {catalog: "OfContractsModule.dll"}))
     if len(requests) == 2 and not (host or package):
         from concurrent.futures import ThreadPoolExecutor
@@ -150,12 +152,13 @@ def install(client, package=None, host=None):
             contents = list(downloads.map(_archive_members, requests))
     else:
         contents = [_archive_members(request) for request in requests]
-    module = dict(entries[0]) if entries else {}
-    module.update(id="ofsf_catalog", version="0.1.0", hash=CATALOG_HASH, priority=120, enabled=True)
     if entries:
-        state["modules"][state["modules"].index(entries[0])] = module
+        # The local catalog can be replaced independently of the launcher.
+        manifest_changed = "hash" in entries[0]
+        entries[0].pop("hash", None)
     else:
-        state["modules"].append(module)
+        manifest_changed = True
+        state["modules"].append({"id": "ofsf_catalog", "version": "0.1.0", "priority": 120, "enabled": True})
     added = []
     try:
         for files in contents:
@@ -163,9 +166,8 @@ def install(client, package=None, host=None):
                 if not path.exists():
                     atomic_write(path, data)
                     added.append(path)
-        updated = json.dumps(state, ensure_ascii=False, indent=2).encode()
-        if updated != previous_manifest:
-            atomic_write(manifest, updated)
+        if manifest_changed:
+            atomic_write(manifest, json.dumps(state, ensure_ascii=False, indent=2).encode("utf-8"))
     except OSError:
         for path in reversed(added):
             path.unlink(missing_ok=True)
@@ -189,9 +191,11 @@ def inspect_client_mods(client, dotnet_environment=None):
     if manifest.is_file():
         try:
             doc = json.loads(manifest.read_bytes())
-            for row in doc.get("modules") or []:
-                if isinstance(row, dict) and row.get("id") and row.get("enabled", True):
-                    cache_modules.append(str(row["id"]))
+            rows = doc.get("modules") if isinstance(doc, dict) else None
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict) and row.get("id") and row.get("enabled", True):
+                        cache_modules.append(str(row["id"]))
         except (OSError, ValueError):
             pass
     dotnet_ok = bool(dotnet_environment and dotnet_environment.get("dotnetReady"))
@@ -391,8 +395,8 @@ def apply(form, progress=None):
 
         if (form.get("offline") and not form.get("host")
                 and not all((client / name).is_file() for name in ("Mods/mod.dll", "UserLibs/Chat.Client.dll"))):
-            raise ValueError("首次离线安装还需选择上游的 mod.zip。")
-        update("正在读取和校验 MOD 安装包…")
+            raise ValueError("首次离线安装还需选择包含 mod.dll 和 Chat.Client.dll 的 ZIP。")
+        update("正在读取 Mod 安装包…")
         install(client, form.get("package"), form.get("host"))
 
         # Full clients check .NET while preparing Il2Cpp. Small test clients do not need Il2Cpp.

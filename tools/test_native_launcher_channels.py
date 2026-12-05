@@ -13,6 +13,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 
+MELON_HOST_FILES = (
+    "version.dll",
+    "MelonLoader/net6/MelonLoader.dll",
+    "MelonLoader/net6/Il2CppInterop.Generator.dll",
+    "MelonLoader/Dependencies/Il2CppAssemblyGenerator/Il2CppAssemblyGenerator.dll",
+    "MelonLoader/Dependencies/SupportModules/Il2Cpp.dll",
+)
+
+
 def client_source(path, build):
     path.mkdir()
     (path / "version").write_text(build + "\n", encoding="utf-8")
@@ -145,6 +154,7 @@ def run(root):
     realm_start_diagnostics(root)
     direct_handoff(root, tap, "taptap", realm, local, dict(account))
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
+    gateway_keeps_official_verifier_disabled(root)
     revision_follows_source(root, tap, realm, local)
     cleanup_keeps_unrelated_mods(root)
     print("PASS dual-channel launch policies (TapTap & BiliBili MelonLoader direct default, Steam rejected), ticket handoff, and gateway revision.")
@@ -227,8 +237,16 @@ def realm_start_diagnostics(root):
     assert native.realm_start_state(log, previous) == "waiting"
     with log.open("ab") as file:
         file.write(b"new work, no handoff\n")
-    assert native.realm_start_state(log, previous) == "waiting"
+    assert native.realm_start_state(log, previous) == "log-active"
     proc = SimpleNamespace(poll=lambda: None)
+    with patch.object(native.time, "monotonic", side_effect=[0, 1, 30]), patch.object(native.time, "sleep"):
+        invalid(lambda: native.wait_for_realm_start(proc, log, previous), "未记录区服登录组件启动")
+    with patch.object(Path, "open", side_effect=PermissionError):
+        locked = native.recent_login_log(log)
+        assert native.realm_start_state(log, locked) == "log-unreadable"
+        with patch.object(native.time, "monotonic", side_effect=[0, 30]):
+            invalid(lambda: native.wait_for_realm_start(proc, log, locked), "无法读取或核对本次游戏启动日志")
+    assert native.realm_start_state(log, locked) == "waiting"
     log.write_bytes(b"new startup\n[OFChannelLogin] No realm ticket in environment; stock channel login stays active.\n")
     invalid(lambda: native.wait_for_realm_start(proc, log, previous), "未收到区服登录会话")
     log.write_bytes(b"new startup\n[OFChannelLogin] Could not prepare SDK state: test error\n")
@@ -236,8 +254,101 @@ def realm_start_diagnostics(root):
     log.write_bytes(b"new startup\n[OFChannelLogin] Realm ticket installed for channel: taptap.\n")
     with patch.object(native.time, "monotonic", side_effect=[0, 1, 30]), patch.object(native.time, "sleep"):
         invalid(lambda: native.wait_for_realm_start(proc, log, previous), "30 秒内还未发起区服连接")
-    log.write_bytes(b"new startup\n[OFChannelLogin] Game gateway login requested.\n")
+    log.write_bytes(b"new startup\n[OFChannelLogin] Direct gateway session prepared for bilibili.\n")
+    with patch.object(native.time, "monotonic", side_effect=[0, 1, 30]), patch.object(native.time, "sleep"):
+        invalid(lambda: native.wait_for_realm_start(proc, log, previous), "B 站客户端已初始化 OF_SF 区服会话")
+    gateway = b"[OFChannelLogin] Game gateway login requested.\n"
+    failed = b"[OFChannelLogin] Could not install: fixture\n"
+    exited = SimpleNamespace(poll=lambda: 1)
+    log.write_bytes(b"new startup\n" + gateway + failed)
+    invalid(lambda: native.wait_for_realm_start(exited, log, previous), "组件启动失败")
+    log.write_bytes(b"new startup\n" + gateway)
     native.wait_for_realm_start(proc, log, previous)
+    invalid(lambda: native.wait_for_realm_start(exited, log, previous), "连接区服前退出")
+
+    # A pre-existing log may be inaccessible even to stat() before launch.
+    with patch.object(Path, "open", side_effect=PermissionError), patch.object(Path, "stat", side_effect=PermissionError):
+        unreadable = native.recent_login_log(log)
+    assert native.realm_start_state(log, unreadable) == "log-unreadable"
+
+    # Match the real log's append, truncate and replace cases even if the header is reused.
+    banner = b"fixture shared log header".ljust(256, b" ") + b"\n"
+    log.write_bytes(banner + b"old data " * 64)
+    previous = native.recent_login_log(log)
+    log.write_bytes(banner + failed + b"more output " * 64)
+    assert native.realm_start_state(log, previous) == "component-error"
+
+    log.write_bytes(banner + b"old data " * 64)
+    previous = native.recent_login_log(log)
+    replacement = log.with_suffix(".new")
+    replacement.write_bytes(banner + gateway + b"more output " * 64)
+    replacement.replace(log)
+    assert native.realm_start_state(log, previous) == "gateway"
+
+
+def gateway_keeps_official_verifier_disabled(root):
+    import native_launch as native
+    from channel_policy import TAPTAP
+
+    home = root / "gateway-env"
+    (home / "State").mkdir(parents=True)
+    tools = root / "gateway-server"
+    tools.mkdir()
+    (tools / "of.py").write_text("# stub\n", encoding="utf-8")
+    url = "http://127.0.0.1:18881"
+    remote = {"publicTls": "https://realm.example"}
+    source = client_source(root / "gateway-source", TAPTAP.build)
+    assembly = b"fixture-assembly"
+    launcher = b"fixture-launcher"
+    (source / "GameAssembly.dll").write_bytes(assembly)
+    (source / "launcher.exe").write_bytes(launcher)
+    record = {
+        "build": TAPTAP.build,
+        "files": {
+            "GameAssembly.dll": sha256(assembly).hexdigest(),
+            "launcher.exe": sha256(launcher).hexdigest(),
+        },
+    }
+    captured = {}
+
+    state = native.realm_state(home, remote)
+    marker = state.parent / "frontend.json"
+    with patch.object(native, "GATEWAY_CONFIG_REVISION", b"preselected-realm-v4"):
+        old_tag = native.revision(tools, url, state, remote, True, client_source=source, private_channel=True)
+    previous = {"url": url, "state": str(state), "tag": old_tag}
+    native.save(marker, previous)
+
+    def start(command, *, env, **kwargs):
+        captured.update(env)
+        return SimpleNamespace(pid=731, poll=lambda: None)
+
+    def status(url):
+        if not captured:
+            return {}
+        return {"nativeSession": captured["OF_NATIVE_SESSION"]}
+
+    with patch.object(native, "channel_records", return_value=(record,)), \
+         patch.object(native, "endpoint_status", side_effect=status), \
+         patch.object(native, "stop_owned") as stop, \
+         patch.object(native.subprocess, "Popen", side_effect=start), \
+         patch.object(native.time, "sleep"), \
+         patch.dict(os.environ, {"OF_QUICKSDK_VERIFY_URL": "stale", "OF_QUICKSDK_CREATE_PLAYERS": "1"}):
+        native.local_start(
+            home,
+            tools,
+            source,
+            url,
+            remote,
+            account_native=True,
+            private_channel=True,
+        )
+    stop.assert_called_once_with(tools, state.parent, marker, previous)
+    assert captured["OF_NATIVE_SESSION"] != old_tag
+    assert json.loads(marker.read_bytes())["tag"] == captured["OF_NATIVE_SESSION"]
+    assert "OF_QUICKSDK_VERIFY_URL" not in captured
+    assert "OF_QUICKSDK_CREATE_PLAYERS" not in captured
+    assert captured["OF_ACCOUNT_NATIVE"] == "1"
+    assert captured["OF_PLAYER_REALM_TLS"] == "https://realm.example"
 
 
 def native_handoff(root, source, realm, local, account):
@@ -299,6 +410,11 @@ def preparation_before_auth(root, tap, bili, realm):
     home = (root / "setup").resolve()
     client = home / "Client"
     client.mkdir(parents=True)
+    local_mod = client / "Mods/cache/ofsf_catalog.dll"
+    local_mod.parent.mkdir(parents=True)
+    local_mod.write_bytes(b"locally rebuilt Mod")
+    manifest = local_mod.with_name("manifest.json")
+    manifest.write_bytes(b'{"modules":[{"id":"ofsf_catalog","hash":"local metadata"}]}')
     root_patch = {"source": str(tap), "publicTls": realm, "channelLogin": False, "channelLoginManual": True}
     ready = {"sharedBytes": 0, "privateBytes": 0}
     with ExitStack() as mocks:
@@ -312,7 +428,8 @@ def preparation_before_auth(root, tap, bili, realm):
         mocks.enter_context(patch.object(launcher, "is_running", return_value=False))
         mocks.enter_context(patch.object(launcher, "endpoints", return_value={"http": 18881}))
         prepare = mocks.enter_context(patch.object(prepare_client, "prepare_installed", return_value=ready))
-        ensure = mocks.enter_context(patch.object(channel_login, "ensure"))
+        ensure = mocks.enter_context(patch.object(channel_login, "ensure_loader_only"))
+        mocks.enter_context(patch.object(channel_login, "ensure", side_effect=AssertionError("preparation synced the login Mod")))
         progress = mocks.enter_context(patch.object(channel_login, "launcher_progress"))
         mocks.enter_context(patch.object(launcher, "retire_channel_login"))
         mocks.enter_context(patch.object(sys, "argv", ["player_patch", "prepare-launch"]))
@@ -326,7 +443,7 @@ def preparation_before_auth(root, tap, bili, realm):
         install.assert_called_once_with(str(tap))
         prepare.assert_called_once()
         stage.assert_called_once()
-        ensure.assert_called_once_with(client)
+        ensure.assert_called_once_with(client, progress=None)
         saved = json.loads((home / launcher.PREFS).read_bytes())
         assert saved["channelLogin"] is True and saved["channelLoginManual"] is False
         assert saved["publicTls"] == realm
@@ -334,10 +451,10 @@ def preparation_before_auth(root, tap, bili, realm):
 
         (client / ".of-private-client.json").write_bytes(b"{}")
         (home / "client-config.json").write_bytes(b"{}")
-        for name in ("version.dll", "MelonLoader/net6/MelonLoader.dll", "Mods/OFChannelLogin.dll"):
+        for name in MELON_HOST_FILES:
             file = client / name
             file.parent.mkdir(exist_ok=True, parents=True)
-            file.touch()
+            file.write_bytes(b"runtime fixture")
         with patch.object(channel_login, "generated_assemblies_present", return_value=True):
             setup(dict(root_patch, progress=True))
         assert prepare.call_count == stage.call_count == 1, "an existing TapTap direct runtime was prepared twice"
@@ -356,6 +473,9 @@ def preparation_before_auth(root, tap, bili, realm):
         with patch.object(channel_login, "generated_assemblies_present", return_value=True):
             setup(direct_patch)
         assert prepare.call_count == stage.call_count == 2, "an existing BiliBili runtime was prepared twice"
+        assert not (client / "Mods/OFChannelLogin.dll").exists()
+        assert local_mod.read_bytes() == b"locally rebuilt Mod"
+        assert manifest.read_bytes() == b'{"modules":[{"id":"ofsf_catalog","hash":"local metadata"}]}'
 
 
 def direct_handoff(root, source, expected_channel, realm, local, account):
@@ -369,7 +489,10 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     home.mkdir()
     game = home / "Client" / "launcher.exe"
     game.parent.mkdir()
-    (game.parent / "version.dll").touch()
+    for name in (*MELON_HOST_FILES, "Mods/OFChannelLogin.dll"):
+        component = game.parent / name
+        component.parent.mkdir(exist_ok=True, parents=True)
+        component.write_bytes(b"fixture")
     dotnet_root = home / "dotnet"
     runtime_home = root / ("runtime-" + expected_channel)
     runtime_game = runtime_home / "Client/launcher.exe"
@@ -422,8 +545,19 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
         mocks.enter_context(patch.object(native.time, "sleep"))
         native.main()
         assert stages == [["launch", stage] for stage in ["resources"] * 5 + ["client"] * 3], stages
+        for name, remove in (("version.dll", True), ("Mods/OFChannelLogin.dll", False)):
+            component = game.parent / name
+            if remove:
+                component.unlink()
+            else:
+                component.write_bytes(b"")
+            with patch.object(sys, "stdin", fixture_input(dict(account))):
+                invalid(native.main, "区服启动组件未就绪")
+            component.write_bytes(b"fixture")
 
-    assert calls == ["prepare-runtime", "gateway", "preflight", "prepare-ticket", "open"], calls
+    expected = ["prepare-runtime", "gateway", "preflight", "prepare-ticket", "open", "prepare-runtime", "prepare-runtime"]
+    assert calls == expected, calls
+    gate.assert_called_once()
     assert gate.call_args.args[:3] == (home, home / "OverField-Server", game.parent)
     alias.assert_called_once_with(home)
     assert wait_for_start.call_args.args[1:] == (game.parent / "MelonLoader/Latest.log", None)

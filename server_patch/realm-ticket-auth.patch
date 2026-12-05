@@ -1,0 +1,16 @@
+diff --git a/OverField-Server/app/local_game_service.py b/OverField-Server/app/local_game_service.py
+--- a/OverField-Server/app/local_game_service.py
++++ b/OverField-Server/app/local_game_service.py
+@@ -731,8 +731,10 @@
+         self.online_identity=OnlineIdentity.configured(identity,bind)
+         from native_account_seats import NativeAccountSeats
+         self.native_accounts=NativeAccountSeats.configured(identity,bind)
+-        if self.native_accounts and not self.online_identity:
+-            raise ValueError("The retail Windows client requires its configured channel verifier")
++        # Direct-login clients authenticate with private realm tickets (oft_/ofh_)
++        # through remote_password or local_identity. The retired TapTap verifier is
++        # optional; without it, non-private channel tokens are rejected below instead
++        # of preventing the loopback gateway from starting.
+         from remote_password import RemotePassword
+         self.remote_password=RemotePassword.configured(identity,bind)
+         self.remote_realm=None if self.remote_password else RemoteRealm.configured(identity,bind)

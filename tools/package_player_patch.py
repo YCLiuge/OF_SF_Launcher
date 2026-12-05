@@ -52,8 +52,8 @@ DOTNET_RUNTIME_SHA512 = "935db5c6cee19f2c016e67168bfae7b491044735de76c673abb3b12
 CLIENT=("native_endpoint.py","client_media.py","native_launch.py","prepare_client.py","realm_addresses.py",
         "private_account_api.py","private_channel_privacy.py","player_patch.py","player_connection.py","player_mod.py",
         "channel_login.py","player_update.py","apply_launcher_update.ps1","player_local_server.py","windows_paths.py")
-BUNDLED_GATEWAY_MODULES=("game_dispatch.py","player_tls_channels.py","private_profiles.py","realm_maintenance.py",
-                         "realm_resource_versions.py","remote_password.py","stage_diagnostics.py")
+BUNDLED_GATEWAY_MODULES=("game_dispatch.py","local_game_service.py","player_tls_channels.py","private_profiles.py",
+                         "realm_maintenance.py","realm_resource_versions.py","remote_password.py","stage_diagnostics.py")
 
 
 def bundled_gateway_entries(repo, checkout, server_name, temp):
@@ -64,14 +64,16 @@ def bundled_gateway_entries(repo, checkout, server_name, temp):
     for name in BUNDLED_GATEWAY_MODULES:
         source = checkout / relative_app / name
         (staged / relative_app / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
-    lines_patch = repo / "server_patch" / "public-lines.patch"
+    # Git otherwise discovers the launcher repository and silently skips paths outside its cwd prefix.
+    git_env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(temp.resolve()))
     apply = ["git", "apply", "--no-index", "--whitespace=error"]
-    already_applied = subprocess.run([*apply, "--reverse", "--check", str(lines_patch)],
-                                     cwd=staged, capture_output=True).returncode == 0
-    if not already_applied:
-        subprocess.run([*apply, str(lines_patch)], cwd=staged, check=True)
-    patch = repo / "server_patch" / "launcher-gateway.patch"
-    subprocess.run([*apply, str(patch)], cwd=staged, check=True)
+    for name in ("public-lines.patch", "launcher-gateway.patch", "realm-ticket-auth.patch"):
+        patch = repo / "server_patch" / name
+        already_applied = subprocess.run(
+            [*apply, "--reverse", "--check", str(patch)], cwd=staged, env=git_env, capture_output=True
+        ).returncode == 0
+        if not already_applied:
+            subprocess.run([*apply, str(patch)], cwd=staged, env=git_env, check=True)
     entries = {(relative_app / name).as_posix(): (staged / relative_app / name, None) for name in BUNDLED_GATEWAY_MODULES}
     helper = relative_app / "launcher_transport.py"
     entries[helper.as_posix()] = (repo / "server_patch" / helper, None)

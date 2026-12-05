@@ -599,6 +599,8 @@ def inside(root, temp):
                 if kw.get("env") is not None:
                     child_env=dict(kw["env"])
                     child_env.pop("OF_CLIENT_ROOT",None)
+                    assert "OF_QUICKSDK_VERIFY_URL" not in child_env
+                    assert "OF_QUICKSDK_CREATE_PLAYERS" not in child_env
                     kw["env"]=child_env
                 return real_popen(args_list,**kw)
             fake_record={"build":BUILD,"files":{"GameAssembly.dll":hashlib.sha256(b"assembly").hexdigest(),"launcher.exe":hashlib.sha256(b"launcher").hexdigest()}}

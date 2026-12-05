@@ -655,7 +655,7 @@ namespace OfSfPlayer {
         async Task InstallMod(bool offline){
             var files=new Data{{"action","install"}};
             if(offline){
-                foreach(var pair in new[]{new[]{"package","选择独立的 OF_SF-ModCatalog-0.1.0-Windows.zip"},new[]{"host","选择上游的 mod.zip（已有宿主可取消）"}}){
+                foreach(var pair in new[]{new[]{"package","选择 OF_Contracts 目录模块 ZIP"},new[]{"host","选择 Mod 宿主 ZIP（已有宿主可取消）"}}){
                     var box=new Microsoft.Win32.OpenFileDialog{Title=pair[1],Filter="ZIP 安装包|*.zip"};
                     if(box.ShowDialog(this)==true)files[pair[0]]=box.FileName;
                     else if(pair[0]=="package")return;

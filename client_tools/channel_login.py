@@ -240,7 +240,8 @@ def write_atomic(path, data):
         Path(name).unlink(missing_ok=True)
 
 
-def _core_melon_ready(client):
+def melon_host_ready(client):
+    """Check the MelonLoader files required by the game runtime."""
     required = (
         client / "version.dll",
         client / "MelonLoader/net6/MelonLoader.dll",
@@ -251,11 +252,20 @@ def _core_melon_ready(client):
     return all(item.is_file() and item.stat().st_size > 0 for item in required)
 
 
+def startup_components_available(client):
+    """Check that the prepared game copy still has its required startup files."""
+    module = client / "Mods/OFChannelLogin.dll"
+    try:
+        return melon_host_ready(client) and module.is_file() and module.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def _ensure_melon_host(client, local_zip=None, *, offline=False, progress=None):
     melon = client / "MelonLoader" / "net6" / "MelonLoader.dll"
     version = client / "version.dll"
     installed = False
-    if not _core_melon_ready(client):
+    if not melon_host_ready(client):
         if local_zip is None and BUNDLED.is_file():
             local_zip = BUNDLED
         if offline and not local_zip:
@@ -851,12 +861,9 @@ def sync_module(client):
 
 def ensure(client, local_zip=None, *, offline=False, progress=None):
     client = Path(client).absolute()
-    if not (client / "launcher.exe").is_file() or not (client / "GameAssembly.dll").is_file():
-        raise ValueError("客户端副本目录不完整，请先准备游戏副本。")
-    installed = _ensure_melon_host(client, local_zip, offline=offline, progress=progress)
+    result = ensure_loader_only(client, local_zip, offline=offline, progress=progress)
     sync_module(client)
-    generated = _prepare_runtime(client, progress)
-    return {"ok": True, "installed": installed, "generated": generated, "version": MOD_VERSION}
+    return result
 
 
 def _has_files(folder):

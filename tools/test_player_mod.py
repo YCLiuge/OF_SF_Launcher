@@ -28,44 +28,60 @@ class ModInstall(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             client = root / "Client"
-            catalog = fixture(root, "catalog.zip", {"OfContractsModule.dll": b"catalog"})
-            host = fixture(root, "host.zip", {"桂/Chat.Client.dll": b"chat", "桂/mod.dll": b"host"})
+            catalog = fixture(root, "catalog.zip", {"PrivateBuild/OfContractsModule.dll": b"local-catalog"})
+            host = fixture(root, "host.zip", {"Custom/Chat.Client.dll": b"local-chat", "Custom/mod.dll": b"local-host"})
             manifest = client / "Mods/cache/manifest.json"
             manifest.parent.mkdir(parents=True)
-            prior = {"modules": [{"id":"another", "enabled":True}], "channel":"stable"}
-            manifest.write_text(json.dumps(prior), encoding="utf8")
-            anchors = dict(HOST_HASH=player_mod.digest(host.read_bytes()), PACKAGE_HASH=player_mod.digest(catalog.read_bytes()),
-                           MOD_HASH=player_mod.digest(b"host"), CHAT_HASH=player_mod.digest(b"chat"),
-                           CATALOG_HASH=player_mod.digest(b"catalog"))
-            with patch.multiple(player_mod, **anchors), patch("urllib.request.urlopen", side_effect=AssertionError("offline install contacted network")):
+            prior = {"modules": [{"id": "another", "enabled": True, "hash": "other-plugin-checksum"}], "channel": "stable"}
+            manifest.write_text(json.dumps(prior), encoding="utf-8")
+            with (
+                patch("urllib.request.urlopen", side_effect=AssertionError("offline install contacted network")),
+                patch.object(player_mod, "digest", side_effect=AssertionError("offline install hashed a Mod package")),
+            ):
                 original_manifest = manifest.read_bytes()
-                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                with self.assertRaisesRegex(ValueError, "OfContractsModule.dll"):
                     player_mod.install(client, host, host)
                 self.assertFalse((client / "Mods/mod.dll").exists())
                 self.assertEqual(manifest.read_bytes(), original_manifest)
 
                 publish = player_mod.atomic_write
+
                 def interrupted(path, data):
                     if path == manifest:
                         raise OSError("interrupted")
                     publish(path, data)
+
                 with patch.object(player_mod, "atomic_write", interrupted), self.assertRaisesRegex(OSError, "interrupted"):
                     player_mod.install(client, catalog, host)
                 self.assertFalse((client / "Mods/mod.dll").exists())
                 self.assertEqual(manifest.read_bytes(), original_manifest)
 
                 player_mod.install(client, catalog, host)
+                files = {"Mods/mod.dll": b"local-host", "UserLibs/Chat.Client.dll": b"local-chat",
+                         "Mods/cache/ofsf_catalog.dll": b"local-catalog"}
+                self.assertEqual({name: (client / name).read_bytes() for name in files}, files)
                 with patch.object(player_mod, "atomic_write", side_effect=AssertionError("reinstall rewrote existing files")):
                     player_mod.install(client)
                 result = json.loads(manifest.read_bytes())
                 self.assertEqual(result["channel"], "stable")
                 self.assertEqual(result["modules"][0], prior["modules"][0])
-                self.assertEqual([entry["id"] for entry in result["modules"]], ["another","ofsf_catalog"])
-                dll = client / "Mods/mod.dll"
-                dll.write_bytes(b"newer-upstream-host")
-                with self.assertRaisesRegex(ValueError, "其他版本"):
-                    player_mod.install(client, catalog, host)
-                self.assertEqual(dll.read_bytes(), b"newer-upstream-host")
+                registered = result["modules"][1]
+                self.assertEqual(registered["id"], "ofsf_catalog")
+                self.assertNotIn("hash", registered)
+
+                updated = {name: b"locally-rebuilt-" + contents for name, contents in files.items()}
+                for name, contents in updated.items():
+                    (client / name).write_bytes(contents)
+                registered.update(version="0.9.7", enabled=False, priority=77, hash="old-catalog-checksum")
+                manifest.write_text(json.dumps(result), encoding="utf-8")
+                with (
+                    patch.object(player_mod, "archive", side_effect=AssertionError("reinstall opened a Mod installation package")),
+                    patch.object(player_mod.hashlib, "file_digest", side_effect=AssertionError("reinstall hashed an installed Mod")),
+                ):
+                    player_mod.install(client)
+                self.assertEqual({name: (client / name).read_bytes() for name in updated}, updated)
+                registered.pop("hash")
+                self.assertEqual(json.loads(manifest.read_bytes()), result)
 
     def test_online_downloads_overlap_and_failed_verification_preserves_client(self):
         class Response(io.BytesIO):
