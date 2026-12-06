@@ -144,6 +144,7 @@ def run(root):
     assert all(Path(cmd[cmd.index("--home") + 1]) == home.absolute() for cmd in observed)
     assert "--private-channel-login" in observed[0]
     assert "--private-channel-login" in observed[1]
+    assert "--managed-ports" in observed[1] and "--managed-ports" in observed[2]
     assert "--private-channel-login" in observed[2] and observed[2][3] == "relaunch"
     for cmd in observed:
         assert account["ticket"] not in " ".join(cmd)
@@ -152,7 +153,7 @@ def run(root):
     launch_stage_timeout(local, account)
     resource_preflight_retries(local)
     realm_start_diagnostics(root)
-    direct_handoff(root, tap, "taptap", realm, local, dict(account))
+    direct_handoff(root, tap, "taptap", realm, local, dict(account), blocked_port=50320)
     direct_handoff(root, bili, "bilibili", realm, local, dict(account))
     gateway_keeps_official_verifier_disabled(root)
     revision_follows_source(root, tap, realm, local)
@@ -175,6 +176,9 @@ def launch_stage_timeout(url, account):
     with patch.object(native, "json_call", side_effect=ConnectionRefusedError) as request:
         assert native.endpoint_status(url) == {}
         request.assert_called_once_with(url, "/healthz", "GET", connect_timeout=0.35)
+
+    with patch.object(native, "json_call", side_effect=native.RealmHttpError(404)):
+        invalid(lambda: native.endpoint_status(url), "本机端口")
 
 
 def resource_preflight_retries(url):
@@ -330,7 +334,8 @@ def gateway_keeps_official_verifier_disabled(root):
     with patch.object(native, "channel_records", return_value=(record,)), \
          patch.object(native, "endpoint_status", side_effect=status), \
          patch.object(native, "stop_owned") as stop, \
-         patch.object(native.subprocess, "Popen", side_effect=start), \
+         patch.object(native, "_check_gateway_ports") as verify_ports, \
+         patch.object(native.subprocess, "Popen", side_effect=start) as spawned, \
          patch.object(native.time, "sleep"), \
          patch.dict(os.environ, {"OF_QUICKSDK_VERIFY_URL": "stale", "OF_QUICKSDK_CREATE_PLAYERS": "1"}):
         native.local_start(
@@ -342,7 +347,11 @@ def gateway_keeps_official_verifier_disabled(root):
             account_native=True,
             private_channel=True,
         )
+        # A healthy owned gateway already holds both ports.
+        native.local_start(home, tools, source, url, remote, account_native=True, private_channel=True)
     stop.assert_called_once_with(tools, state.parent, marker, previous)
+    verify_ports.assert_called_once_with("127.0.0.1", 18881, native.managed_game_port())
+    spawned.assert_called_once()
     assert captured["OF_NATIVE_SESSION"] != old_tag
     assert json.loads(marker.read_bytes())["tag"] == captured["OF_NATIVE_SESSION"]
     assert "OF_QUICKSDK_VERIFY_URL" not in captured
@@ -478,7 +487,7 @@ def preparation_before_auth(root, tap, bili, realm):
         assert manifest.read_bytes() == b'{"modules":[{"id":"ofsf_catalog","hash":"local metadata"}]}'
 
 
-def direct_handoff(root, source, expected_channel, realm, local, account):
+def direct_handoff(root, source, expected_channel, realm, local, account, *, blocked_port=None):
     import channel_login
     import native_launch as native
     import windows_paths
@@ -498,9 +507,24 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     runtime_game = runtime_home / "Client/launcher.exe"
     pid = 5201
     pending_ticket = "ofh_" + "b" * 43
+    replacement = {"http": 59031, "game": 59032}
+    effective_url = f"http://127.0.0.1:{replacement['http']}" if blocked_port else local
+
+    def start_gateway(home, server, client, url, remote, *, game_port, **flags):
+        calls.append("gateway")
+        if game_port == blocked_port:
+            assert url == local
+            raise native.GatewayPortUnavailable(game_port)
+        assert url == effective_url
+        if blocked_port:
+            assert game_port == replacement["game"]
+
+    def preflight(url):
+        assert url == effective_url
+        calls.append("preflight")
 
     def prepare_ticket(url, path, method, payload, *, timeout):
-        assert (url, path, method) == (local, "/local/v1/accounts/prepare", "POST")
+        assert (url, path, method) == (effective_url, "/local/v1/accounts/prepare", "POST")
         assert payload == {"slot": account["slot"], "ticket": account["ticket"]}
         assert timeout == 60
         calls.append("prepare-ticket")
@@ -525,26 +549,42 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
     args = ["native_launch", "launch", "--source", str(source), "--home", str(home),
             "--endpoint", local, "--public-tls", realm, "--account-stdin",
             "--private-channel-login", "--compact-only", "--progress"]
+    if blocked_port:
+        args.append("--managed-ports")
+        native.save(home / "player-ports.json", {"http": 18881, "game": blocked_port})
     with ExitStack() as mocks:
+        if blocked_port:
+            mocks.enter_context(patch.dict(os.environ, {"OF_LOCAL_GAME_PORT": str(blocked_port)}))
         mocks.enter_context(patch.object(sys, "argv", args))
         mocks.enter_context(patch.object(sys, "stdin", fixture_input(dict(account))))
         mocks.enter_context(patch.object(native, "recent"))
-        mocks.enter_context(patch.object(native, "prepare", return_value={}))
+        prepare = mocks.enter_context(patch.object(native, "prepare", side_effect=lambda _, __, url, **kw: {"url": url}))
         mocks.enter_context(patch.object(native, "is_running", return_value=False))
         mocks.enter_context(patch.object(channel_login, "ensure", side_effect=prepare_runtime))
         mocks.enter_context(patch.object(channel_login, "launcher_progress",
                                          side_effect=lambda message: stages.append(message.split(":", 2)[:2])))
         mocks.enter_context(patch.object(channel_login, "find_dotnet_root", return_value=(dotnet_root / "dotnet.exe", dotnet_root)))
         mocks.enter_context(patch.dict(os.environ, {"DOTNET_ROOT_X64": str(home / "stale-sdk")}))
-        gate = mocks.enter_context(patch.object(native, "local_start", side_effect=lambda *_, **__: calls.append("gateway")))
+        gate = mocks.enter_context(patch.object(native, "local_start", side_effect=start_gateway))
+        allocate = mocks.enter_context(patch.object(native, "allocate_gateway_ports", return_value=replacement))
         alias = mocks.enter_context(patch.object(windows_paths, "ascii_directory", return_value=runtime_home))
         wait_for_start = mocks.enter_context(patch.object(native, "wait_for_realm_start"))
-        mocks.enter_context(patch.object(native, "preflight", side_effect=lambda *_: calls.append("preflight")))
+        mocks.enter_context(patch.object(native, "preflight", side_effect=preflight))
         mocks.enter_context(patch.object(native.subprocess, "Popen", side_effect=launch_game))
         mocks.enter_context(patch.object(native, "json_call", side_effect=prepare_ticket))
         mocks.enter_context(patch.object(native.time, "sleep"))
         native.main()
-        assert stages == [["launch", stage] for stage in ["resources"] * 5 + ["client"] * 3], stages
+        resource_count = 6 if blocked_port else 5
+        assert stages == [["launch", stage] for stage in ["resources"] * resource_count + ["client"] * 3], stages
+        expected_endpoints = [local, effective_url] if blocked_port else [local]
+        assert [call.args[2] for call in prepare.call_args_list] == expected_endpoints
+        config = json.loads((home / "client-config.json").read_bytes())
+        assert config["url"] == effective_url
+        if blocked_port:
+            allocate.assert_called_once()
+            assert json.loads((home / "player-ports.json").read_bytes()) == replacement
+        else:
+            allocate.assert_not_called()
         for name, remove in (("version.dll", True), ("Mods/OFChannelLogin.dll", False)):
             component = game.parent / name
             if remove:
@@ -555,9 +595,11 @@ def direct_handoff(root, source, expected_channel, realm, local, account):
                 invalid(native.main, "区服启动组件未就绪")
             component.write_bytes(b"fixture")
 
-    expected = ["prepare-runtime", "gateway", "preflight", "prepare-ticket", "open", "prepare-runtime", "prepare-runtime"]
+    launches = 2 if blocked_port else 1
+    expected = ["prepare-runtime", *(["gateway"] * launches), "preflight", "prepare-ticket", "open",
+                "prepare-runtime", "prepare-runtime"]
     assert calls == expected, calls
-    gate.assert_called_once()
+    assert gate.call_count == launches
     assert gate.call_args.args[:3] == (home, home / "OverField-Server", game.parent)
     alias.assert_called_once_with(home)
     assert wait_for_start.call_args.args[1:] == (game.parent / "MelonLoader/Latest.log", None)

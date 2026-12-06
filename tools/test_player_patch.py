@@ -581,7 +581,7 @@ def inside(root, temp):
             over_tls(accounts,private,config,archive,who,state)
             assert accounts.request(config,"GET","/private/maintenance")[0]==200
             print("Checking OFChannelLogin remote publicTls prepare, entry and same-role reconnect",flush=True)
-            from native_launch import local_start, remote_pending_ticket, stop_owned
+            from native_launch import GatewayPortUnavailable, local_start, remote_pending_ticket, stop_owned
             from prepare_client import BUILD, MANIFEST_DIR
             front_home=temp/"中文路径启动器"
             front_client=front_home/"Client"
@@ -607,6 +607,17 @@ def inside(root, temp):
             with mock_patch("native_launch.channel_records",return_value=(fake_record,)), \
                  mock_patch("native_launch.subprocess.Popen",side_effect=popen_no_bundles), \
                  mock_patch.dict(os.environ,{"OF_LOCAL_GAME_PORT":str(front_game)}):
+                with socket.socket() as occupied:
+                    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                        occupied.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                    occupied.bind(("127.0.0.1", front_game))
+                    occupied.listen()
+                    try:
+                        local_start(front_home,server,front_client,front_url,config,account_native=True,private_channel=True)
+                    except GatewayPortUnavailable as error:
+                        assert error.port == front_game
+                    else:
+                        raise AssertionError("The launcher accepted an occupied gameplay port")
                 local_start(front_home,server,front_client,front_url,config,account_native=True,private_channel=True)
                 try:
                     ch_login=private("login",**who)

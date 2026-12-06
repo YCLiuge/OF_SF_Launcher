@@ -2,6 +2,7 @@
 import argparse
 import contextlib
 import ctypes
+import errno
 import hashlib
 import http.client
 import ipaddress
@@ -10,6 +11,7 @@ import msvcrt
 import os
 from pathlib import Path
 import re
+import socket
 import ssl
 import subprocess
 import sys
@@ -386,7 +388,39 @@ def managed_game_port():
     return int(value)
 
 
-def revision(server, url, state, remote, account_native=False, *, client_source=None, private_channel=False):
+class GatewayPortUnavailable(ValueError):
+    def __init__(self, port):
+        super().__init__(f"本机端口 {port} 已被系统保留或被其他程序占用。")
+        self.port = port
+
+
+def _bind_gateway_port(listener, host, port):
+    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    try:
+        listener.bind((host, port))
+    except OSError as error:
+        if error.errno in (errno.EACCES, errno.EADDRINUSE) or getattr(error, "winerror", None) in (10013, 10048):
+            raise GatewayPortUnavailable(port) from error
+        raise
+
+
+def allocate_gateway_ports():
+    with socket.socket() as dispatch, socket.socket() as gameplay:
+        for listener in (dispatch, gameplay):
+            _bind_gateway_port(listener, "127.0.0.1", 0)
+        return {"http": dispatch.getsockname()[1], "game": gameplay.getsockname()[1]}
+
+
+def _check_gateway_ports(host, http_port, game_port):
+    with socket.socket() as dispatch, socket.socket() as gameplay:
+        _bind_gateway_port(dispatch, host, http_port)
+        _bind_gateway_port(gameplay, host, game_port)
+
+
+def revision(server, url, state, remote, account_native=False, *, client_source=None, private_channel=False,
+             game_port=None):
+    game_port = managed_game_port() if game_port is None else game_port
     version = hashlib.sha256()
     app = server / "app"
     for file in sorted([*app.rglob("*.py"), *(app / "client_builds").glob("*.json")]):
@@ -397,7 +431,7 @@ def revision(server, url, state, remote, account_native=False, *, client_source=
     version.update(GATEWAY_CONFIG_REVISION)
     version.update(
         json.dumps(
-            [url, str(state.resolve()), remote, account_native, managed_game_port(), source, bool(private_channel)],
+            [url, str(state.resolve()), remote, account_native, game_port, source, bool(private_channel)],
             sort_keys=True,
         ).encode()
     )
@@ -409,10 +443,13 @@ def endpoint_status(url):
         # Winsock can spend seconds probing a closed loopback port. Only shorten
         # the dial; a listener that accepted us still gets its full reply budget.
         reply = json_call(url, "/healthz", "GET", connect_timeout=0.35)
-    except (ConnectionError, TimeoutError, http.client.RemoteDisconnected):
+    except (ConnectionError, TimeoutError):
         return {}
-    if reply.get("service") != "overfield-local-v1" or reply.get("nativeBuild") != "online-pc-1.1.12":
-        raise ValueError("当前本机端口已被其他程序占用，请重试或重启登陆器。")
+    except (RealmHttpError, RealmResponseError, http.client.HTTPException):
+        raise GatewayPortUnavailable(urlsplit(url).port or 80) from None
+    if (not isinstance(reply, dict) or reply.get("service") != "overfield-local-v1"
+            or reply.get("nativeBuild") != "online-pc-1.1.12"):
+        raise GatewayPortUnavailable(urlsplit(url).port or 80)
     return reply
 
 
@@ -424,7 +461,7 @@ def stop_owned(server, state_dir, marker, old):
     if not status:
         return
     if not old.get("tag") or status.get("nativeSession") != old["tag"]:
-        raise ValueError("该端口上的服务由其他程序启动，请先关闭对应服务。")
+        raise GatewayPortUnavailable(urlsplit(url).port or 80)
     state = Path(old["state"]).resolve()
     if state.parent != state_dir.resolve() or not re.fullmatch(r"(?:realm|remote-[a-f0-9]{20})", state.name):
         raise ValueError("本机区服状态路径不匹配。")
@@ -438,14 +475,15 @@ def stop_owned(server, state_dir, marker, old):
         check=True,
         timeout=6,
     )
+    active = state.with_name(f".{state.name}.active")
     for _ in range(60):
-        if not endpoint_status(url):
+        if not active.exists() and not endpoint_status(url):
             return
         time.sleep(0.15)
     raise ValueError("上一场游戏会话仍在收尾保存，请稍后再试。")
 
 
-def local_start(home, tools, src, url, remote, account_native=False, private_channel=False):
+def local_start(home, tools, src, url, remote, account_native=False, private_channel=False, *, game_port=None):
     channel = verify_channel_mode(src, private_channel=private_channel)
     version = channel.build
     record = next((row for row in channel_records() if row["build"] == version), None)
@@ -472,28 +510,38 @@ def local_start(home, tools, src, url, remote, account_native=False, private_cha
     bind_host = endpoint.hostname or ""
     if endpoint.scheme != "http" or not loopback(bind_host):
         raise ValueError("自动运行的本机登录服务必须使用 http://127.0.0.1:端口。")
+    http_port = endpoint.port or 80
+    game_port = managed_game_port() if game_port is None else game_port
+    if http_port == game_port:
+        raise GatewayPortUnavailable(http_port)
     state = realm_state(home, remote)
     state.parent.mkdir(exist_ok=True)
     marker = state.parent / "frontend.json"
-    desired = revision(tools, url, state, remote, account_native, client_source=src, private_channel=private_channel)
+    desired = revision(tools, url, state, remote, account_native, client_source=src,
+                       private_channel=private_channel, game_port=game_port)
     previous = json.loads(marker.read_bytes()) if marker.exists() else {}
     if previous and (previous.get("tag") != desired or previous.get("url") != url):
-        stop_owned(tools, state.parent, marker, previous)
+        try:
+            stop_owned(tools, state.parent, marker, previous)
+        except GatewayPortUnavailable:
+            if previous["url"] == url:
+                raise
     status = endpoint_status(url)
     if status:
         if status.get("nativeSession") == desired:
             return
-        raise ValueError("已有其他本机网关占用派发端口，请先正常退出正在运行的游戏。")
+        raise GatewayPortUnavailable(http_port)
+    _check_gateway_ports(bind_host, http_port, game_port)
     # Use the same realm-ticket auth as the one-click server, independent of inherited settings.
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("OF_")}
     env.update(
         OF_BIND=bind_host,
         OF_GAME_HOST="127.0.0.1",
         OF_CLIENT_ROOT=str(src),
-        OF_HTTP_PORT=str(endpoint.port or 80),
+        OF_HTTP_PORT=str(http_port),
         OF_HTTP_HOSTS="localhost,127.0.0.1," + bind_host,
         OF_DISPATCH_URL=url,
-        OF_GAME_PORT=str(managed_game_port()),
+        OF_GAME_PORT=str(game_port),
         OF_STAGE_DIAGNOSTICS="1",
         OF_NATIVE_SESSION=desired,
         OF_NATIVE_PICKER="launcher",
@@ -533,7 +581,9 @@ def local_start(home, tools, src, url, remote, account_native=False, private_cha
     try:
         for _ in range(120):
             if proc.poll() is not None:
-                raise ValueError("本机区服网关启动失败，请检查玩法端口 %d、区服配置与客户端资源完整性。" % managed_game_port())
+                # A port can become occupied between the initial check and the gateway bind.
+                _check_gateway_ports(bind_host, http_port, game_port)
+                raise ValueError("本机区服网关启动失败，请检查区服配置与客户端资源完整性。")
             status = endpoint_status(url)
             if status:
                 if status.get("nativeSession") != desired:
@@ -621,6 +671,7 @@ def main():
     parser.add_argument("--home", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--endpoint", required=True)
+    parser.add_argument("--managed-ports", action="store_true")
     parser.add_argument("--local-server", action="store_true")
     parser.add_argument("--account-stdin", action="store_true")
     parser.add_argument("--private-channel-login", action="store_true")
@@ -689,19 +740,23 @@ def main():
             close_player(home)
         if is_running(home):
             raise ValueError("游戏客户端正在运行，请先在游戏内正常退出后再试。")
-        resource_report("正在复核游戏副本…")
-        meta = prepare(src, home, url, progress=resource_report, compact_only=args.compact_only)
-        for key in ("remoteSsh", "remoteProfile", "remoteSshPort", "remotePairFirst", "publicTls", "caFile"):
-            meta.pop(key, None)
-        meta.update({k: v for k, v in remote.items() if k != "slot" and v is not None})
-        meta["localServer"] = bool(args.local_server and not remote)
         private_channel = bool(account is not None and args.private_channel_login)
-        if args.action in ("launch", "relaunch"):
-            meta["privateAccountLogin"] = account is not None
-            meta["privateChannelLogin"] = private_channel
-        save(home / "client-config.json", meta)
-        recent(home, url, args.local_server, remote)
+
+        def configure_copy(endpoint):
+            meta = prepare(src, home, endpoint, progress=resource_report, compact_only=args.compact_only)
+            for key in ("remoteSsh", "remoteProfile", "remoteSshPort", "remotePairFirst", "publicTls", "caFile"):
+                meta.pop(key, None)
+            meta.update({k: v for k, v in remote.items() if k != "slot" and v is not None})
+            meta["localServer"] = bool(args.local_server and not remote)
+            if args.action in ("launch", "relaunch"):
+                meta["privateAccountLogin"] = account is not None
+                meta["privateChannelLogin"] = private_channel
+            save(home / "client-config.json", meta)
+
+        resource_report("正在复核游戏副本…")
+        configure_copy(url)
         if args.action == "prepare":
+            recent(home, url, args.local_server, remote)
             print("区服地址已保存：" + url)
             return
         client = home / "Client"
@@ -741,10 +796,26 @@ def main():
                 child_env["TEMP"] = child_env["TMP"] = str(temp_dir)
         if args.local_server or remote:
             resource_report("正在启动本机区服连接服务…" if remote else "正在启动本机区服…")
-            local_start(
-                home, home / "OverField-Server", client, url, remote,
-                account_native=account is not None, private_channel=private_channel,
-            )
+            game_port = managed_game_port()
+            replacement = None
+            for attempt in range(3):
+                try:
+                    local_start(
+                        home, home / "OverField-Server", client, url, remote,
+                        account_native=account is not None, private_channel=private_channel, game_port=game_port,
+                    )
+                    break
+                except GatewayPortUnavailable as error:
+                    if not args.managed_ports or attempt == 2:
+                        raise
+                    resource_report(f"本机端口 {error.port} 暂不可用，正在重新分配…")
+                    replacement = allocate_gateway_ports()
+                    url = f"http://127.0.0.1:{replacement['http']}"
+                    game_port = replacement["game"]
+                    configure_copy(url)
+            if replacement is not None:
+                save(home / "player-ports.json", replacement)
+        recent(home, url, args.local_server, remote)
         resource_report("正在同步区服的资源清单…")
         preflight(url)
         if private_channel and remote:

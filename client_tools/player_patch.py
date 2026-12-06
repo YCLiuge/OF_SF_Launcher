@@ -6,7 +6,6 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -17,6 +16,7 @@ sys.path.insert(0, str(ROOT / "client_tools"))
 sys.path.insert(0, str(ROOT / "OverField-Server/app"))
 from channel_policy import CHANNEL_INSPECT_NOTES, requires_direct_login
 from native_launch import (
+    allocate_gateway_ports,
     changing,
     display_arguments,
     is_running,
@@ -175,10 +175,7 @@ def endpoints(home):
         and current["http"] != current["game"]
     ):
         return current
-    with socket.socket() as a, socket.socket() as b:
-        a.bind(("127.0.0.1", 0))
-        b.bind(("127.0.0.1", 0))
-        current = dict(http=a.getsockname()[1], game=b.getsockname()[1])
+    current = allocate_gateway_ports()
     save(path, current)
     return current
 
@@ -271,6 +268,7 @@ def launch(home, prefs, account, relaunch=False, *, report_progress=False):
         prefs["source"],
         "--endpoint",
         url,
+        "--managed-ports",
         "--public-tls",
         prefs["publicTls"],
         "--compact-only",
