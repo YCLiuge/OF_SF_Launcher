@@ -1,0 +1,5 @@
+#pragma once
+#define IDD_REGISTRATION 2700
+#define ID_REG_TARGET 2701
+#define ID_REG_FEEDBACK 2702
+#define ID_REG_CAPTCHA_LABEL 2703

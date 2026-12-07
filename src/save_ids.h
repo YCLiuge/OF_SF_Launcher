@@ -1,0 +1,16 @@
+#pragma once
+#define IDD_SAVE 2600
+#define IDR_PROJECT_SAVE 2601
+#define IDS_TARGET 2602
+#define IDS_SOURCE 2603
+#define IDS_FILE 2604
+#define IDS_FOLDER 2605
+#define IDS_PREVIEW 2606
+#define IDS_DETAILS 2607
+#define IDS_UID 2608
+#define IDS_NAME 2609
+#define IDS_CUSTOM 2610
+#define IDS_APPLY 2611
+#define IDS_UNDO 2612
+#define IDS_UID_LABEL 2613
+#define IDS_NAME_LABEL 2614

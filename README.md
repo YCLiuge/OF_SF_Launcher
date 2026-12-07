@@ -1,0 +1,97 @@
+# OF Launcher 0.7.9
+
+Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面内嵌游戏插画《绿荫小憩》。
+
+## 连接服务器
+
+把房主分享的完整 HTTPS 邀请粘贴到「区服地址或邀请」，包括 `#ofsf=` 和后面的证书指纹。也可直接粘贴聊天中复制的 `[链接](链接)` 或带外层引号的写法。填写邀请中的端口，只填域名或 IP 时默认使用 18443。
+
+填写该区服的账号和密码。点击「注册账号」后，输入的账号会在停顿或离开输入框时向当前区服查重。需要验证码的区服会先显示验证，再给出占用结果。勾选「记住密码」会把凭据保存在本机 Windows 凭据管理器中，并按区服及信任设置区分。
+
+首次启动时会查找已登记的玩家包、启动器附近的游戏、Windows 安装记录和常见的 TapTap 游戏目录。找到一份就自动选中，发现多份时可从下拉列表选择。也可点「选择…」手动选择游戏 EXE、分支的 `of-launch.json` 或旧玩家包里的 `player-settings.json`。
+
+完整便携包支持直接选择 TapTap 或哔哩哔哩国服 PC 1.1.12 的原版 `launcher.exe`。点「登录并启动」后，首次启动会在游戏所在磁盘卷生成联机缓存，通过硬链接复用原版资源。进度条会显示客户端准备阶段。之后沿用缓存，换区服或调整自动端口时在启动进程中传入最新地址。
+
+已有联机玩家包也可使用。只下载了启动器 EXE 时，可以点「关联玩家包…」选择已有配置，或解压完整便携包来启动原版游戏。
+
+本机有单独存放的旧玩家包时，可以在启动器状态目录或启动器旁放一个 `player-package.json`，将 `home` 设为玩家包的绝对目录。启动器会用玩家包记录的原装游戏来源确认匹配。该文件只用于定位本机玩家包，服务器地址和信任设置仍由玩家当前配置决定。
+
+Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为受管玩家包分配可用的本机端口，并通过玩家包自带的工具同步连接地址。仅在派发端口需要更换时更新游戏的连接配置。手动设定的端口会按原值使用。
+
+游戏退出时，本机兼容网关会自动关闭。重新登录时，启动器会等待同一客户端的旧网关释放端口，并请求没有游戏在用的旧网关正常退出。
+
+首页右上角的「连接帮助」可离线查看邀请格式、客户端选择和高级参数。「设置…」默认只显示游戏名称与文件位置；点击「高级设置」可以调整接入方式、端口、证书或运行时。在设置页点「连接帮助」或按 F1，会跳到相关主题。
+
+| 客户端接入方式 | 所需配置 |
+|---|---|
+| 原生 TLS 分支 | 分支需支持 OF-SF/1 GAME，从启动环境读取 `OF_SF_REALM`、`OF_SF_SLOT` 和一次性 `OF_SF_TICKET`。可能同时收到 `OF_SF_RESUME`、`OF_SF_CERT_SHA256` 或 `OF_SF_CA`。 |
+| 原版兼容 · TapTap / 哔哩哔哩 | 使用完整便携包启动原版游戏，或选择已配置联机的玩家包。原版缓存和运行组件都在本机准备。 |
+
+启动器直接使用所选 EXE、工作目录和参数，支持保留 Mod 的客户端。已有配置沿用 `%LOCALAPPDATA%\OverFieldLauncher\instances.json`。
+
+在带有 MelonLoader 的客户端上打开「设置…」，勾选「启用 OverField Mod」并保存。首次启用会下载已适配的作者版，也可以通过「选择 ZIP…」使用作者上传的同一份 `mod.zip`。取消勾选会停用该 Mod 的入口，切换时请先退出游戏。[OverField Mod 作者仓库](https://github.com/jianx14/OverField-Mod)
+
+## 导入个人存档
+
+填写区服地址和账号密码，点「导入存档」。无需选择游戏或进入角色。窗口会显示目标区服和角色。
+
+1. 选择个人备份 ZIP、`snapshot.json` 或导出结果目录。读取旧备份需要玩家兼容包中的 `OverField-Server`。已有客户端配置或启动器旁边有该组件时会自动使用，其他位置可在预览时选择。
+2. 点「预览存档」。启动器在本地提取可继承的角色资料和进度，将这些字段发给区服计算预览。根据区服返回的可用选项选择 UID 和昵称。
+3. 核对后点「确认导入」。符合区服撤销条件时，可在此窗口点「撤销上次导入」。完整继承、补录和撤销的可用范围由目标角色当前进度决定。
+
+## 本地开服
+
+解压完整便携包，打开 `OFLauncher.exe`，在「本地开服」点「启动本地服」。启动器使用包内 `host` 的 Rust 服务端和 PostgreSQL。第一次启动会建立本机数据库和管理账号，后续启动沿用这个区服。游戏默认使用可用的局域网 IPv4 和 18443 端口。
+
+服务就绪后，点「加入本机服」回到登录页，或点「复制邀请」把地址发给同一局域网的朋友。点「打开管理台」会在默认浏览器打开本机管理网页。使用内置数据库时，账号为 `root`，初始密码可在「更多操作」中复制。局域网需要 Windows 防火墙放行时，也可在此菜单设置。管理台和内置数据库仅监听本机回环地址。
+
+关闭启动器后区服继续运行。重新打开「本地开服」可接管原来的会话。点「停止服务」会保存并关闭区服及其专用数据库。运行数据、证书和日志位于 `%LOCALAPPDATA%\OverFieldLauncher\local-server`，与程序包分开存放。
+
+「开服设置」可选择其他 Rust 服务端、指定监听地址和端口，或接入已有的 PostgreSQL。原先使用外部数据库的区服需要沿用原连接串或 `OFSF_DATABASE_URL`。手动输入的数据库连接串仅在当前启动器会话中使用。自备管理库可通过 `OFSF_OPERATOR_DATABASE_URL` 配置。
+
+## 启动器更新
+
+主窗口右下角显示当前版本。打开启动器后会在后台检查更新，找到新版时显示「有更新」。点击可下载新版并重启，点击普通版本号可手动检查。更新范围为 `OFLauncher.exe`；游戏、Mod、存档及服务端组件各自独立。
+
+C++ 版默认从 `YCLiuge/OF_SF_Launcher` 的 `launcher-cpp-stable` 标签读取 `of-launcher-win-x64.json`。分支可通过本机环境变量 `OF_LAUNCHER_UPDATE_FEED` 指定自己的 HTTPS 清单或本地清单绝对路径。
+
+已签名的启动器接受通过 Windows 信任验证、且与当前版本使用同一签名密钥的更新。发布者换用新密钥时，通过完整发行包安装新版本。正式发布时先完成签名，再生成对应的更新清单。上传可执行文件后发布清单。
+
+```powershell
+python tools\make_update.py artifacts\Release\OFLauncher.exe --output artifacts\Release\of-launcher-win-x64.json
+```
+
+## 发行校验
+
+使用当前用户证书存储里的受信任代码签名证书构建时，在 `build.ps1` 传入 `-SigningThumbprint`。构建脚本使用 SignTool 签名、加盖时间戳并验证签名。便携包旁生成同名 `.sha256` 文件，可以用 `Get-FileHash -Algorithm SHA256` 核对。 [Microsoft Authenticode 签名指南](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-sign-a-file)
+
+收到 Defender 报警时，从 Windows 安全中心的保护历史记录获取检测名称和受影响文件路径，并记录对应的发行版本。维护者可按该文件及其 SHA-256 向 Microsoft 申请复核。 [Microsoft 文件分析](https://www.microsoft.com/en-us/wdsi/filesubmission)
+
+## 代码结构
+
+`main.cpp` 负责启动参数、配置锁及 Windows 初始化。`home.cpp` 管理主窗口和消息循环，`home_account.cpp`、`home_host.cpp` 和 `home_updates.cpp` 分别管理连接、本地开服及更新交互。`updater.cpp` 处理发布清单、下载和替换交接。`registration.cpp` 管理注册表单与查重请求，`theme.cpp` 集中处理原生控件外观与键盘焦点。
+
+账号查重、认证和凭据存储在 `accounts.cpp`，区服传输与游戏交接在 `online.cpp`，本地主服生命周期在 `host.cpp`，个人存档流程在 `save.cpp`。执行层通过 `launch_progress.h` 的阶段回调通知界面。增加启动步骤时，同时更新阶段定义、操作发生处和对应的顺序断言。
+
+## 构建与验证
+
+Visual Studio 2022 C++ x64 工具和 Windows SDK 10.0.22621.0 可构建单文件 Release。
+
+```powershell
+.\build.ps1
+.\build.ps1 -TestHooks
+python -B tests\verify.py --runs 30
+```
+
+`-TestHooks` 将测试构建放在 `artifacts\Release-test`。发行构建默认放在 `artifacts\Release`，便携打包和更新清单工具会检查发行构建标记。
+
+完整便携包由 `tools/package_portable.py` 生成。输入为启动器 EXE、Rust 服务端发行 ZIP、EDB PostgreSQL 17 Windows x64 二进制 ZIP 和 Visual C++ x64 再发行目录 `Microsoft.VC143.CRT`。`--player-zip` 提供兼容网关，`--dotnet-zip` 指向 Microsoft 的 x64 .NET 6.0.36 运行时 ZIP。原版离线组件默认来自 `--player-zip`，也可用 `--stock-zip` 指定 OF_SF_Launcher 发行 ZIP。打包机构建区服地址模块需要 .NET SDK。下面的命令使用解压在 `artifacts\Release-0.7.9` 的完整包。
+
+```powershell
+python -B tests\client_defaults.py artifacts\Release-test\OFLauncher.exe
+python -B tests\portable_host_ui.py artifacts\Release-0.7.9\OFLauncher.exe
+python -B tests\private_host.py --exe artifacts\Release-test\OFLauncher.exe --kit artifacts\Release-0.7.9\host
+python -B tests\updater.py artifacts\Release-0.7.9\OFLauncher.exe
+```
+
+`--openssl` 检查 TLS 和证书指纹。`--gateway-kit` 指向已有玩家兼容包。联测时 `--host-kit` 指向 Rust 主服，`--pg-bin` 指向含 initdb 和 pg_ctl 的 PostgreSQL bin 目录，`--protocol-kit` 指向含协议测试客户端的原服开发目录。套件在临时目录创建独立数据库，验证开服、原生游戏报文、账号和存档流程。

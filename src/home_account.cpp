@@ -1,0 +1,330 @@
+#include "home.h"
+#include "stock_client.h"
+#include "registration.h"
+#include "resource.h"
+
+#include <algorithm>
+#include <commctrl.h>
+
+namespace of {
+static LRESULT Choice(HWND window, int id) { return SendDlgItemMessageW(window, id, CB_GETCURSEL, 0, 0); }
+static std::wstring Invite(const Realm& realm) {
+    return realm.origin + (realm.pin.empty() ? L"" : L"#ofsf=" + realm.pin);
+}
+
+const Instance* Home::Selected() const {
+    const auto index = Choice(window_, ID_CLIENTS);
+    return index >= 0 && static_cast<size_t>(index) < settings_.instances.size() ? &settings_.instances[index] : nullptr;
+}
+
+void Home::ResetCredentials() {
+    Put(window_, ID_USERNAME, L"");
+    Put(window_, ID_PASSWORD, L"");
+    CheckDlgButton(window_, ID_REMEMBER, BST_UNCHECKED);
+    credentialScope_.clear();
+}
+
+void Home::BindCredentials() {
+    const auto client = Selected();
+    Realm realm{};
+    const auto input = Field(window_, ID_ENDPOINT);
+    try { realm = ParseRealm(input, client ? client->ca : fs::path{}); }
+    catch (const Error&) { return; }
+    const auto scope = realm.origin + L"|" + realm.pin + L"|" + realm.ca.native();
+    if (scope == credentialScope_) return;
+    if (!credentialScope_.empty()) ResetCredentials();
+    const auto invite = Invite(realm);
+    if (input != invite) Put(window_, ID_ENDPOINT, invite);
+    credentialScope_ = scope;
+    if (fixture_) return;
+    auto fields = ReadRemembered(realm);
+    if (fields.remember) {
+        Put(window_, ID_USERNAME, fields.username);
+        Put(window_, ID_PASSWORD, fields.password);
+        CheckDlgButton(window_, ID_REMEMBER, BST_CHECKED);
+        SecureZeroMemory(fields.password.data(), fields.password.size() * sizeof(wchar_t));
+    }
+}
+
+void Home::SelectSaved() const {
+    const auto match = std::ranges::find(settings_.instances, settings_.selected, &Instance::id);
+    const auto index = match == settings_.instances.end() ? 0 : match - settings_.instances.begin();
+    SendDlgItemMessageW(window_, ID_CLIENTS, CB_SETCURSEL, index, 0);
+}
+
+void Home::FillClients() const {
+    SendDlgItemMessageW(window_, ID_CLIENTS, CB_RESETCONTENT, 0, 0);
+    const auto add = [&](const wchar_t* label) {
+        SendDlgItemMessageW(window_, ID_CLIENTS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+    };
+    if (settings_.instances.empty()) add(discovered_.empty() ? L"尚未选择客户端" : L"选择已发现的客户端");
+    for (const auto& entry : settings_.instances) {
+        add(entry.name.c_str());
+    }
+    for (const auto& entry : discovered_) {
+        auto label = entry.name + L" · " + entry.exe.parent_path().native();
+        add(label.c_str());
+    }
+    if (!settings_.instances.empty() || !discovered_.empty()) add(L"添加客户端…");
+    SelectSaved();
+}
+
+void Home::DiscoverGame(bool includeInstalled) {
+    const auto state = directory_;
+    if (!includeInstalled) {
+        ShowDiscovered(DiscoverClients(ExecutableFolder(), state, false));
+        return;
+    }
+    Submit(L"正在查找游戏…", [state] {
+        Result result;
+        result.discovered = DiscoverClients(ExecutableFolder(), state);
+        return result;
+    });
+}
+
+void Home::ShowDiscovered(std::vector<Instance> candidates) {
+    std::erase_if(candidates, [&](const auto& found) {
+        return std::ranges::any_of(settings_.instances, [&](const auto& saved) {
+            return SameClientEntry(found.exe, saved.exe);
+        });
+    });
+    if (settings_.instances.empty() && candidates.size() == 1) {
+        const auto pending = NeedsPlayerLink(candidates.front());
+        SaveGame(std::move(candidates.front()));
+        Status(pending ? L"已找到游戏。首次联机，请关联已有玩家包。" : L"已找到游戏，可以登录。");
+        return;
+    }
+    discovered_ = std::move(candidates);
+    FillClients();
+    Update();
+    Status(discovered_.empty() ? L"" : L"请从下拉列表选择已发现的客户端。");
+}
+
+bool Home::SelectGame(const Instance* existing) {
+    auto client = SelectOnlineClient(window_, settings_.instances, directory_, existing);
+    if (!client) return false;
+    const bool pending = NeedsPlayerLink(*client);
+    const bool matched = !existing && !client->sourceExe.empty();
+    if (!existing || *client != *existing) SaveGame(std::move(*client));
+    if (pending) Status(L"游戏已选好。首次联机，请关联已有玩家包。");
+    else if (matched) Status(L"已关联现有玩家包，可以登录。");
+    return !pending;
+}
+
+void Home::LinkPlayer() {
+    const auto selected = Selected();
+    if (!selected) return;
+    auto linked = SelectOnlineClient(window_, settings_.instances, directory_, selected);
+    if (linked && NeedsPlayerLink(*linked)) linked = ChoosePlayerLink(window_, *selected);
+    if (linked) {
+        SaveGame(std::move(*linked));
+        Status(L"玩家包已关联，可以登录。");
+    }
+}
+
+void Home::EditGame() {
+    const auto selection = Selected();
+    if (!selection) {
+        if (discovered_.empty()) SelectGame();
+        else SendDlgItemMessageW(window_, ID_CLIENTS, CB_SHOWDROPDOWN, TRUE, 0);
+        return;
+    }
+    auto client = *selection;
+    // A launch may have moved the package's managed ports since this window loaded the profile.
+    if (client.portMode == PortMode::Package) ApplyClientDefaults(client, ExecutableFolder());
+    std::optional<ModChange> mod;
+    if (!ConfigureClient(window_, client, false, &mod)) return;
+    if (!mod) {
+        SaveGame(std::move(client));
+        return;
+    }
+    Submit(mod->enabled ? L"正在启用 OverField Mod…" : L"正在关闭 OverField Mod…",
+           [client = std::move(client), change = std::move(*mod)] {
+        ApplyOverFieldMod(client, change);
+        Result result{change.enabled ? L"OverField Mod 已启用。" : L"OverField Mod 已关闭。"};
+        result.client = std::move(client);
+        return result;
+    });
+}
+
+void Home::SaveGame(Instance client) {
+    auto candidate = settings_;
+    const auto endpoint = Field(window_, ID_ENDPOINT);
+    candidate.selected = client.id;
+    auto found = std::ranges::find(candidate.instances, client.id, &Instance::id);
+    if (found == candidate.instances.end()) candidate.instances.push_back(std::move(client));
+    else *found = std::move(client);
+    Store(std::move(candidate));
+    const auto entry = std::ranges::find(settings_.instances, settings_.selected, &Instance::id);
+    std::erase_if(discovered_, [&](const auto& found) { return SameClientEntry(entry->exe, found.exe); });
+    FillClients();
+    if (endpoint.empty()) Put(window_, ID_ENDPOINT, Selected()->realm);
+    BindCredentials();
+    Update();
+}
+
+void Home::Login(LoginState login) {
+    const auto action = login.mode == LoginMode::Profile || !login.captcha.empty() ? AskForLogin(window_, login) : IDOK;
+    if (action != IDOK && action != ID_CAPTCHA_REFRESH) {
+        if (progressVisible_) PaintProgress(PBST_PAUSED, L"已取消启动。");
+        else Status(L"已取消登录。");
+        return;
+    }
+    auto game = login.purpose == LoginPurpose::Launch ? &games_[login.client.exe.native()] : nullptr;
+    const auto home = directory_;
+    const auto path = ClientLaunchPath(login.client);
+    const auto first = path == LaunchPath::Stock ? LaunchStage::PrepareClient : LaunchStage::Connect;
+    const auto progress = game ? BeginProgress(first, path) : ProgressSink{};
+    Submit(action == IDOK ? L"正在连接区服…" : L"正在获取验证码…",
+           [login = std::move(login), game, home, action, progress, path, writable = writable_]() mutable {
+        Result output;
+        const auto retry = [&](std::wstring status) {
+            output.message = std::move(status);
+            output.login = std::move(login);
+        };
+        const auto challenge = [&] {
+            auto image = RequestChallenge(login.realm, login.fields.username, L"login");
+            login.captcha = std::move(image.image);
+            login.fields.challenge = std::move(image.id);
+            login.fields.answer.clear();
+            retry(L"请输入区服验证码。");
+        };
+        if (action == ID_CAPTCHA_REFRESH) {
+            challenge();
+            return output;
+        }
+        std::optional<Instance> prepared;
+        if (game && path == LaunchPath::Stock) prepared = PrepareStockClient(login.client, home, progress);
+        auto auth = Authenticate(login.realm, login.fields, false, progress);
+        if (auth.code == L"captcha_required" || auth.code == L"captcha_invalid") {
+            challenge();
+            return output;
+        }
+        if (!auth.code.empty()) throw Error(AccountErrorMessage(auth.code));
+        if (auth.firstProfile && login.purpose == LoginPurpose::Launch) {
+            login.mode = LoginMode::Profile;
+            login.fields.nickname = auth.nickname;
+            login.fields.challenge.clear();
+            login.fields.answer.clear();
+            login.captcha.clear();
+            retry(L"首次进图需要确认角色资料。");
+            return output;
+        }
+        StoreRemembered(login.realm, login.fields);
+        SecureZeroMemory(login.fields.password.data(), login.fields.password.size() * sizeof(wchar_t));
+        switch (login.purpose) {
+        case LoginPurpose::Import:
+            output.save.emplace(SaveSession{std::move(login.realm), std::move(auth), std::move(login.client.kit)});
+            break;
+        case LoginPurpose::Launch:
+            output.message = L"PID " + std::to_wstring(LaunchOnline(prepared ? *prepared : login.client,
+                                                                    login.realm, auth, home, *game, progress));
+            if (prepared && writable) output.client = std::move(*prepared);
+            break;
+        }
+        return output;
+    });
+}
+
+void Home::Join(LoginPurpose purpose) {
+    if (purpose == LoginPurpose::Launch && !Selected() && !discovered_.empty()) {
+        SendDlgItemMessageW(window_, ID_CLIENTS, CB_SHOWDROPDOWN, TRUE, 0);
+        return;
+    }
+    auto endpoint = Trim(Field(window_, ID_ENDPOINT));
+    if (endpoint.empty()) {
+        SetFocus(GetDlgItem(window_, ID_ENDPOINT));
+        throw Error(L"请填写区服地址或邀请。");
+    }
+    BindCredentials();
+    Credentials fields;
+    fields.username = Trim(Field(window_, ID_USERNAME));
+    fields.password = Field(window_, ID_PASSWORD);
+    fields.remember = IsDlgButtonChecked(window_, ID_REMEMBER) == BST_CHECKED;
+    if (fields.username.empty() || fields.password.empty()) {
+        SetFocus(GetDlgItem(window_, fields.username.empty() ? ID_USERNAME : ID_PASSWORD));
+        throw Error(L"请输入区服账号和密码。");
+    }
+    auto client = Selected();
+    auto realm = ParseRealm(endpoint, client ? client->ca : fs::path{});
+    if (purpose == LoginPurpose::Launch) {
+        // A newly selected client may carry a different trust root for the same address.
+        if (!SelectGame(client)) return;
+        client = Selected();
+        realm.ca = client->ca;
+        if (fields.password != Field(window_, ID_PASSWORD) || fields.username != Trim(Field(window_, ID_USERNAME))) {
+            Status(L"请核对当前区服的账号和密码后再登录。");
+            return;
+        }
+        for (const auto& entry : {client->exe, client->sourceExe}) {
+            const auto old = games_.find(entry.native());
+            if (old != games_.end() && old->second.game && WaitForSingleObject(old->second.game.get(), 0) == WAIT_TIMEOUT) {
+                Status(L"此客户端已在运行。");
+                return;
+            }
+        }
+    }
+    const auto invite = Invite(realm);
+    LoginState login{client ? *client : Instance{}, std::move(realm), std::move(fields)};
+    login.purpose = purpose;
+    if (client && writable_ && client->realm != invite) {
+        auto updated = settings_;
+        updated.instances[Choice(window_, ID_CLIENTS)].realm = invite;
+        Store(std::move(updated));
+    }
+    Login(std::move(login));
+}
+
+void Home::ClientChanged() {
+    if (work_.joinable()) return;
+    if (const auto client = Selected()) {
+        const auto previous = std::ranges::find(settings_.instances, settings_.selected, &Instance::id);
+        const auto input = Trim(Field(window_, ID_ENDPOINT));
+        bool useSavedRealm = input.empty();
+        if (!useSavedRealm && previous != settings_.instances.end() && !previous->realm.empty()) {
+            try { useSavedRealm = Invite(ParseRealm(input)) == Invite(ParseRealm(previous->realm)); }
+            catch (const Error&) { useSavedRealm = input == previous->realm; }
+        }
+        if (useSavedRealm) {
+            Put(window_, ID_ENDPOINT, client->realm);
+        }
+        settings_.selected = client->id;
+        BindCredentials();
+        if (writable_) SaveSettings(directory_ / L"instances.json", settings_);
+        Update();
+    } else {
+        const auto index = Choice(window_, ID_CLIENTS);
+        const auto first = static_cast<LRESULT>(std::max<size_t>(1, settings_.instances.size()));
+        if (index >= first && static_cast<size_t>(index - first) < discovered_.size()) {
+            auto discovered = discovered_[static_cast<size_t>(index - first)];
+            SaveGame(std::move(discovered));
+            Status(NeedsPlayerLink(*Selected()) ? L"游戏已选好。首次联机，请关联已有玩家包。" : L"游戏已选好。");
+            return;
+        }
+        if (index == 0 && settings_.instances.empty()) return;
+        SelectSaved();
+        SelectGame();
+    }
+}
+void Home::Register() {
+    const auto endpoint = Trim(Field(window_, ID_ENDPOINT));
+    if (endpoint.empty()) {
+        SetFocus(GetDlgItem(window_, ID_ENDPOINT));
+        throw Error(L"请填写要注册的区服地址或邀请。");
+    }
+    BindCredentials();
+    const auto* client = Selected();
+    const auto realm = ParseRealm(endpoint, client ? client->ca : fs::path{});
+    Credentials fields;
+    fields.username = Trim(Field(window_, ID_USERNAME));
+    fields.password = Field(window_, ID_PASSWORD);
+    fields.remember = IsDlgButtonChecked(window_, ID_REMEMBER) == BST_CHECKED;
+    if (ShowRegistration(window_, realm, fields)) {
+        Put(window_, ID_USERNAME, fields.username);
+        Put(window_, ID_PASSWORD, fields.password);
+        StoreRemembered(realm, fields);
+        Status(L"账号已注册，可以登录或导入存档。");
+    }
+    SecureZeroMemory(fields.password.data(), fields.password.size() * sizeof(wchar_t));
+}
+}

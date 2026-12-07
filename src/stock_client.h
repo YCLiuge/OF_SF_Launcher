@@ -1,0 +1,11 @@
+#pragma once
+#include "core.h"
+#include "launch_progress.h"
+
+namespace of {
+fs::path FindStockClientKit(const fs::path& directory);
+fs::path StockClientRuntime(const fs::path& kit);
+bool HasStockRoute(const Instance& client);
+void CheckStockRuntime(const Instance& client);
+Instance PrepareStockClient(const Instance& stock, const fs::path& state, const ProgressSink& progress);
+}

@@ -1,0 +1,762 @@
+#include <winsock2.h>
+#include "account_wire.h"
+#include "online.h"
+#include "stock_client.h"
+#include "resource.h"
+
+#include <bcrypt.h>
+#include <iphlpapi.h>
+#include "realm_session.h"
+#include <wincrypt.h>
+#include <winhttp.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <charconv>
+#include <memory>
+#include <thread>
+
+namespace of {
+bool IsHex(std::wstring_view value) {
+    return std::ranges::all_of(value, [](wchar_t c) {
+        return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f');
+    });
+}
+
+namespace {
+using InternetHandle = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
+using Certificate = std::unique_ptr<const CERT_CONTEXT, decltype(&CertFreeCertificateContext)>;
+using namespace std::chrono_literals;
+
+std::wstring Hex(const BYTE* data, size_t size) {
+    std::wstring result;
+    constexpr wchar_t digits[] = L"0123456789abcdef";
+    result.reserve(size * 2);
+    for (size_t i = 0; i < size; ++i) {
+        result.push_back(digits[data[i] >> 4]);
+        result.push_back(digits[data[i] & 15]);
+    }
+    return result;
+}
+
+std::wstring Sha256(const BYTE* bytes, DWORD length) {
+    std::array<BYTE, 32> hash{};
+    DWORD size = static_cast<DWORD>(hash.size());
+    if (!CryptHashCertificate2(BCRYPT_SHA256_ALGORITHM, 0, nullptr, bytes, length, hash.data(), &size)) {
+        throw Error(L"无法计算证书指纹。");
+    }
+    return Hex(hash.data(), hash.size());
+}
+
+std::wstring Lower(std::wstring value) {
+    std::ranges::transform(value, value.begin(), [](wchar_t c) {
+        return c >= L'A' && c <= L'Z' ? static_cast<wchar_t>(c + L'a' - L'A') : c;
+    });
+    return value;
+}
+
+[[noreturn]] void HttpError(std::wstring_view action) {
+    const DWORD code = GetLastError();
+    if (code == ERROR_WINHTTP_SECURE_FAILURE) throw Error(L"区服 TLS 证书校验失败。请核对邀请或服主证书。");
+    if (code == ERROR_WINHTTP_TIMEOUT) throw Error(L"区服连接超时。");
+    throw Error(std::wstring(action) + L"失败。 " + ErrorText(code));
+}
+
+Certificate LoadCertificate(const fs::path& path) {
+    winrt::file_handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    LARGE_INTEGER size{};
+    if (!file || !GetFileSizeEx(file.get(), &size) || size.QuadPart <= 0 || size.QuadPart > 1024 * 1024) {
+        throw Error(L"无法读取区服根证书。");
+    }
+    std::vector<BYTE> bytes(static_cast<size_t>(size.QuadPart));
+    DWORD got = 0;
+    if (!ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) || got != bytes.size()) {
+        throw Error(L"无法读取区服根证书。");
+    }
+    if (bytes[0] == '-') {
+        DWORD decoded = 0;
+        auto pem = reinterpret_cast<const char*>(bytes.data());
+        if (!CryptStringToBinaryA(pem, got, CRYPT_STRING_BASE64HEADER, nullptr, &decoded, nullptr, nullptr)) {
+            throw Error(L"区服证书 PEM 格式无效。");
+        }
+        std::vector<BYTE> der(decoded);
+        if (!CryptStringToBinaryA(pem, got, CRYPT_STRING_BASE64HEADER, der.data(), &decoded, nullptr, nullptr)) {
+            throw Error(L"区服证书 PEM 格式无效。");
+        }
+        bytes = std::move(der);
+    }
+    Certificate certificate(CertCreateCertificateContext(X509_ASN_ENCODING, bytes.data(),
+                               static_cast<DWORD>(bytes.size())), CertFreeCertificateContext);
+    if (!certificate) throw Error(L"区服证书格式无效。");
+    return certificate;
+}
+
+void CheckCertificateChain(const Realm& realm, PCCERT_CONTEXT peer, HCERTCHAINENGINE engine, bool pinned) {
+    const char* usage[] = {szOID_PKIX_KP_SERVER_AUTH};
+    CERT_CHAIN_PARA parameters{};
+    parameters.cbSize = sizeof(parameters);
+    parameters.RequestedUsage.Usage.cUsageIdentifier = 1;
+    parameters.RequestedUsage.Usage.rgpszUsageIdentifier = const_cast<char**>(usage);
+    PCCERT_CHAIN_CONTEXT chain = nullptr;
+    if (!CertGetCertificateChain(engine, peer, nullptr, peer->hCertStore, &parameters,
+                                 CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, nullptr, &chain)) {
+        throw Error(L"无法验证区服证书链。");
+    }
+    std::unique_ptr<const CERT_CHAIN_CONTEXT, decltype(&CertFreeCertificateChain)> verified(chain, CertFreeCertificateChain);
+    SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl{};
+    ssl.cbSize = sizeof(ssl);
+    ssl.dwAuthType = AUTHTYPE_SERVER;
+    ssl.fdwChecks = pinned ? SECURITY_FLAG_IGNORE_UNKNOWN_CA : 0;
+    ssl.pwszServerName = const_cast<wchar_t*>(realm.host.c_str());
+    CERT_CHAIN_POLICY_PARA policy{};
+    policy.cbSize = sizeof(policy);
+    policy.pvExtraPolicyPara = &ssl;
+    CERT_CHAIN_POLICY_STATUS status{};
+    status.cbSize = sizeof(status);
+    if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status) || status.dwError) {
+        throw Error(L"区服证书的主机名、有效期或信任链无效。");
+    }
+}
+
+void CheckPrivateRoot(const Realm& realm, PCCERT_CONTEXT peer) {
+    auto root = LoadCertificate(realm.ca);
+    auto closeStore = [](void* store) { CertCloseStore(store, 0); };
+    std::unique_ptr<void, decltype(closeStore)> roots(
+        CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, nullptr), closeStore);
+    if (!roots || !CertAddCertificateContextToStore(roots.get(), root.get(), CERT_STORE_ADD_ALWAYS, nullptr)) {
+        throw Error(L"无法载入指定的区服根证书。");
+    }
+    CERT_CHAIN_ENGINE_CONFIG config{};
+    config.cbSize = sizeof(config);
+    config.hExclusiveRoot = roots.get();
+    HCERTCHAINENGINE raw = nullptr;
+    if (!CertCreateCertificateChainEngine(&config, &raw)) throw Error(L"无法创建区服证书链。");
+    std::unique_ptr<void, decltype(&CertFreeCertificateChainEngine)> engine(raw, CertFreeCertificateChainEngine);
+    CheckCertificateChain(realm, peer, raw, false);
+}
+
+void ValidatePeer(const Realm& realm, PCCERT_CONTEXT peer) {
+    if (!realm.pin.empty() && Sha256(peer->pbCertEncoded, peer->cbCertEncoded) != realm.pin) {
+        throw Error(L"区服证书指纹不匹配。请联系服主核对邀请地址。");
+    }
+    if (!realm.ca.empty()) CheckPrivateRoot(realm, peer);
+    else if (!realm.pin.empty()) CheckCertificateChain(realm, peer, nullptr, true);
+}
+
+std::vector<BYTE> VerifyPeer(HINTERNET request, const Realm& realm) {
+    PCCERT_CONTEXT context = nullptr;
+    DWORD size = sizeof(context);
+    if (!WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, &context, &size) || !context) {
+        throw Error(L"无法在发送账号数据前检查当前连接的证书。");
+    }
+    Certificate peer(context, CertFreeCertificateContext);
+    ValidatePeer(realm, peer.get());
+    return {peer->pbCertEncoded, peer->pbCertEncoded + peer->cbCertEncoded};
+}
+
+Reply DecodeReply(DWORD status, std::string_view bytes, std::vector<BYTE> peer) {
+    JsonObject document;
+    if (!bytes.empty() && !JsonObject::TryParse(winrt::to_hstring(bytes), document)) {
+        if (status >= 200 && status < 300) throw Error(L"区服返回了无法识别的响应。");
+        document = JsonObject();
+    }
+    return {status, document, std::move(peer)};
+}
+
+struct WipeText {
+    std::string& value;
+    ~WipeText() { if (!value.empty()) SecureZeroMemory(value.data(), value.size()); }
+};
+
+}
+
+class Http {
+public:
+    explicit Http(const Realm& address, bool local = false, int receiveMs = 10000)
+        : realm(address), secure(!local), session(WinHttpOpen(L"OFLauncher", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), WinHttpCloseHandle),
+          connection(nullptr, WinHttpCloseHandle) {
+        if (!session) HttpError(L"初始化网络");
+        if (!WinHttpSetTimeouts(session.get(), 4000, 4000, 5000, receiveMs)) HttpError(L"设置连接时限");
+        if (secure) {
+            DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+            if (!WinHttpSetOption(session.get(), WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols))) {
+                protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
+                if (!WinHttpSetOption(session.get(), WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols))) {
+                    HttpError(L"启用 TLS");
+                }
+            }
+        }
+        connection.reset(WinHttpConnect(session.get(), realm.host.c_str(), static_cast<INTERNET_PORT>(realm.port), 0));
+        if (!connection) HttpError(L"配置连接");
+    }
+
+    Reply Send(const wchar_t* path, const JsonObject& body = nullptr) const {
+        const bool post = bool(body);
+        InternetHandle request(WinHttpOpenRequest(connection.get(), post ? L"POST" : L"GET", path, nullptr,
+            WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0), WinHttpCloseHandle);
+        if (!request) HttpError(L"建立请求");
+        DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
+        if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled))) {
+            HttpError(L"配置请求");
+        }
+        const bool customTrust = secure && (!realm.pin.empty() || !realm.ca.empty());
+        if (customTrust) {
+            // A user-supplied pin or root replaces only the system chain anchor.
+            // Verify the certificate on this request before writing any JSON body.
+            DWORD flags = SECURITY_FLAG_IGNORE_UNKNOWN_CA;
+            if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_SECURITY_FLAGS, &flags, sizeof(flags))) {
+                HttpError(L"设置区服证书验证");
+            }
+        }
+        auto payload = post ? winrt::to_string(body.Stringify()) : std::string();
+        WipeText wipe{payload};
+        const wchar_t* headers = post ? L"Content-Type: application/json\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS;
+        if (!WinHttpSendRequest(request.get(), headers, post ? static_cast<DWORD>(-1) : 0,
+                               WINHTTP_NO_REQUEST_DATA, 0, static_cast<DWORD>(payload.size()), 0)) {
+            HttpError(L"连接区服");
+        }
+        std::vector<BYTE> peer;
+        if (customTrust) peer = VerifyPeer(request.get(), realm);
+        if (post) {
+            DWORD sent = 0;
+            if (!WinHttpWriteData(request.get(), payload.data(), static_cast<DWORD>(payload.size()), &sent) || sent != payload.size()) {
+                HttpError(L"发送请求");
+            }
+        }
+        if (!WinHttpReceiveResponse(request.get(), nullptr)) HttpError(L"读取区服响应");
+        DWORD status = 0, size = sizeof(status);
+        if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                nullptr, &status, &size, WINHTTP_NO_HEADER_INDEX)) HttpError(L"读取 HTTP 状态");
+        std::string bytes;
+        std::array<char, 4096> chunk;
+        const auto deadline = std::chrono::steady_clock::now() + 20s;
+        for (;;) {
+            DWORD got = 0;
+            if (std::chrono::steady_clock::now() > deadline) throw Error(L"读取区服响应超时。");
+            if (!WinHttpReadData(request.get(), chunk.data(), static_cast<DWORD>(chunk.size()), &got)) HttpError(L"读取区服响应");
+            if (!got) break;
+            if (bytes.size() + got > 256 * 1024) throw Error(L"区服响应过大。");
+            bytes.append(chunk.data(), got);
+        }
+        return DecodeReply(status, bytes, std::move(peer));
+    }
+
+private:
+    const Realm& realm;
+    bool secure;
+    InternetHandle session;
+    InternetHandle connection;
+};
+
+namespace {
+Reply FramedAccount(const Realm& realm, const wchar_t* path, const JsonObject& body) {
+    auto payload = body ? winrt::to_string(body.Stringify()) : std::string();
+    WipeText erasePayload{payload};
+    std::string request = body ? "OF-SF/1 ACCOUNT\nPOST " : "OF-SF/1 ACCOUNT\nGET ";
+    request += winrt::to_string(path);
+    request += " HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n";
+    if (body) request += "Content-Type: application/json\r\nContent-Length: " + std::to_string(payload.size()) + "\r\n";
+    request += "\r\n";
+    request += payload;
+    WipeText eraseRequest{request};
+    std::vector<BYTE> peer;
+    std::function<void(PCCERT_CONTEXT)> verify;
+    if (!realm.pin.empty() || !realm.ca.empty()) {
+        verify = [&](PCCERT_CONTEXT leaf) {
+            ValidatePeer(realm, leaf);
+            peer.assign(leaf->pbCertEncoded, leaf->pbCertEncoded + leaf->cbCertEncoded);
+        };
+    }
+    const auto response = ExchangeAccount(realm.host, realm.port, request, verify);
+    const auto headerEnd = response.find("\r\n\r\n");
+    if (headerEnd == std::string::npos || headerEnd > 8192 || headerEnd < 12 ||
+        (!response.starts_with("HTTP/1.0 ") && !response.starts_with("HTTP/1.1 "))) {
+        throw Error(L"区服返回了无效的账号响应。");
+    }
+    DWORD status = 0;
+    auto parsed = std::from_chars(response.data() + 9, response.data() + 12, status);
+    if (parsed.ec != std::errc() || parsed.ptr != response.data() + 12 || status < 100 || status > 599) {
+        throw Error(L"区服返回了无效的 HTTP 状态。");
+    }
+    return DecodeReply(status, std::string_view(response).substr(headerEnd + 4), std::move(peer));
+}
+
+}
+
+static bool IsRegion(const Reply& probe) {
+    return probe.status == 200 && Text(probe.body, L"realm") == L"overfield-local-v1";
+}
+
+RealmAccount::RealmAccount(const Realm& address) : realm(address) {
+    try {
+        auto probe = FramedAccount(realm, L"/local/v1/region", nullptr);
+        if (IsRegion(probe)) {
+            region = std::move(probe.body);
+            return;
+        }
+    } catch (const Error&) {}
+    direct = std::make_unique<Http>(realm);
+    auto probe = direct->Send(L"/local/v1/region");
+    if (!IsRegion(probe)) throw Error(L"此地址未提供兼容的 OF_SF 账号服务。");
+    region = std::move(probe.body);
+}
+
+Reply RealmAccount::Send(const wchar_t* path, const JsonObject& body) const {
+    return direct ? direct->Send(path, body) : FramedAccount(realm, path, body);
+}
+
+RealmAccount::~RealmAccount() = default;
+
+bool IsToken(std::wstring_view token, std::wstring_view prefix, size_t suffix) {
+    return token.starts_with(prefix) && token.size() == prefix.size() + suffix &&
+        std::ranges::all_of(token.substr(prefix.size()), [](wchar_t c) {
+            return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'z') ||
+                   (c >= L'A' && c <= L'Z') || c == L'-' || c == L'_';
+        });
+}
+
+namespace {
+std::string Pem(const BYTE* data, DWORD length) {
+    DWORD needed = 0;
+    if (!CryptBinaryToStringA(data, length, CRYPT_STRING_BASE64HEADER, nullptr, &needed)) {
+        throw Error(L"无法编码区服证书。");
+    }
+    std::string result(needed, '\0');
+    if (!CryptBinaryToStringA(data, length, CRYPT_STRING_BASE64HEADER, result.data(), &needed)) {
+        throw Error(L"无法编码区服证书。");
+    }
+    result.resize(strlen(result.c_str()));
+    return result;
+}
+
+bool Alive(HANDLE process) {
+    return process && WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+}
+
+DWORD Listener(unsigned port) {
+    DWORD size = 0;
+    GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    if (!size) throw Error(L"无法读取本机网关端口状态。");
+    std::vector<BYTE> buffer(size);
+    DWORD result = GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    if (result == ERROR_INSUFFICIENT_BUFFER) {
+        buffer.resize(size);
+        result = GetExtendedTcpTable(buffer.data(), &size, FALSE, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+    }
+    if (result != NO_ERROR) throw Error(L"无法读取本机网关端口状态。");
+    const auto table = reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(buffer.data());
+    for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+        const auto& row = table->table[i];
+        if ((row.dwLocalAddr == htonl(INADDR_LOOPBACK) || row.dwLocalAddr == INADDR_ANY) &&
+            ntohs(static_cast<u_short>(row.dwLocalPort)) == port) return row.dwOwningPid;
+    }
+    return 0;
+}
+
+struct BridgeStateBusy : Error {
+    BridgeStateBusy() : Error(L"上次网关尚未退出。请关闭游戏后重试。") {}
+};
+
+std::wstring ProcessCreationTime(HANDLE process) {
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!GetProcessTimes(process, &created, &exited, &kernel, &user)) return {};
+    return std::to_wstring((static_cast<unsigned long long>(created.dwHighDateTime) << 32) | created.dwLowDateTime);
+}
+
+bool BridgeStateAvailable(const fs::path& state) {
+    // Match the existing OF_SF server's lock on the first byte of this file.
+    const auto path = state.parent_path() / (L"." + state.filename().native() + L".server.lock");
+    winrt::file_handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (!file) {
+        const auto error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return true;
+        if (error == ERROR_SHARING_VIOLATION) return false;
+        throw Error(L"无法读取本机网关状态。" + ErrorText(error));
+    }
+    OVERLAPPED first{};
+    if (!LockFileEx(file.get(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &first)) {
+        const auto error = GetLastError();
+        if (error == ERROR_LOCK_VIOLATION || error == ERROR_IO_PENDING) return false;
+        throw Error(L"无法检查本机网关状态。" + ErrorText(error));
+    }
+    UnlockFileEx(file.get(), 0, 1, 0, &first);
+    return true;
+}
+
+bool LiveGameLease(const fs::path& lease) {
+    const auto attributes = GetFileAttributesW(lease.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const auto error = GetLastError();
+        return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+    }
+    try {
+        const auto doc = ReadObject(lease, 4096);
+        const auto storedPid = doc.GetNamedNumber(L"pid", 0);
+        const auto time = Text(doc, L"created");
+        if (storedPid < 1 || storedPid > MAXDWORD || storedPid != static_cast<DWORD>(storedPid) || time.empty()) return true;
+        winrt::handle game(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE,
+                                       static_cast<DWORD>(storedPid)));
+        if (!game) return GetLastError() != ERROR_INVALID_PARAMETER;
+        if (!Alive(game.get())) return false;
+        const auto current = ProcessCreationTime(game.get());
+        return current.empty() || current == time;
+    } catch (...) {
+        return true;
+    }
+}
+
+bool PreviousGameActive(const fs::path& sessions) {
+    std::error_code error;
+    for (fs::directory_iterator entry(sessions, error), end; !error && entry != end; entry.increment(error)) {
+        const auto name = entry->path().filename().native();
+        if (name.size() == 32 && IsHex(name) && LiveGameLease(entry->path() / L"game.json")) return true;
+    }
+    return error && error != std::errc::no_such_file_or_directory;
+}
+
+bool RequestBridgeStop(const fs::path& state) {
+    const auto marker = state.parent_path() / (L"." + state.filename().native() + L".active");
+    winrt::file_handle active(CreateFileW(marker.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    std::array<char, 33> id{};
+    DWORD size{};
+    if (!active || !ReadFile(active.get(), id.data(), static_cast<DWORD>(id.size()), &size, nullptr) || size != 32)
+        return false;
+    const std::wstring run(id.begin(), id.begin() + size);
+    if (!IsHex(run)) return false;
+    auto stop = marker;
+    stop += L"." + run + L".stop";
+    // Request a normal stop through the private gateway's existing, run-specific control file.
+    winrt::file_handle request(CreateFileW(stop.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                          nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    return bool(request);
+}
+
+void WaitForBridgeState(const fs::path& state, const fs::path& sessions,
+                        std::chrono::steady_clock::time_point deadline) {
+    bool requested = false;
+    // Give a gateway already closing a chance to finish before asking it to stop.
+    const auto requestAfter = std::chrono::steady_clock::now() + 500ms;
+    while (!BridgeStateAvailable(state)) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) throw BridgeStateBusy();
+        if (!requested && now >= requestAfter && !PreviousGameActive(sessions)) requested = RequestBridgeStop(state);
+        std::this_thread::sleep_for(100ms);
+    }
+}
+
+void RetirePreviousBridges(const fs::path& states, const fs::path& sessions,
+                           std::chrono::steady_clock::time_point deadline) {
+    constexpr std::wstring_view suffix = L".server.lock";
+    std::error_code error;
+    for (fs::directory_iterator entry(states, error), end; !error && entry != end; entry.increment(error)) {
+        const auto name = entry->path().filename().native();
+        if (name.size() != 65 + suffix.size() || name.front() != L'.' || !name.ends_with(suffix)) continue;
+        const auto key = name.substr(1, 64);
+        if (IsHex(key)) WaitForBridgeState(states / key, sessions, deadline);
+    }
+    if (error && error != std::errc::no_such_file_or_directory)
+        throw Error(L"无法读取本机网关运行目录。");
+}
+
+std::wstring BridgeExitMessage(HANDLE process, const Instance& instance) {
+    DWORD code = 0;
+    const bool haveExitCode = GetExitCodeProcess(process, &code) != 0;
+    // The embedded helper maps import failures to 78. Keep third-party stderr out of the UI.
+    if (haveExitCode && code == 78) return L"玩家包的兼容组件缺少所需模块。请重新选择完整的 OverField-Server 目录。";
+    for (auto port : {instance.dispatchPort, instance.gamePort}) {
+        const auto error = LoopbackBindError(port);
+        if (error == WSAEACCES || error == WSAEADDRINUSE)
+            return PortIssue(port == instance.dispatchPort ? L"派发" : L"游戏", port, error);
+    }
+    auto codeText = haveExitCode ? L"（退出码 " + std::to_wstring(code) + L"）" : L"";
+    return L"兼容网关启动失败" + codeText + L"。请确认玩家包的兼容组件完整，并关闭该游戏的其他启动器。";
+}
+
+static std::wstring BridgeTag() {
+    std::array<BYTE, 16> nonce{};
+    if (BCryptGenRandom(nullptr, nonce.data(), static_cast<ULONG>(nonce.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+        throw Error(L"无法生成本机网关会话编号。");
+    }
+    return Hex(nonce.data(), nonce.size());
+}
+
+void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& auth,
+                 const fs::path& state, const fs::path& relayState, Bridge& bridge, const Http& loopback) {
+    auto listening = Listener(instance.dispatchPort);
+    if (listening) throw Error(PortIssue(L"派发", instance.dispatchPort, WSAEADDRINUSE));
+    if (Listener(instance.gamePort)) throw Error(PortIssue(L"游戏", instance.gamePort, WSAEADDRINUSE));
+    auto python = instance.kit / L"runtime-win64" / L"python.exe";
+    if (GetFileAttributesW(python.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        throw Error(L"请选择带便携运行时的 OverField-Server 目录。");
+    }
+    auto tag = BridgeTag();
+    auto run = state / L"gateways" / instance.id / tag;
+    fs::create_directories(run);
+    fs::path certificate;
+    if (!realm.pin.empty()) {
+        if (auth.peer.empty()) throw Error(L"未获得已验证的区服证书。");
+        certificate = run / (L"of-leaf-" + realm.pin + L".pem");
+        WriteAtomically(certificate, Pem(auth.peer.data(), static_cast<DWORD>(auth.peer.size())));
+    } else if (!realm.ca.empty()) {
+        auto root = LoadCertificate(realm.ca);
+        certificate = run / L"realm-ca.pem";
+        WriteAtomically(certificate, Pem(root->pbCertEncoded, root->cbCertEncoded));
+    }
+    auto environment = PlayerEnvironment(L"OF_");
+    const auto host = L"127.0.0.1:" + std::to_wstring(instance.dispatchPort);
+    environment[L"OF_BIND"] = L"127.0.0.1";
+    environment[L"OF_GAME_HOST"] = L"127.0.0.1";
+    environment[L"OF_HTTP_HOSTS"] = L"localhost,127.0.0.1";
+    environment[L"OF_HTTP_PORT"] = std::to_wstring(instance.dispatchPort);
+    environment[L"OF_GAME_PORT"] = std::to_wstring(instance.gamePort);
+    environment[L"OF_DISPATCH_URL"] = L"http://" + host;
+    environment[L"OF_LAUNCHER_ASSET_DIR"] = instance.cwd.native();
+    environment[L"OF_PRIVATE_CLIENT_EXE"] = instance.exe.native();
+    environment[L"OF_NATIVE_SESSION"] = tag;
+    environment[L"OF_ACCOUNT_NATIVE"] = L"1";
+    environment[L"OF_REMOTE_ACCOUNT_NATIVE"] = L"1";
+    environment[L"OF_PLAYER_REALM_TLS"] = realm.origin;
+    if (!certificate.empty()) environment[L"OF_PLAYER_REALM_CA"] = certificate.native();
+    auto lease = run / L"game.json";
+    fs::create_directories(relayState.parent_path());
+    auto started = StartProcess(python, instance.kit,
+        {L"-I", L"-B", L"-c", EmbeddedText(IDR_LEGACY_GATEWAY), instance.kit.native(), relayState.native(),
+         std::to_wstring(GetCurrentProcessId()), lease.native()}, &environment, CREATE_NO_WINDOW);
+    try {
+        auto deadline = std::chrono::steady_clock::now() + 12s;
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (!Alive(started.handle.get())) {
+                if (!BridgeStateAvailable(relayState)) throw BridgeStateBusy();
+                throw Error(BridgeExitMessage(started.handle.get(), instance));
+            }
+            listening = Listener(instance.dispatchPort);
+            if (listening && listening != started.pid) throw Error(PortIssue(L"派发", instance.dispatchPort, WSAEADDRINUSE));
+            if (listening) {
+                auto health = loopback.Send(L"/healthz");
+                if (health.status == 200 && Text(health.body, L"nativeSession") == tag) {
+                    bridge.process = std::move(started.handle);
+                    bridge.pid = started.pid;
+                    bridge.state = relayState;
+                    bridge.lease = std::move(lease);
+                    return;
+                }
+            }
+            std::this_thread::sleep_for(35ms);
+        }
+        throw Error(L"等待 OF_SF 兼容网关就绪超时。");
+    } catch (...) {
+        TerminateProcess(started.handle.get(), 1);
+        WaitForSingleObject(started.handle.get(), 3000);
+        throw;
+    }
+}
+
+Realm ParseAddress(std::wstring address, const fs::path& certificate) {
+    auto fragment = address.find(L'#');
+    std::wstring pin;
+    if (fragment != std::wstring::npos) {
+        if (!std::wstring_view(address).substr(fragment).starts_with(L"#ofsf=")) throw Error(L"区服邀请格式无效。");
+        pin = Lower(address.substr(fragment + 6));
+        if (pin.size() != 64 || !IsHex(pin)) throw Error(L"区服邀请指纹无效。");
+        address.resize(fragment);
+    }
+    if (address.empty() || address.size() > 640 || address.find_first_of(L"\\@?%<>\"'`()\r\n\t ") != std::wstring::npos ||
+        address.find(L'\0') != std::wstring::npos) throw Error(L"请输入有效的区服地址。");
+    if (address.find(L"://") == std::wstring::npos) address = L"https://" + address;
+    URL_COMPONENTS parts{};
+    parts.dwStructSize = sizeof(parts);
+    parts.dwHostNameLength = static_cast<DWORD>(-1);
+    parts.dwUrlPathLength = static_cast<DWORD>(-1);
+    if (!WinHttpCrackUrl(address.c_str(), static_cast<DWORD>(address.size()), ICU_REJECT_USERPWD, &parts) ||
+        parts.nScheme != INTERNET_SCHEME_HTTPS || !parts.dwHostNameLength || !parts.nPort ||
+        (parts.dwUrlPathLength && std::wstring_view(parts.lpszUrlPath, parts.dwUrlPathLength) != L"/")) {
+        throw Error(L"区服地址必须是 HTTPS 地址，可附带端口或邀请指纹。");
+    }
+    auto authority = address.substr(8, address.find(L'/', 8) - 8);
+    if (authority.ends_with(L':')) throw Error(L"区服端口无效。");
+    bool explicitPort = authority.find(L':', authority.starts_with(L'[') ? authority.find(L']') : 0) != std::wstring::npos;
+    unsigned port = explicitPort ? parts.nPort : 18443;
+    auto host = Lower(std::wstring(parts.lpszHostName, parts.dwHostNameLength));
+    if (host.starts_with(L'[') && host.ends_with(L']')) host = host.substr(1, host.size() - 2);
+    auto origin = L"https://" + (host.find(L':') != std::wstring::npos ? L"[" + host + L"]" : host) + L":" + std::to_wstring(port);
+    return {host, port, origin, pin, certificate};
+}
+
+std::wstring StripEnvelope(std::wstring text) {
+    text = Trim(std::move(text));
+    for (const auto pair : {L"\"\"", L"''", L"“”", L"‘’", L"``", L"<>"}) {
+        if (text.size() >= 2 && text.front() == pair[0] && text.back() == pair[1]) {
+            text = Trim(text.substr(1, text.size() - 2));
+        }
+    }
+    return text;
+}
+}
+
+Realm ParseRealm(std::wstring address, const fs::path& certificate) {
+    if (address.size() > MaxRealmInput) throw Error(L"区服邀请过长。");
+    address = StripEnvelope(std::move(address));
+    const auto divider = address.find(L"](");
+    if (!address.starts_with(L'[') || divider == address.npos) return ParseAddress(std::move(address), certificate);
+    if (!address.ends_with(L')')) throw Error(L"区服邀请链接不完整。");
+    auto label = Trim(address.substr(1, divider - 1));
+    auto target = StripEnvelope(address.substr(divider + 2, address.size() - divider - 3));
+    if (!Lower(target).starts_with(L"https://")) throw Error(L"区服邀请链接必须使用 HTTPS。");
+    auto realm = ParseAddress(std::move(target), certificate);
+    // A link can have a plain caption. When its caption shows an address, verify both identities.
+    if (label.find_first_of(L".:/#@?%\\[]") != label.npos) {
+        auto shown = ParseAddress(StripEnvelope(std::move(label)), certificate);
+        if (shown.origin != realm.origin || shown.pin != realm.pin) throw Error(L"邀请中显示的区服地址或指纹与链接目标不一致。");
+    }
+    return realm;
+}
+
+Environment PlayerEnvironment(std::wstring_view excluded) {
+    auto env = InheritedEnvironment(excluded);
+    for (auto it = env.begin(); it != env.end();) {
+        const auto name = Lower(it->first);
+        if (name.starts_with(L"ofsf_") || name.starts_with(L"of_admin_") ||
+            name == L"pgpassword" || name == L"pgpassfile") it = env.erase(it);
+        else ++it;
+    }
+    return env;
+}
+
+LaunchPath ClientLaunchPath(const Instance& instance) {
+    if (IsStockClient(instance)) return LaunchPath::Stock;
+    return instance.kit.empty() ? LaunchPath::Native : LaunchPath::Gateway;
+}
+
+void ValidateOnlineLaunch(const Instance& instance) {
+    if (NeedsPlayerLink(instance)) throw Error(L"请先在首页关联这个游戏的联机玩家包。");
+    if (instance.kit.empty()) return;
+    if (!instance.dispatchPort || !instance.gamePort || instance.dispatchPort == instance.gamePort ||
+        instance.dispatchPort > 65535 || instance.gamePort > 65535 ||
+        (instance.channel != L"taptap" && instance.channel != L"bilibili")) {
+        throw Error(L"请在客户端配置中选择兼容组件、游戏接入方式和两个不同端口。");
+    }
+}
+
+static std::wstring PrepareBridge(Instance& instance, const Realm& realm, const AuthReply& auth,
+                                  const fs::path& state, Bridge& bridge, const ProgressSink& progress) {
+    ReportStage(progress, LaunchStage::PrepareBridge);
+    const auto origin = winrt::to_string(realm.origin);
+    const auto realmKey = Sha256(reinterpret_cast<const BYTE*>(origin.data()), static_cast<DWORD>(origin.size()));
+    const auto relayState = state / L"realm-state" / instance.id / realmKey;
+    const auto sessions = state / L"gateways" / instance.id;
+    const auto restartDeadline = std::chrono::steady_clock::now() + 8s;
+    if (Alive(bridge.process.get()))
+        WaitForBridgeState(bridge.state, bridge.lease.parent_path().parent_path(), restartDeadline);
+    // Retire this client's earlier gateways before testing ports or updating the route.
+    RetirePreviousBridges(relayState.parent_path(), sessions, restartDeadline);
+    Realm local{L"127.0.0.1", instance.dispatchPort, L"", L"", {}};
+    auto loopback = [&] {
+        for (unsigned attempt = 0;; ++attempt) {
+            WaitForBridgeState(relayState, sessions, restartDeadline);
+            ResolveGatewayPorts(instance);
+            local.port = instance.dispatchPort;
+            Http connection(local, true, 30000);
+            try {
+                StartBridge(instance, realm, auth, state, relayState, bridge, connection);
+                return connection;
+            } catch (const BridgeStateBusy&) {
+                if (attempt >= 2 || std::chrono::steady_clock::now() >= restartDeadline) throw;
+            } catch (const Error&) {
+                // A competing process can bind between releasing our reservations and the Python bind.
+                // Only retry a port collision, before sending any account ticket.
+                const auto collision = [](unsigned port) {
+                    const auto e = LoopbackBindError(port);
+                    return e == WSAEACCES || e == WSAEADDRINUSE;
+                };
+                if (attempt >= 2 || instance.portMode != PortMode::Package ||
+                    (!collision(instance.dispatchPort) && !collision(instance.gamePort))) throw;
+            }
+        }
+    }();
+    auto resources = loopback.Send(L"/dispatch/region_info", JsonObject());
+    if (resources.status != 200 || !resources.body.GetNamedBoolean(L"is_server_open", false) ||
+        Text(resources.body, L"gate_tcp_ip") != L"127.0.0.1" ||
+        resources.body.GetNamedNumber(L"gate_tcp_port", 0) != instance.gamePort) {
+        throw Error(L"兼容网关未返回可用的游戏派发信息。");
+    }
+    if (!Alive(bridge.process.get()) || Listener(instance.dispatchPort) != bridge.pid) {
+        throw Error(L"本机网关在登录交接前退出。");
+    }
+    JsonObject request;
+    SetText(request, L"slot", auth.slot);
+    SetText(request, L"ticket", auth.ticket);
+    ReportStage(progress, LaunchStage::RequestTicket);
+    auto response = loopback.Send(L"/local/v1/accounts/prepare", request);
+    auto pending = Text(response.body, L"pending");
+    if (response.status != 200 || !response.body.GetNamedBoolean(L"ok", false) ||
+        (!IsToken(pending, L"ofh_", 43) && !IsToken(pending, L"oft_", 43))) {
+        throw Error(L"区服未签发游戏启动票据，请重新登录。");
+    }
+    return pending;
+}
+
+DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
+                   const fs::path& state, Bridge& bridge, const ProgressSink& progress) {
+    ValidateOnlineLaunch(instance);
+    if (IsStockClient(instance)) throw Error(L"请先准备原版客户端。");
+    if (auth.ticket.empty() || auth.firstProfile) throw Error(L"请完成区服登录后再启动。");
+    if (Alive(bridge.game.get())) throw Error(L"该联机实例仍在运行。");
+    const bool stock = !instance.kit.empty() && HasStockRoute(instance);
+    if (stock) {
+        if (instance.runtime.empty()) instance.runtime = StockClientRuntime(instance.kit);
+        CheckStockRuntime(instance);
+    }
+    const auto launch = PrepareClientPath(instance, state);
+    auto environment = PlayerEnvironment(L"OF_SF_");
+    const bool direct = instance.kit.empty();
+    if (direct) {
+        JsonObject request;
+        SetText(request, L"slot", auth.slot);
+        SetText(request, L"ticket", auth.ticket);
+        constexpr auto launchPath = L"/local/v1/accounts/launch";
+        ReportStage(progress, LaunchStage::RequestTicket);
+        const auto reply = auth.framed ? FramedAccount(realm, launchPath, request) : Http(realm).Send(launchPath, request);
+        auto ticket = Text(reply.body, L"ticket");
+        auto resume = Text(reply.body, L"resume");
+        if (reply.status != 200 || Text(reply.body, L"realm") != L"overfield-local-v1" ||
+            Text(reply.body, L"slot") != auth.slot || !IsToken(ticket, L"oft_", 43) ||
+            (!resume.empty() && !IsToken(resume, L"ofr_", 43))) {
+            throw Error(L"区服未签发有效的游戏票，请重新登录。");
+        }
+        environment[L"OF_SF_REALM"] = realm.origin;
+        environment[L"OF_SF_TICKET"] = std::move(ticket);
+        if (!resume.empty()) environment[L"OF_SF_RESUME"] = std::move(resume);
+        if (!realm.pin.empty()) environment[L"OF_SF_CERT_SHA256"] = realm.pin;
+        if (!realm.ca.empty()) environment[L"OF_SF_CA"] = realm.ca.native();
+    } else {
+        environment[L"OF_SF_TICKET"] = PrepareBridge(instance, realm, auth, state, bridge, progress);
+        if (stock) environment[L"OF_SF_DISPATCH_URL"] = L"http://127.0.0.1:" + std::to_wstring(instance.dispatchPort);
+        environment[L"NO_PROXY"] = L"127.0.0.1,localhost,::1";
+    }
+    environment[L"OF_SF_SLOT"] = auth.slot;
+    environment[L"OF_SF_NICKNAME"] = auth.nickname;
+    environment[L"OF_SF_CHANNEL"] = instance.channel;
+    if (!instance.runtime.empty()) {
+        environment[L"DOTNET_ROOT"] = instance.runtime.native();
+        environment[L"DOTNET_ROOT_X64"] = instance.runtime.native();
+        environment[L"PATH"] = instance.runtime.native() + L";" + environment[L"PATH"];
+    }
+    ReportStage(progress, LaunchStage::StartGame);
+    auto started = StartGame(launch, &environment);
+    const auto created = direct ? std::wstring{} : ProcessCreationTime(started.handle.get());
+    if (!created.empty()) {
+        JsonObject lease;
+        lease.SetNamedValue(L"pid", JsonValue::CreateNumberValue(started.pid));
+        SetText(lease, L"created", created);
+        try { WriteAtomically(bridge.lease, winrt::to_string(lease.Stringify())); }
+        catch (...) { /* The game already owns the launch. Do not report a second launch as safe. */ }
+    }
+    bridge.game = std::move(started.handle);
+    ReportStage(progress, LaunchStage::GameStarted);
+    return started.pid;
+}
+}

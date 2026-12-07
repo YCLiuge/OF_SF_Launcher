@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64"><Configuration>Debug</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{F1E08300-0E95-4385-ADF8-E80434735377}</ProjectGuid>
+    <WindowsTargetPlatformVersion>10.0.22621.0</WindowsTargetPlatformVersion>
+    <ProjectName>OFLauncher</ProjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+    <UseDebugLibraries Condition="'$(Configuration)'=='Debug'">true</UseDebugLibraries>
+    <WholeProgramOptimization Condition="'$(Configuration)'=='Release'">true</WholeProgramOptimization>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)artifacts\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)artifacts\obj\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(LauncherTestHooks)' == 'true'">
+    <OutDir>$(ProjectDir)artifacts\$(Configuration)-test\</OutDir>
+    <IntDir>$(ProjectDir)artifacts\obj\$(Configuration)-test\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <WarningLevel>Level4</WarningLevel>
+      <ConformanceMode>true</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
+      <Optimization Condition="'$(Configuration)'=='Release'">MinSpace</Optimization>
+      <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;_WIN32_WINNT=0x0A00;WINVER=0x0A00;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation Condition="'$(Configuration)'=='Release'">false</GenerateDebugInformation>
+      <AdditionalDependencies>advapi32.lib;bcrypt.lib;comctl32.lib;crypt32.lib;iphlpapi.lib;ole32.lib;runtimeobject.lib;secur32.lib;version.lib;winhttp.lib;wintrust.lib;windowscodecs.lib;windowsapp.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(LauncherTestHooks)' == 'true'">
+    <ClCompile>
+      <PreprocessorDefinitions>OF_LAUNCHER_TEST_HOOKS=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>OF_LAUNCHER_TEST_HOOKS=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="src\accounts.cpp" />
+    <ClCompile Include="src\account_wire.cpp" />
+    <ClCompile Include="src\core.cpp" />
+    <ClCompile Include="src\forms.cpp" />
+    <ClCompile Include="src\client_pick.cpp" />
+    <ClCompile Include="src\client_discovery.cpp" />
+    <ClCompile Include="src\client_paths.cpp" />
+    <ClCompile Include="src\stock_client.cpp" />
+    <ClCompile Include="src\connection_help.cpp" />
+    <ClCompile Include="src\host.cpp" />
+    <ClCompile Include="src\online.cpp" />
+    <ClCompile Include="src\overfield_mod.cpp" />
+    <ClCompile Include="src\gateway_ports.cpp" />
+    <ClCompile Include="src\pictures.cpp" />
+    <ClCompile Include="src\save.cpp" />
+    <ClCompile Include="src\theme.cpp" />
+    <ClCompile Include="src\registration.cpp" />
+    <ClCompile Include="src\home.cpp" />
+    <ClCompile Include="src\home_account.cpp" />
+    <ClCompile Include="src\home_host.cpp" />
+    <ClCompile Include="src\home_updates.cpp" />
+    <ClCompile Include="src\updater.cpp" />
+    <ClCompile Include="src\main.cpp" />
+    <ClCompile Include="src\qa.cpp" Condition="'$(LauncherTestHooks)' == 'true'" />
+    <ClInclude Include="src\account_wire.h" />
+    <ClInclude Include="src\core.h" />
+    <ClInclude Include="src\forms.h" />
+    <ClInclude Include="src\host.h" />
+    <ClInclude Include="src\realm_session.h" />
+    <ClInclude Include="src\online.h" />
+    <ClInclude Include="src\overfield_mod.h" />
+    <ClInclude Include="src\resource.h" />
+    <ClInclude Include="src\pictures.h" />
+    <ClInclude Include="src\save.h" />
+    <ClInclude Include="src\theme.h" />
+    <ClInclude Include="src\registration.h" />
+    <ClInclude Include="src\home.h" />
+    <ClInclude Include="src\updater.h" />
+    <ClInclude Include="src\version.h" />
+    <ClInclude Include="src\launch_progress.h" />
+    <ClInclude Include="src\qa.h" />
+    <ResourceCompile Include="src\launcher.rc">
+      <AdditionalInputs>compat\local_server.ps1;compat\private_database.ps1;compat\apply_update.ps1;compat\legacy_gateway.py;compat\managed_ports.py;compat\overfield_mod.ps1;compat\project_save.py;%(AdditionalInputs)</AdditionalInputs>
+    </ResourceCompile>
+    <Manifest Include="src\launcher.manifest" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
