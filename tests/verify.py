@@ -295,6 +295,8 @@ def online_fixture(exe, kit, temporary, openssl):
     binary = launcher / "Launcher.exe"
     shutil.copyfile(exe, binary)
     fixture = temporary / "魔改分支 空格"
+    fixture.mkdir()
+    shutil.copyfile(exe, fixture / "community.exe")
     dispatch, game = loopback_ports()
     with Server([context]) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -333,6 +335,7 @@ def online_fixture(exe, kit, temporary, openssl):
                 data = json.loads(receipt.read_text(encoding="utf-8"))
                 actual_entry = Path(data["entry"])
                 assert Path(data["cwd"]).samefile(fixture) and data["gameTicketPresent"], data
+                assert data["launcherGamePort"] == str(game), data
                 assert data["arguments"] == ["linked"] and actual_entry.samefile(entry), data
                 if compatibility_host:
                     assert str(actual_entry).isascii(), data

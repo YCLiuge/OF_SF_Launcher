@@ -1,15 +1,27 @@
 #pragma once
 
 #include "core.h"
+#include <optional>
 
 namespace of {
-enum class ModStatus { NeedsLoader, Available, Enabled, Disabled, Conflict };
+enum class ModState { NeedsLoader, Available, Enabled, Disabled, Conflict };
 
-struct ModChange {
-    bool enabled{};
-    fs::path archive;
+struct ModStatus {
+    ModState core = ModState::NeedsLoader;
+    ModState privateServer = ModState::NeedsLoader;
 };
 
+struct ModFiles {
+    fs::path core, privateServer, archive;
+    bool UpdatesCore() const { return !core.empty() || !archive.empty(); }
+};
+
+struct ModChange {
+    std::optional<bool> core, privateServer;
+    ModFiles files;
+};
+
+ModFiles SelectModFiles(const std::vector<fs::path>& paths);
 ModStatus InspectOverFieldMod(const Instance& client);
 void ApplyOverFieldMod(const Instance& client, const ModChange& change);
 }

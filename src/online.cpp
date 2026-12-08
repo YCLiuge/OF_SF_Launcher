@@ -712,6 +712,7 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
     }
     const auto launch = PrepareClientPath(instance, state);
     auto environment = PlayerEnvironment(L"OF_SF_");
+    environment.erase(L"OF_LOCAL_GAME_PORT");
     const bool direct = instance.kit.empty();
     if (direct) {
         JsonObject request;
@@ -734,6 +735,9 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
         if (!realm.ca.empty()) environment[L"OF_SF_CA"] = realm.ca.native();
     } else {
         environment[L"OF_SF_TICKET"] = PrepareBridge(instance, realm, auth, state, bridge, progress);
+        // The optional PrivateServer mod uses this pair to defer login and routing to the launcher.
+        environment[L"OF_LOCAL_GAME_PORT"] = std::to_wstring(instance.gamePort);
+        environment[L"OF_SF_REALM_URL"] = realm.origin;
         if (stock) environment[L"OF_SF_DISPATCH_URL"] = L"http://127.0.0.1:" + std::to_wstring(instance.dispatchPort);
         environment[L"NO_PROXY"] = L"127.0.0.1,localhost,::1";
     }

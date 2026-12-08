@@ -131,17 +131,21 @@ void Home::EditGame() {
     }
     auto client = *selection;
     // A launch may have moved the package's managed ports since this window loaded the profile.
-    if (client.portMode == PortMode::Package) ApplyClientDefaults(client, ExecutableFolder());
+    if (client.portMode == PortMode::Package || client.mode == L"exe")
+        ApplyClientDefaults(client, ExecutableFolder(), settings_.instances, directory_);
     std::optional<ModChange> mod;
     if (!ConfigureClient(window_, client, false, &mod)) return;
     if (!mod) {
         SaveGame(std::move(client));
         return;
     }
-    Submit(mod->enabled ? L"正在启用 OverField Mod…" : L"正在关闭 OverField Mod…",
-           [client = std::move(client), change = std::move(*mod)] {
+    const auto state = directory_;
+    const auto status = IsStockClient(client) ? L"正在准备联机客户端和 Mod…" : L"正在应用 Mod 设置…";
+    Submit(status, [client = std::move(client), change = std::move(*mod), state]() mutable {
+        if (IsStockClient(client)) client = PrepareStockClient(client, state, {});
         ApplyOverFieldMod(client, change);
-        Result result{change.enabled ? L"OverField Mod 已启用。" : L"OverField Mod 已关闭。"};
+        const bool imported = change.files.UpdatesCore() || !change.files.privateServer.empty();
+        Result result{imported ? L"Mod 文件已保存。" : L"Mod 开关已保存。"};
         result.client = std::move(client);
         return result;
     });

@@ -29,12 +29,14 @@ unsigned ReadPort(HWND window, int id) {
     return port;
 }
 
-fs::path Pick(HWND owner, const wchar_t* title, const wchar_t* pattern) {
+namespace {
+winrt::com_ptr<IFileOpenDialog> ChoosePaths(HWND owner, const wchar_t* title, const wchar_t* pattern, bool multiple) {
     auto dialog = winrt::create_instance<IFileOpenDialog>(CLSID_FileOpenDialog);
     DWORD options = 0;
     winrt::check_hresult(dialog->GetOptions(&options));
     winrt::check_hresult(dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR |
-                                          (pattern ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS)));
+                                          (pattern ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) |
+                                          (multiple ? FOS_ALLOWMULTISELECT : 0)));
     winrt::check_hresult(dialog->SetTitle(title));
     if (pattern) {
         const COMDLG_FILTERSPEC type{title, pattern};
@@ -43,12 +45,39 @@ fs::path Pick(HWND owner, const wchar_t* title, const wchar_t* pattern) {
     const auto shown = dialog->Show(owner);
     if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
     winrt::check_hresult(shown);
-    winrt::com_ptr<IShellItem> item;
-    winrt::check_hresult(dialog->GetResult(item.put()));
+    return dialog;
+}
+
+fs::path ItemPath(IShellItem* item) {
     wchar_t* path = nullptr;
     winrt::check_hresult(item->GetDisplayName(SIGDN_FILESYSPATH, &path));
     std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> released(path, CoTaskMemFree);
     return fs::path(path);
+}
+
+std::vector<fs::path> PickModPaths(HWND owner) {
+    const auto dialog = ChoosePaths(owner, L"选择 Mod DLL 或作者版 ZIP", L"*.dll;*.zip", true);
+    if (!dialog) return {};
+    winrt::com_ptr<IShellItemArray> items;
+    winrt::check_hresult(dialog->GetResults(items.put()));
+    DWORD count = 0;
+    winrt::check_hresult(items->GetCount(&count));
+    std::vector<fs::path> paths;
+    for (DWORD index = 0; index < count; ++index) {
+        winrt::com_ptr<IShellItem> item;
+        winrt::check_hresult(items->GetItemAt(index, item.put()));
+        paths.push_back(ItemPath(item.get()));
+    }
+    return paths;
+}
+}
+
+fs::path Pick(HWND owner, const wchar_t* title, const wchar_t* pattern) {
+    const auto dialog = ChoosePaths(owner, title, pattern, false);
+    if (!dialog) return {};
+    winrt::com_ptr<IShellItem> item;
+    winrt::check_hresult(dialog->GetResult(item.put()));
+    return ItemPath(item.get());
 }
 
 namespace {
@@ -82,8 +111,8 @@ struct ClientForm {
     bool expanded = false;
     bool changed = false;
     std::optional<ModChange>* mod = nullptr;
-    ModStatus modStatus = ModStatus::NeedsLoader;
-    fs::path archive;
+    ModStatus modStatus;
+    ModFiles files;
 };
 
 void ClientLayout(HWND window, const ClientForm& form) {
@@ -91,8 +120,9 @@ void ClientLayout(HWND window, const ClientForm& form) {
     const bool bridge = SendDlgItemMessageW(window, ID_CLIENT_CHANNEL, CB_GETCURSEL, 0, 0) > 0;
     const auto show = [&](int id, bool visible) { ShowWindow(GetDlgItem(window, id), visible ? SW_SHOWNA : SW_HIDE); };
     show(ID_OVERFIELD_MOD, form.mod != nullptr);
+    show(ID_PRIVATE_SERVER_MOD, form.mod != nullptr);
     show(ID_MOD_NOTE, form.mod != nullptr);
-    show(ID_MOD_ZIP, form.mod && form.modStatus == ModStatus::Available);
+    show(ID_MOD_FILES, form.mod && form.modStatus.core != ModState::NeedsLoader);
     const int offset = form.mod ? 43 : 0;
     for (int id : {ID_CHANNEL_LABEL, ID_CLIENT_CHANNEL, ID_CERT_CAPTION, ID_CLIENT_CERT, ID_PICK_CERT,
                    ID_RUNTIME_CAPTION, ID_CLIENT_RUNTIME, ID_PICK_RUNTIME}) show(id, expanded);
@@ -115,12 +145,31 @@ void ClientLayout(HWND window, const ClientForm& form) {
     FitHeight(window, actionsY + 31);
 }
 
-void RefreshModNote(HWND window, const ClientForm& form) {
-    if (!form.archive.empty()) Put(window, ID_MOD_NOTE, form.archive.filename().wstring());
-    else if (form.modStatus == ModStatus::NeedsLoader) Put(window, ID_MOD_NOTE, L"需要已配置 MelonLoader 的客户端");
-    else if (form.modStatus == ModStatus::Conflict) Put(window, ID_MOD_NOTE, L"Mod 目录或同名文件无法接管");
-    else if (form.modStatus == ModStatus::Available) Put(window, ID_MOD_NOTE, L"首次启用时从 GitHub 下载");
-    else Put(window, ID_MOD_NOTE, L"已安装");
+bool ModInstalled(ModState state) { return state == ModState::Enabled || state == ModState::Disabled; }
+
+void RefreshModControls(HWND window, const ClientForm& form) {
+    const auto core = form.modStatus.core, redirect = form.modStatus.privateServer;
+    const bool canEditCore = core != ModState::NeedsLoader && core != ModState::Conflict;
+    const bool canEditPrivate = ModInstalled(redirect) || (redirect == ModState::Available && !form.files.privateServer.empty());
+    EnableWindow(GetDlgItem(window, ID_OVERFIELD_MOD), canEditCore);
+    EnableWindow(GetDlgItem(window, ID_PRIVATE_SERVER_MOD), canEditPrivate);
+    EnableWindow(GetDlgItem(window, ID_MOD_FILES), canEditCore || redirect == ModState::Available || ModInstalled(redirect));
+    Put(window, ID_MOD_FILES, ModInstalled(core) || ModInstalled(redirect) ? L"替换文件…" : L"导入文件…");
+
+    const bool incomingCore = form.files.UpdatesCore(), incomingPrivate = !form.files.privateServer.empty();
+    if (incomingCore || incomingPrivate) {
+        const auto& base = form.files.archive.empty() ? form.files.core : form.files.archive;
+        auto note = incomingCore ? base.filename().wstring() : std::wstring{};
+        if (incomingPrivate) {
+            if (incomingCore) note += L"  ·  ";
+            note += form.files.privateServer.filename().wstring();
+        }
+        Put(window, ID_MOD_NOTE, note);
+    } else if (core == ModState::NeedsLoader) Put(window, ID_MOD_NOTE, L"需要已配置 MelonLoader 的客户端");
+    else if (core == ModState::Conflict || redirect == ModState::Conflict) Put(window, ID_MOD_NOTE, L"Mods 目录存在无法接管的同名文件");
+    else if (IsStockClient(form.client)) Put(window, ID_MOD_NOTE, L"首次安装会准备联机客户端");
+    else if (!ModInstalled(core) && !ModInstalled(redirect)) Put(window, ID_MOD_NOTE, L"可选择本地 DLL 或勾选安装作者版");
+    else Put(window, ID_MOD_NOTE, L"");
 }
 
 INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -145,10 +194,9 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
                                 client->channel == L"bilibili" ? 2 : !client->kit.empty() || client->channel == L"taptap" ? 1 : 0, 0);
             if (form->mod) {
                 form->modStatus = InspectOverFieldMod(*client);
-                CheckDlgButton(window, ID_OVERFIELD_MOD, form->modStatus == ModStatus::Enabled ? BST_CHECKED : BST_UNCHECKED);
-                EnableWindow(GetDlgItem(window, ID_OVERFIELD_MOD),
-                    form->modStatus != ModStatus::NeedsLoader && form->modStatus != ModStatus::Conflict);
-                RefreshModNote(window, *form);
+                CheckDlgButton(window, ID_OVERFIELD_MOD, form->modStatus.core == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
+                CheckDlgButton(window, ID_PRIVATE_SERVER_MOD, form->modStatus.privateServer == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
+                RefreshModControls(window, *form);
             }
             ClientLayout(window, *form);
             SetWindowLongPtrW(window, DWLP_USER, lparam);
@@ -172,12 +220,25 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             form->expanded = !form->expanded;
             ClientLayout(window, *form);
             return TRUE;
-        case ID_MOD_ZIP: {
-            auto package = Pick(window, L"选择作者的 mod.zip", L"*.zip");
-            if (!package.empty()) {
-                form->archive = std::move(package);
-                CheckDlgButton(window, ID_OVERFIELD_MOD, BST_CHECKED);
-                RefreshModNote(window, *form);
+        case ID_MOD_FILES: {
+            const auto paths = PickModPaths(window);
+            if (!paths.empty()) {
+                auto files = SelectModFiles(paths);
+                if ((files.UpdatesCore() && form->modStatus.core == ModState::Conflict) ||
+                    (!files.privateServer.empty() && form->modStatus.privateServer == ModState::Conflict))
+                    throw Error(L"所选 Mod 的目标位置已有无法接管的同名文件。");
+                if (files.UpdatesCore()) {
+                    if (form->modStatus.core == ModState::Available && !form->files.UpdatesCore())
+                        CheckDlgButton(window, ID_OVERFIELD_MOD, BST_CHECKED);
+                    form->files.core = std::move(files.core);
+                    form->files.archive = std::move(files.archive);
+                }
+                if (!files.privateServer.empty()) {
+                    if (form->modStatus.privateServer == ModState::Available && form->files.privateServer.empty())
+                        CheckDlgButton(window, ID_PRIVATE_SERVER_MOD, BST_CHECKED);
+                    form->files.privateServer = std::move(files.privateServer);
+                }
+                RefreshModControls(window, *form);
             }
             return TRUE;
         }
@@ -226,10 +287,16 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
                 if (!IsStockClient(form->client) || updated.channel != form->client.channel) updated.mode = L"ofsf";
                 ValidateOnlineLaunch(updated);
             }
-            if (form->mod && IsWindowEnabled(GetDlgItem(window, ID_OVERFIELD_MOD))) {
-                const bool enabled = IsDlgButtonChecked(window, ID_OVERFIELD_MOD) == BST_CHECKED;
-                if (enabled != (form->modStatus == ModStatus::Enabled))
-                    *form->mod = ModChange{enabled, std::move(form->archive)};
+            if (form->mod) {
+                const auto desired = [&](int control, ModState current, bool incoming) -> std::optional<bool> {
+                    if (!IsWindowEnabled(GetDlgItem(window, control))) return {};
+                    const bool enabled = IsDlgButtonChecked(window, control) == BST_CHECKED;
+                    if (incoming || enabled != (current == ModState::Enabled)) return enabled;
+                    return {};
+                };
+                const auto core = desired(ID_OVERFIELD_MOD, form->modStatus.core, form->files.UpdatesCore());
+                const auto redirect = desired(ID_PRIVATE_SERVER_MOD, form->modStatus.privateServer, !form->files.privateServer.empty());
+                if (core || redirect) *form->mod = ModChange{core, redirect, std::move(form->files)};
             }
             form->client = std::move(updated);
             EndDialog(window, IDOK);

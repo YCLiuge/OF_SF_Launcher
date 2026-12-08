@@ -115,6 +115,10 @@ int Run(const std::vector<std::wstring>& options) {
             result.SetNamedValue(L"arguments", arguments);
             result.SetNamedValue(L"gameTicketPresent", JsonValue::CreateBooleanValue(
                 GetEnvironmentVariableW(L"OF_SF_TICKET", nullptr, 0) > 1));
+            wchar_t port[6]{};
+            const auto length = GetEnvironmentVariableW(L"OF_LOCAL_GAME_PORT", port, ARRAYSIZE(port));
+            if (length && length < ARRAYSIZE(port) && GetEnvironmentVariableW(L"OF_SF_REALM_URL", nullptr, 0) > 1)
+                SetText(result, L"launcherGamePort", port);
         } else if (options[0] == L"--test-parse-realm" && options.size() == 3) {
             const auto realm = ParseRealm(options[1]);
             SetText(result, L"origin", realm.origin);
@@ -158,14 +162,23 @@ int Run(const std::vector<std::wstring>& options) {
                 entries.Append(item);
             }
             result.SetNamedValue(L"clients", entries);
-        } else if (options[0] == L"--test-overfield-mod" && options.size() == 5) {
+        } else if (options[0] == L"--test-overfield-mod" && options.size() >= 5) {
             const auto client = AddExe(fs::absolute(options[1]));
-            if (options[2] != L"status") {
-                if (options[2] != L"enable" && options[2] != L"disable") return 2;
-                ApplyOverFieldMod(client, {options[2] == L"enable",
-                    options[3] == L"-" ? fs::path{} : fs::absolute(options[3])});
+            const auto& action = options[2];
+            if (action != L"status") {
+                ModChange change;
+                std::vector<fs::path> paths;
+                for (auto argument = options.begin() + 3; argument != options.end() - 1; ++argument)
+                    if (*argument != L"-") paths.push_back(fs::absolute(*argument));
+                change.files = SelectModFiles(paths);
+                if (action == L"enable" || action == L"disable") change.core = action == L"enable";
+                else if (action == L"enable-private" || action == L"disable-private") change.privateServer = action == L"enable-private";
+                else if (action != L"import") return 2;
+                ApplyOverFieldMod(client, change);
             }
-            result.SetNamedValue(L"status", JsonValue::CreateNumberValue(static_cast<unsigned>(InspectOverFieldMod(client))));
+            const auto status = InspectOverFieldMod(client);
+            result.SetNamedValue(L"status", JsonValue::CreateNumberValue(static_cast<unsigned>(status.core)));
+            result.SetNamedValue(L"private", JsonValue::CreateNumberValue(static_cast<unsigned>(status.privateServer)));
         } else if (options[0] == L"--test-client-path" && options.size() == 4) {
             const auto client = PrepareClientPath(AddExe(fs::absolute(options[1])), fs::absolute(options[2]));
             SetText(result, L"entry", client.exe.native());

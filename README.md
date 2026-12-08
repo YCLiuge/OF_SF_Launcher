@@ -1,4 +1,4 @@
-# OF Launcher 0.7.9
+# OF Launcher 0.7.10
 
 Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面内嵌游戏插画《绿荫小憩》。
 
@@ -29,7 +29,13 @@ Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为
 
 启动器直接使用所选 EXE、工作目录和参数，支持保留 Mod 的客户端。已有配置沿用 `%LOCALAPPDATA%\OverFieldLauncher\instances.json`。
 
-在带有 MelonLoader 的客户端上打开「设置…」，勾选「启用 OverField Mod」并保存。首次启用会下载已适配的作者版，也可以通过「选择 ZIP…」使用作者上传的同一份 `mod.zip`。取消勾选会停用该 Mod 的入口，切换时请先退出游戏。[OverField Mod 作者仓库](https://github.com/jianx14/OverField-Mod)
+### 安装或更新 Mod
+
+退出游戏后打开「设置…」，点「导入文件…」。可选 `mod.dll`、`OverField.PrivateServer.dll` 中任意一个，也可同时选择。保存时安装到所选客户端的 `Mods` 目录。使用完整便携包和原版游戏时，首次安装会先准备独立的联机客户端。
+
+安装后点「替换文件…」，选新版 DLL 并保存。每个插件保留自己的开关状态。也可以退出游戏后手动替换 `Mods` 里的同名文件，停用时使用相同的 `.oflauncher-disabled` 文件名。插件配置与其他 Mod 可以继续使用。「私服插件」支持识别启动器的区服启动标记，兼容网关仍负责登录和派发。
+
+首次只勾选「OverField Mod」会下载已适配的作者版，也可以导入旧版作者 `mod.zip`。`Chat.Client.dll` 随旧版 ZIP 安装，现有文件会沿用。 [OverField Mod 作者仓库](https://github.com/jianx14/OverField-Mod)
 
 ## 导入个人存档
 
@@ -75,7 +81,7 @@ python tools\make_update.py artifacts\Release\OFLauncher.exe --output artifacts\
 
 ## 构建与验证
 
-Visual Studio 2022 C++ x64 工具和 Windows SDK 10.0.22621.0 可构建单文件 Release。
+使用 Visual Studio 2022 C++ x64 工具、Windows SDK 10.0.22621.0 和 .NET Framework 4.8 SDK 构建。游戏设置通过 Windows 元数据接口识别 Mod，读取时无需运行 DLL。
 
 ```powershell
 .\build.ps1
@@ -85,13 +91,14 @@ python -B tests\verify.py --runs 30
 
 `-TestHooks` 将测试构建放在 `artifacts\Release-test`。发行构建默认放在 `artifacts\Release`，便携打包和更新清单工具会检查发行构建标记。
 
-完整便携包由 `tools/package_portable.py` 生成。输入为启动器 EXE、Rust 服务端发行 ZIP、EDB PostgreSQL 17 Windows x64 二进制 ZIP 和 Visual C++ x64 再发行目录 `Microsoft.VC143.CRT`。`--player-zip` 提供兼容网关，`--dotnet-zip` 指向 Microsoft 的 x64 .NET 6.0.36 运行时 ZIP。原版离线组件默认来自 `--player-zip`，也可用 `--stock-zip` 指定 OF_SF_Launcher 发行 ZIP。打包机构建区服地址模块需要 .NET SDK。下面的命令使用解压在 `artifacts\Release-0.7.9` 的完整包。
+完整便携包由 `tools/package_portable.py` 生成。输入为启动器 EXE、Rust 服务端发行 ZIP、EDB PostgreSQL 17 Windows x64 二进制 ZIP 和 Visual C++ x64 再发行目录 `Microsoft.VC143.CRT`。`--player-zip` 提供兼容网关，`--dotnet-zip` 指向 Microsoft 的 x64 .NET 6.0.36 运行时 ZIP。原版离线组件默认来自 `--player-zip`，也可用 `--stock-zip` 指定 OF_SF_Launcher 发行 ZIP。打包机构建区服地址模块需要 .NET SDK。下面的命令使用解压在 `artifacts\Release-0.7.10` 的完整包。
 
 ```powershell
 python -B tests\client_defaults.py artifacts\Release-test\OFLauncher.exe
-python -B tests\portable_host_ui.py artifacts\Release-0.7.9\OFLauncher.exe
-python -B tests\private_host.py --exe artifacts\Release-test\OFLauncher.exe --kit artifacts\Release-0.7.9\host
-python -B tests\updater.py artifacts\Release-0.7.9\OFLauncher.exe
+python -B tests\mod_files.py artifacts\Release-test\OFLauncher.exe Temporary
+python -B tests\portable_host_ui.py artifacts\Release-0.7.10\OFLauncher.exe
+python -B tests\private_host.py --exe artifacts\Release-test\OFLauncher.exe --kit artifacts\Release-0.7.10\host
+python -B tests\updater.py artifacts\Release-0.7.10\OFLauncher.exe
 ```
 
 `--openssl` 检查 TLS 和证书指纹。`--gateway-kit` 指向已有玩家兼容包。联测时 `--host-kit` 指向 Rust 主服，`--pg-bin` 指向含 initdb 和 pg_ctl 的 PostgreSQL bin 目录，`--protocol-kit` 指向含协议测试客户端的原服开发目录。套件在临时目录创建独立数据库，验证开服、原生游戏报文、账号和存档流程。

@@ -401,7 +401,7 @@ void DrawAction(const DRAWITEMSTRUCT& item, bool hostPage) {
     const bool primary = id == IDOK || (GetWindowLongPtrW(window, GWL_STYLE) & BS_TYPEMASK) == BS_DEFPUSHBUTTON;
     const bool version = id == ID_VERSION;
     const bool link = id == ID_REGISTER || id == ID_HOST_SETTINGS || id == ID_HELP_LINK ||
-                      id == ID_CLIENT_MORE || id == ID_MOD_ZIP || version;
+                      id == ID_CLIENT_MORE || id == ID_MOD_FILES || version;
     const bool updateNotice = version && Caption(window).find(L"有更新") != std::wstring::npos;
     const bool tab = id == ID_TAB_CONNECT || id == ID_TAB_HOST;
     const bool selected = id == static_cast<UINT>(hostPage ? ID_TAB_HOST : ID_TAB_CONNECT);

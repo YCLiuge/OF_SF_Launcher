@@ -73,7 +73,7 @@ def player_package(directory, stock, ports, realm=""):
     return preset, entry
 
 
-def verify(exe, root, screenshots, installed_stock=None, mod_archive=None):
+def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_files=None):
     state = root / "设置"
     game = root / "开放空间" / "社区版"
     game.mkdir(parents=True)
@@ -119,7 +119,10 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None):
     link_title = "关联玩家包的 player-settings.json 或 Client 下的 launcher.exe"
 
     def pick(path, title=picker_title):
-        path = str(path.resolve(strict=True))
+        if isinstance(path, (list, tuple)):
+            path = " ".join(f'"{file.resolve(strict=True)}"' for file in path)
+        else:
+            path = str(path.resolve(strict=True))
         picker = dialog(title)
         def ready_filename():
             field = filename_field(picker)
@@ -272,8 +275,8 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None):
                 wait(lambda: user.IsWindowEnabled(home), "重选游戏未返回首页")
                 assert json.loads(settings.read_bytes()) == linked
                 assert text(endpoint) == "https://my-realm.example:41112"
-                if mod_archive:
-                    mod_settings(home, expected_entry.parent, mod_archive, dialog, closed, pick, shot)
+                if mod_archive or mod_files:
+                    mod_settings(home, expected_entry.parent, mod_archive, mod_files, dialog, closed, pick, shot)
             user.PostMessageW(home, 0x10, 0, 0)
             assert process.wait(timeout=10) == 0
     finally:
@@ -282,7 +285,7 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None):
             process.wait(timeout=5)
 
 
-def mod_settings(home, client, archive, dialog, closed, pick, shot):
+def mod_settings(home, client, archive, mod_files, dialog, closed, pick, shot):
     (client / "version.dll").touch()
     (client / "MelonLoader/net6").mkdir(parents=True)
     (client / "MelonLoader/net6/MelonLoader.dll").touch()
@@ -291,7 +294,10 @@ def mod_settings(home, client, archive, dialog, closed, pick, shot):
     login.write_bytes(b"login remains enabled")
     active = client / "Mods/mod.dll"
     parked = client / "Mods/mod.dll.oflauncher-disabled"
+    private = client / "Mods/OverField.PrivateServer.dll"
+    private_parked = Path(str(private) + ".oflauncher-disabled")
     settings_window = "游戏设置"
+    picker = "选择 Mod DLL 或作者版 ZIP"
 
     def open_mod():
         wait(lambda: user.IsWindowEnabled(user.GetDlgItem(home, CONFIGURE)), "Mod 状态未更新")
@@ -305,13 +311,34 @@ def mod_settings(home, client, archive, dialog, closed, pick, shot):
     assert user.SendMessageW(checkbox, 0x00F0, 0, 0) == 0
     shot(form, "mod-available")
     click(form, 319)
-    pick(archive, "选择作者的 mod.zip")
+    pick(archive or mod_files / active.name, picker)
     wait(lambda: user.SendMessageW(checkbox, 0x00F0, 0, 0) == 1, "选择安装包后未勾选 Mod")
     click(form, 1)
     closed(settings_window)
-    wait(active.is_file, "保存后未安装作者 Mod")
+    wait(active.is_file, "保存后未安装 Mod")
     payload = active.read_bytes()
-    assert (client / "UserLibs/Chat.Client.dll").is_file() and not parked.exists()
+    assert (client / "UserLibs/Chat.Client.dll").is_file() == bool(archive) and not parked.exists()
+
+    if mod_files:
+        form, checkbox = open_mod()
+        assert text(user.GetDlgItem(form, 319)) == "替换文件…"
+        click(form, 319)
+        pick([mod_files / active.name, mod_files / private.name], picker)
+        private_box = user.GetDlgItem(form, 327)
+        wait(lambda: user.SendMessageW(private_box, 0x00F0, 0, 0) == 1, "导入私服插件后未勾选")
+        shot(form, "mod-replacement")
+        click(form, 1)
+        closed(settings_window)
+        wait(private.is_file, "保存后未安装私服插件")
+        payload = (mod_files / active.name).read_bytes()
+        assert active.read_bytes() == payload
+        assert private.read_bytes() == (mod_files / private.name).read_bytes()
+        form, checkbox = open_mod()
+        user.SendMessageW(user.GetDlgItem(form, 327), 0x00F5, 0, 0)
+        click(form, 1)
+        closed(settings_window)
+        wait(private_parked.is_file, "关闭私服插件后未停用")
+        assert active.read_bytes() == payload and not private.exists()
 
     form, checkbox = open_mod()
     shot(form, "mod-enabled")
@@ -344,8 +371,12 @@ if __name__ == "__main__":
     args.add_argument("--installed-stock", type=Path,
                       help="also discover an existing install using a temporary copy of its registered package pointer")
     args.add_argument("--mod-archive", type=Path, help="also install and toggle the pinned author ZIP in a fixture")
+    args.add_argument("--mod-files", type=Path, help="verify imports and replacement using the local DLL pair")
     opts = args.parse_args()
     archive = opts.mod_archive.resolve(strict=True) if opts.mod_archive else None
-    with tempfile.TemporaryDirectory(prefix="of-client-ui-") as scratch:
-        verify(opts.exe.resolve(strict=True), Path(scratch), opts.screenshots, opts.installed_stock, archive)
+    artifacts = Path(__file__).resolve().parents[1] / "artifacts"
+    artifacts.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="of-client-ui-", dir=artifacts) as scratch:
+        verify(opts.exe.resolve(strict=True), Path(scratch), opts.screenshots, opts.installed_stock, archive,
+               opts.mod_files.resolve(strict=True) if opts.mod_files else None)
     print("Client UI: selection, discovery, settings, cancellation and help passed.")

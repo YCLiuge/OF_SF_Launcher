@@ -2,7 +2,7 @@
 
 #define OF_VERSION_MAJOR 0
 #define OF_VERSION_MINOR 7
-#define OF_VERSION_PATCH 9
+#define OF_VERSION_PATCH 10
 #define OF_STRINGIFY_(x) #x
 #define OF_STRINGIFY(x) OF_STRINGIFY_(x)
 #define OF_WIDEN_(x) L##x
