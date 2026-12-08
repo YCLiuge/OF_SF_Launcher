@@ -16,7 +16,12 @@ std::wstring AccountErrorMessage(const std::wstring& code) {
     if (code == L"invalid_username") return L"账号需 3 至 40 位，可使用汉字、字母、数字、点、下划线和短横线。";
     if (code == L"invalid_password") return L"区服要求密码为 8 至 128 个字符。";
     if (code == L"registration_closed") return L"此区服暂未开放注册。";
+    if (code == L"invalid_nickname") return L"角色昵称不符合区服规则，请修改。";
     if (code == L"invalid_birthday") return L"请输入有效生日，格式为 YYYY-MM-DD。";
+    if (code == L"first_profile_closed") return L"角色资料已提交，请重新登录。";
+    if (code == L"account_banned") return L"此账号无法进入区服，请联系服主。";
+    if (code == L"realm_maintenance") return L"区服正在维护，请稍后再试。";
+    if (code == L"database_unavailable" || code == L"hash_unavailable") return L"区服账号服务暂不可用，请稍后再试。";
     if (code == L"rate_limited") return L"请求太频繁，请稍后再试。";
     if (code == L"nickname_taken") return L"角色昵称已被使用。";
     if (code == L"account_exists" || code == L"username_taken") return L"账号已注册，请登录。";
@@ -94,6 +99,14 @@ AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool 
     result.nickname = Text(response.body, L"nickname");
     result.firstProfile = response.body.GetNamedBoolean(L"first_profile_required", false);
     result.framed = client.IsFramed();
+    if (realm.plainLan) {
+        const auto value = client.region.TryLookup(L"game_port");
+        if (value && value.ValueType() == JsonValueType::Number) {
+            const auto port = value.GetNumber();
+            if (port >= 1 && port <= 65535 && port == static_cast<unsigned>(port))
+                result.lanGamePort = static_cast<unsigned>(port);
+        }
+    }
     if (!result.slot.starts_with(L"ofp_") || result.slot.size() != 36 || !IsHex(result.slot.substr(4)) ||
         !IsToken(result.ticket, L"oft_", 43)) throw Error(L"区服账号会话无效。");
     result.peer = std::move(response.peer);

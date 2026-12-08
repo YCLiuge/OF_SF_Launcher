@@ -26,6 +26,7 @@ struct LoginState {
     LoginMode mode = LoginMode::SignIn;
     LoginPurpose purpose = LoginPurpose::Launch;
     std::vector<BYTE> captcha;
+    std::wstring feedback;
 };
 
 INT_PTR AskForLogin(HWND owner, LoginState& state);

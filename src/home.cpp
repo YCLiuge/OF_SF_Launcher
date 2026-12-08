@@ -48,7 +48,7 @@ INT_PTR Home::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             const auto icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_LAUNCHER));
             SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
             SendDlgItemMessageW(window_, ID_ENDPOINT, EM_LIMITTEXT, MaxRealmInput, 0);
-            SendDlgItemMessageW(window_, ID_ENDPOINT, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴区服邀请或 HTTPS 地址"));
+            SendDlgItemMessageW(window_, ID_ENDPOINT, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"粘贴区服邀请或输入局域网地址"));
             SendDlgItemMessageW(window_, ID_USERNAME, EM_LIMITTEXT, 40, 0);
             SendDlgItemMessageW(window_, ID_PASSWORD, EM_LIMITTEXT, 128, 0);
             try { cover_ = LoadCover(GetDlgItem(window_, ID_COVER)); } catch (...) {}

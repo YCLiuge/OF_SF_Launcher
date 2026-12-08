@@ -79,14 +79,18 @@ def ui_update(exe, folder):
     find = struct.pack("<II", 0xFEEF04BD, 0x10000)
     assert image.count(find) == 1
     version_pos = image.index(find) + len(find)
-    minor_major, patch = struct.unpack_from("<II", image, version_pos)
-    assert patch & 0xffff == 0 and patch >> 16 < 65535
+    minor_major, patch_revision = struct.unpack_from("<II", image, version_pos)
+    revision = patch_revision & 0xffff
+    assert revision < 65535
     newer = bytearray(image)
-    struct.pack_into("<IIII", newer, version_pos, minor_major, patch + 65536, minor_major, patch + 65536)
+    struct.pack_into("<IIII", newer, version_pos, minor_major, patch_revision + 1,
+                     minor_major, patch_revision + 1)
     candidate.write_bytes(newer)
     subprocess.run([sys.executable, str(ROOT / "tools/make_update.py"), str(candidate), "--output", str(feed)], check=True)
     release = json.loads(feed.read_text(encoding="utf-8"))
-    old = f"{minor_major >> 16}.{minor_major & 0xffff}.{patch >> 16}"
+    legacy_version = f"{minor_major >> 16}.{minor_major & 0xffff}.{patch_revision >> 16}"
+    old = f"{legacy_version}.{revision}" if revision else legacy_version
+    assert release["version"] == f"{legacy_version}.{revision + 1}"
     def write(**changes):
         feed.write_text(json.dumps(release | changes), encoding="utf-8")
 
@@ -104,8 +108,14 @@ def ui_update(exe, folder):
             user.SendMessageW(home, 0x111, 230, user.GetDlgItem(home, 230))
             wait(lambda: phrase in status(), phrase)
         manual("最新版本")
+        write(version=legacy_version)
+        manual("最新版本")
         write(version="0.0.0")
         manual("最新版本")
+        write(version="0.7.12.1.0")
+        manual("更新版本格式无效")
+        write(version="0.7")
+        manual("更新版本格式无效")
         write(url="http://invalid.example/OFLauncher.exe")
         manual("HTTPS")
         write(product="different application")

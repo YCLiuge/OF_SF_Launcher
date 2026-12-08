@@ -336,7 +336,8 @@ INT_PTR CALLBACK LoginDialog(HWND window, UINT message, WPARAM wparam, LPARAM lp
         if (message == WM_INITDIALOG) {
             form = reinterpret_cast<LoginState*>(lparam);
             SetWindowLongPtrW(window, DWLP_USER, lparam);
-            Put(window, ID_LOGIN_REALM, form->fields.username + L"  ·  " + form->realm.origin);
+            Put(window, ID_LOGIN_REALM, form->feedback.empty() ?
+                form->fields.username + L"  ·  " + form->realm.origin : form->feedback);
             Put(window, ID_NICKNAME, form->fields.nickname);
             Put(window, ID_BIRTHDAY, form->fields.birthday);
             for (const auto& [id, limit] : {std::pair{ID_NICKNAME, 40},

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import runpy
 import signal
+import socket
 import sys
 import threading
 import time
@@ -24,6 +25,10 @@ kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel.WaitForSingleObject.restype = wintypes.DWORD
 kernel.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+kernel.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+kernel.OpenEventW.restype = wintypes.HANDLE
+kernel.SetEvent.argtypes = [wintypes.HANDLE]
+kernel.SetEvent.restype = wintypes.BOOL
 
 UPDATE = "/dispatch/client_hot_update"
 REGION = "/dispatch/region_info"
@@ -192,7 +197,7 @@ def check_configuration(dispatch, respond, prefix):
     return {UPDATE: (update_status, update), REGION: (region_status, region)}
 
 
-def launcher_dispatch(game_dispatch, overlays=None):
+def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None):
     base = game_dispatch.GameDispatch
     prefix = game_dispatch.PREFIX
 
@@ -204,6 +209,7 @@ def launcher_dispatch(game_dispatch, overlays=None):
                                              game_dispatch.PACKAGE)
             self.config_lock = threading.Lock()
             self.config = None
+            self.waiting_for = {REGION, UPDATE} if bootstrap else set()
 
         def prepare_configuration(self):
             original = super()
@@ -228,7 +234,12 @@ def launcher_dispatch(game_dispatch, overlays=None):
                 with self.config_lock:
                     if self.config is None:
                         self.config = self.prepare_configuration()
-                    return self.config[route]
+                    status, response = self.config[route]
+                    if (route in self.waiting_for and status == 200 and
+                            kernel.WaitForSingleObject(bootstrap[0], 0) == 0):
+                        if len(self.waiting_for) > 1 or kernel.SetEvent(bootstrap[1]):
+                            self.waiting_for.remove(route)
+                    return status, response
             original = super()
             return getattr(original, "_feature_base_response", original.response)(route)
 
@@ -275,6 +286,28 @@ def stop_after_session(parent, lease):
     signal.raise_signal(signal.SIGTERM)
 
 
+def configure_lan_realm(host):
+    import remote_password
+
+    address = str(ipaddress.ip_address(host))
+
+    class LanChannels:
+        def open(self, port):
+            return socket.create_connection((address, port), timeout=12)
+
+    class LanAccounts(remote_password.RemotePassword):
+        @classmethod
+        def configured(cls, identity, bind):
+            if not ipaddress.ip_address(bind).is_loopback or os.environ.get("OF_ACCOUNT_NATIVE") != "1":
+                raise ValueError("The LAN relay must use the launcher's loopback account gateway.")
+            http_port, game_port = (int(os.environ[name]) for name in ("OF_REMOTE_HTTP_PORT", "OF_REMOTE_GAME_PORT"))
+            if not (1 <= http_port <= 65535 and 1 <= game_port <= 65535):
+                raise ValueError("Invalid LAN account or game port.")
+            return cls(identity, LanChannels(), http_port, game_port)
+
+    remote_password.RemotePassword = LanAccounts
+
+
 def main():
     root, state, parent, lease, *overlay_args = sys.argv[1:]
     root, state, lease = Path(root), Path(state), Path(lease)
@@ -287,6 +320,8 @@ def main():
     app = root / "app"
     sys.path[:0] = [str(app), str(app / "upstream"), str(root / "vendor" / "win64"),
                     str(root / "vendor" / "common")]
+    if lan_host := os.environ.get("OF_LAUNCHER_LAN_HOST"):
+        configure_lan_realm(lan_host)
     import native_account_seats
     import game_dispatch
 
@@ -307,7 +342,13 @@ def main():
     native_account_seats.NativeAccountSeats = InstanceSeats
 
     overlays = Path(overlay_args[0]) if overlay_args else root.parent / "stock-client/resources"
-    game_dispatch.GameDispatch = launcher_dispatch(game_dispatch, overlays)
+    bootstrap = None
+    if name := os.environ.get("OF_LAUNCHER_BOOTSTRAP"):
+        bootstrap = (kernel.OpenEventW(0x00100000, False, name + "-armed"),
+                     kernel.OpenEventW(0x0002, False, name + "-received"))
+        if not all(bootstrap):
+            raise RuntimeError("Could not open the launcher startup events.")
+    game_dispatch.GameDispatch = launcher_dispatch(game_dispatch, overlays, bootstrap)
     threading.Thread(target=stop_after_session, args=(parent_handle, lease), daemon=True).start()
     sys.argv = [str(root / "of.py"), "--state", str(state), "start"]
     runpy.run_path(sys.argv[0], run_name="__main__")

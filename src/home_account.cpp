@@ -183,6 +183,7 @@ void Home::Login(LoginState login) {
            [login = std::move(login), game, home, action, progress, path]() mutable {
         Result output;
         const auto retry = [&](std::wstring status) {
+            login.feedback = status;
             output.message = std::move(status);
             output.login = std::move(login);
         };
@@ -202,6 +203,14 @@ void Home::Login(LoginState login) {
         auto auth = Authenticate(login.realm, login.fields, false, progress);
         if (auth.code == L"captcha_required" || auth.code == L"captcha_invalid") {
             challenge();
+            return output;
+        }
+        if (login.mode == LoginMode::Profile &&
+            (auth.code == L"invalid_nickname" || auth.code == L"nickname_taken" || auth.code == L"invalid_birthday")) {
+            login.fields.challenge.clear();
+            login.fields.answer.clear();
+            login.captcha.clear();
+            retry(AccountErrorMessage(auth.code));
             return output;
         }
         if (!auth.code.empty()) throw Error(AccountErrorMessage(auth.code));

@@ -1,4 +1,5 @@
 artifacts/
+/Temporary/
 .vs/
 *.user
 __pycache__/

@@ -22,6 +22,16 @@ else:
 
 PG_TOOLS = ("initdb", "postgres", "pg_ctl", "psql", "pg_dump", "pg_restore")
 NOTICES = ("server_license.txt", "commandlinetools_3rd_party_licenses.txt")
+INTEROP_GENERATOR = "MelonLoader/Dependencies/Il2CppAssemblyGenerator/"
+INTEROP_RUNTIME = "MelonLoader/net6/Il2CppInterop.Runtime.dll"
+INTEROP_TOOLCHAIN = (INTEROP_RUNTIME,
+                     "MelonLoader/net6/Il2CppInterop.Generator.dll",
+                     "MelonLoader/net6/Il2CppInterop.Common.dll",
+                     INTEROP_GENERATOR + "Cpp2IL/Cpp2IL.exe",
+                     INTEROP_GENERATOR + "Cpp2IL/Plugins/Cpp2IL.Plugin.StrippedCodeRegSupport.dll",
+                     INTEROP_GENERATOR + "OFInteropGen/OFInteropGen.dll",
+                     INTEROP_GENERATOR + "OFInteropGen/OFInteropGen.runtimeconfig.json")
+INTEROP_DATABASES = ("MethodAddressToToken.db", "MethodXrefScanCache.db")
 PG_MANIFEST = b'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="PostgreSQL.Runtime" version="1.0.0.0" processorArchitecture="amd64"/>
@@ -281,6 +291,59 @@ def stock_runtime(source, dotnet_zip):
     return payload
 
 
+def interop_seed(client, stock_payload):
+    """Package the interop output of a prepared client for the same stock toolchain."""
+    client = client.resolve(strict=True)
+    if client.name.casefold() != "client" or not (client.parent / ".stock-ready").is_file():
+        raise ValueError("Select a launcher-prepared Client directory")
+    owner = json.loads((client.parent / "client-config.json").read_bytes())
+    if (not isinstance(owner, dict) or owner.get("instance") != client.parent.name
+            or not isinstance(owner.get("source"), str) or not owner["source"]):
+        raise ValueError("Prepared client is missing its launcher cache record")
+
+    with (client / "GameAssembly.dll").open("rb") as assembly:
+        game_key = hashlib.file_digest(assembly, "sha512").hexdigest().upper()
+    metadata_key = sha256(client / "launcher_Data/il2cpp_data/Metadata/global-metadata.dat").upper()
+    identity = json.loads((client.parent / ".stock-ready").read_bytes())
+    if not isinstance(identity, dict) or identity.get("gameAssembly") != game_key or identity.get("metadata") != metadata_key:
+        raise ValueError("Prepare this client's interop with the current launcher before packaging it")
+    config = (client / INTEROP_GENERATOR / "Config.cfg").read_text(encoding="utf-8-sig")
+    recorded = re.findall(r'^\s*GameAssemblyHash\s*=\s*"([0-9A-Fa-f]{128})"\s*$', config, re.MULTILINE)
+    if [value.upper() for value in recorded] != [game_key]:
+        raise ValueError("Regenerate the client's interop assemblies for its current GameAssembly.dll first")
+
+    loader = "stock-client/loader/"
+    sdk = INTEROP_GENERATOR + "UnityDependencies/"
+    packaged_sdk = {name.removeprefix(loader) for name in stock_payload
+                    if name.startswith(loader + sdk) and name.endswith(".dll")}
+    client_sdk = {sdk + file.name for file in (client / sdk).glob("*.dll")}
+    if not packaged_sdk or packaged_sdk != client_sdk:
+        raise ValueError("Prepared client and stock runtime use different Unity dependencies")
+    for name in (*INTEROP_TOOLCHAIN, *sorted(packaged_sdk)):
+        expected = stock_payload.get(loader + name)
+        if not expected or (client / name).read_bytes() != expected:
+            raise ValueError(f"Prepared client and stock runtime differ at {name}")
+
+    outputs = {}
+    for file in (client / "MelonLoader/Il2CppAssemblies").iterdir():
+        if file.name not in INTEROP_DATABASES and file.suffix.casefold() != ".dll":
+            continue
+        if ((file.name not in INTEROP_DATABASES and file.suffix != ".dll")
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", file.name) or file.is_symlink()
+                or not file.is_file() or not (data := file.read_bytes())):
+            raise ValueError(f"Invalid generated interop file {file.name}")
+        outputs[file.name] = data
+    needed = {"Assembly-CSharp.dll", "Il2Cppmscorlib.dll", "UnityEngine.CoreModule.dll", *INTEROP_DATABASES}
+    if not needed <= outputs.keys() or len({name.casefold() for name in outputs}) != len(outputs):
+        raise ValueError("Generated interop output is incomplete or has conflicting filenames")
+    manifest = {"format": 1, "gameAssembly": game_key, "metadata": metadata_key,
+                "interopRuntime": hashlib.sha256(stock_payload[loader + INTEROP_RUNTIME]).hexdigest().upper(),
+                "files": {name: len(data) for name, data in outputs.items()}}
+    root = f"stock-client/interop-v1/{game_key[:16]}-{metadata_key[:16]}/"
+    outputs["manifest.json"] = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return {root + name: data for name, data in outputs.items()}
+
+
 def assemble(args):
     file_version(args.launcher, production_only=True)
     payload = {"OFLauncher.exe": args.launcher.read_bytes()}
@@ -315,6 +378,11 @@ def assemble(args):
         payload.update(player_runtime(args.player_zip))
         if args.dotnet_zip:
             payload.update(stock_runtime(args.stock_zip or args.player_zip, args.dotnet_zip))
+            for client in args.interop_seed:
+                seed = interop_seed(client, payload)
+                if payload.keys() & seed.keys():
+                    raise ValueError("Conflicting prepared interop versions")
+                payload.update(seed)
         payload.update(resource_views(args.resource_view))
 
     for name in payload:
@@ -377,13 +445,15 @@ if __name__ == "__main__":
     parser.add_argument("--player-zip", type=Path, help="Include the existing OF_SF_Launcher player gateway and save reader")
     parser.add_argument("--dotnet-zip", type=Path, help="Include stock client support with Microsoft's .NET 6.0.36 x64 runtime ZIP")
     parser.add_argument("--stock-zip", type=Path, help="OF_SF_Launcher release for the offline stock components. Defaults to --player-zip")
+    parser.add_argument("--interop-seed", action="append", type=Path, default=[], metavar="PREPARED_CLIENT",
+                        help="Bundle generated interop output from a launcher-prepared Client directory (repeatable)")
     parser.add_argument("--resource-view", action="append", nargs=2, type=Path, default=[],
                         metavar=("RECIPE_INDEX", "ORIGINAL_MANIFEST"),
                         help="Bundle a compiled Rust retail recipe and its matching stock manifest")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--install-host", action="store_true", help="also install the selected runtimes beside the input EXE")
     args = parser.parse_args()
-    if (args.dotnet_zip and not args.player_zip) or (args.stock_zip and not args.dotnet_zip):
+    if (args.dotnet_zip and not args.player_zip) or ((args.stock_zip or args.interop_seed) and not args.dotnet_zip):
         parser.error("Stock client support requires --player-zip and --dotnet-zip.")
     if args.resource_view and not args.player_zip:
         parser.error("Stock resource views require --player-zip.")

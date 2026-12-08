@@ -98,10 +98,11 @@ struct Channel {
     }
 
     bool Read() {
-        if (Clock::now() >= deadline) throw Error(L"区服连接超时。");
+        if (Clock::now() >= deadline) throw Error(L"读取区服响应超时。");
         std::array<char, 16384> chunk;
         const auto length = recv(socket, chunk.data(), static_cast<int>(chunk.size()), 0);
         if (length == 0) return false;
+        if (length < 0 && WSAGetLastError() == WSAETIMEDOUT) throw Error(L"读取区服响应超时。");
         if (length < 0 || input.size() + length > 256 * 1024) throw Error(L"读取区服 TLS 响应失败。");
         input.insert(input.end(), chunk.begin(), chunk.begin() + length);
         return true;

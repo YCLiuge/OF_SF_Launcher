@@ -14,10 +14,11 @@
 
 namespace of {
 namespace {
-constexpr wchar_t channel[] = L"https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-stable/of-launcher-win-x64.json";
+// Keep the original feed readable by releases that require a three-part version.
+constexpr wchar_t channel[] = L"https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-stable/of-launcher-win-x64-v2.json";
 constexpr DWORD manifestLimit = 16 * 1024;
 constexpr DWORD binaryLimit = 32 * 1024 * 1024;
-using Version = std::array<WORD, 3>;
+using Version = std::array<WORD, 4>;
 using Internet = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
 using Sink = std::function<void(std::span<const BYTE>)>;
 
@@ -37,7 +38,9 @@ Version ParseVersion(std::wstring_view text) {
         auto dot = text.find(L'.');
         auto part = text.substr(0, dot);
         if (part.empty() || part.size() > 5 || (part.size() > 1 && part[0] == L'0') ||
-            (i < 2) != (dot != text.npos)) throw Error(L"更新版本格式无效。");
+            (i < 2 && dot == text.npos) || (i == version.size() - 1 && dot != text.npos)) {
+            throw Error(L"更新版本格式无效。");
+        }
         unsigned number = 0;
         for (auto ch : part) {
             if (ch < L'0' || ch > L'9') throw Error(L"更新版本格式无效。");
@@ -45,7 +48,8 @@ Version ParseVersion(std::wstring_view text) {
         }
         if (number > 65535) throw Error(L"更新版本超出范围。");
         version[i] = static_cast<WORD>(number);
-        if (dot != text.npos) text.remove_prefix(dot + 1);
+        if (dot == text.npos) break;
+        text.remove_prefix(dot + 1);
     }
     return version;
 }
@@ -245,7 +249,7 @@ void CheckImage(const fs::path& file, const Version& version) {
         !VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &length) ||
         length < sizeof(*fixed) || fixed->dwSignature != VS_FFI_SIGNATURE || fixed->dwFileType != VFT_APP ||
         fixed->dwFileVersionMS != (DWORD(version[0]) << 16 | DWORD(version[1])) ||
-        fixed->dwFileVersionLS != (DWORD(version[2]) << 16)) throw Error(L"更新文件版本与清单不一致。");
+        fixed->dwFileVersionLS != (DWORD(version[2]) << 16 | DWORD(version[3]))) throw Error(L"更新文件版本与清单不一致。");
     if (fixed->dwFileFlags & VS_FF_PRIVATEBUILD) throw Error(L"此文件是内部测试构建。");
     wchar_t* product = nullptr;
     if (!VerQueryValueW(info.data(), L"\\StringFileInfo\\080404b0\\ProductName", reinterpret_cast<void**>(&product), &length) ||
@@ -271,7 +275,8 @@ std::optional<LauncherUpdate> CheckLauncherUpdate(std::stop_token stop) {
     JsonObject doc{nullptr};
     if (!JsonObject::TryParse(winrt::to_hstring(json), doc)) throw Error(L"无法识别启动器更新清单。");
     auto release = DecodeManifest(doc, source);
-    if (ParseVersion(release.version) <= Version{OF_VERSION_MAJOR, OF_VERSION_MINOR, OF_VERSION_PATCH}) return {};
+    constexpr Version installed{OF_VERSION_MAJOR, OF_VERSION_MINOR, OF_VERSION_PATCH, OF_VERSION_REVISION};
+    if (ParseVersion(release.version) <= installed) return {};
     return release;
 }
 

@@ -40,11 +40,18 @@ def invite_fixture(exe, temporary):
         assert result["ok"] and (result["origin"], result["pin"]) == (origin, pin), result
     for value in (f"[{link}](https://localhost:41578#ofsf={pin})", f"[{link}]({origin})",
                   f"[{link}]({link[:-1]}0)", f"[邀请]({link.replace('https:', 'http:')})",
-                  f"[邀请]({link[:-1]})", markdown[:-1], f"[{link}](file:///invite)"):
+                  f"[邀请]({link[:-1]})", markdown[:-1], f"[{link}](file:///invite)",
+                  "http://103.45.137.51:18881", "http://player.example:18881", "http://0.0.0.0:18881",
+                  f"http://192.168.1.20:18881#ofsf={pin}", "http://127.0.0.1:18881/local/v1/region"):
         result, _ = run(exe, report, "--test-parse-realm", value)
         assert not result["ok"], (value, result)
     for value, expected in (("server.example", "https://server.example:18443"),
-                            ("[::1]:41578", "https://[::1]:41578")):
+                            ("[::1]:41578", "https://[::1]:41578"),
+                            ("http://192.168.1.20", "http://192.168.1.20:18881"),
+                            ("HTTP://10.9.0.4:18882/", "http://10.9.0.4:18882"),
+                            ("http://localhost:18881", "http://127.0.0.1:18881"),
+                            ("http://[fd00::1]", "http://[fd00::1]:18881"),
+                            ("[局域网](http://172.16.0.2:18882)", "http://172.16.0.2:18882")):
         result, _ = run(exe, report, "--test-parse-realm", value)
         assert result["ok"] and result["origin"] == expected and not result["pin"], result
 
@@ -211,6 +218,30 @@ def network_fixture(exe, temporary, openssl):
             finally:
                 server.shutdown()
                 thread.join()
+
+    class BusyRealm(Handler):
+        def do_POST(self):
+            if self.server.account_requests:
+                self.send_response(429)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            time.sleep(6.2)
+            super().do_POST()
+
+    with Server([alpha]) as server:
+        server.RequestHandlerClass = BusyRealm
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        address = f"https://localhost:{server.server_port}#ofsf={pin}"
+        try:
+            slow, _ = run(exe, report, "--test-account", address, "-")
+            assert slow["ok"] and slow["authenticated"] and len(server.account_requests) == 1, slow
+            limited, _ = run(exe, report, "--test-account", address, "-")
+            assert not limited["ok"] and limited["error"] == "rate_limited", limited
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def p95(values):
@@ -463,17 +494,22 @@ def exercise_rust_host(exe, kit, temporary, dsn, gateway_kit, protocol_kit):
             assert json.load(response)["created"]
         from registration_ui import verify_rust_registration
         verify_rust_registration(exe, temporary, invite)
-        modes = ["direct", "bridge"] if gateway_kit else ["direct"]
+        client = temporary / "rust-fixture-game"
+        shutil.copytree(protocol_kit / "runtime-win64", client)
+        fixture_resources(client)
+        modes = ["direct", "bridge", "direct-http", "bridge-http"] if gateway_kit else ["direct", "direct-http"]
         for mode in modes:
+            bridged = mode.startswith("bridge")
+            target = f"http://127.0.0.1:{saved['dispatchPort']}" if mode.endswith("-http") else invite
             receipt = temporary / f"{mode}-game-receipt.json"
             dispatch, game = loopback_ports()
             arguments = ["-B", str(Path(__file__).resolve().with_name("native_game.py")), str(protocol_kit),
                          str(world / "certs" / f"{address}.crt"), str(receipt)]
-            if mode == "bridge":
+            if bridged:
                 arguments += ["--bridge-port", str(game)]
-            config.write_text(json.dumps({"entry": str(protocol_kit / "runtime-win64" / "python.exe"),
-                "kit": str(gateway_kit) if mode == "bridge" else "", "dispatch": dispatch, "game": game,
-                "realm": invite, "nickname": body["nickname"], "birthday": "2001-01-15",
+            config.write_text(json.dumps({"entry": str(client / "python.exe"),
+                "kit": str(gateway_kit) if bridged else "", "dispatch": dispatch, "game": game,
+                "realm": target, "nickname": body["nickname"], "birthday": "2001-01-15",
                 "arguments": arguments}), encoding="utf-8")
             fake_secrets = dict.fromkeys(("OFSF_DATABASE_URL", "OFSF_OPERATOR_DATABASE_URL", "OFSF_ADMIN_INITIAL_PASSWORD",
                                           "OF_ADMIN_TOKEN"), "host-only-synthetic-sentinel")
@@ -481,7 +517,7 @@ def exercise_rust_host(exe, kit, temporary, dsn, gateway_kit, protocol_kit):
             joined = json.loads(output.read_text(encoding="utf-8"))
             assert completed.returncode == 0, joined
             assert joined["ok"], joined
-            total = 5 if mode == "bridge" else 4
+            total = 5 if bridged else 4
             assert_progress(joined, total, range(1, total + 1), True)
             deadline = time.monotonic() + 30
             while not receipt.exists() and time.monotonic() < deadline:

@@ -11,18 +11,83 @@ namespace of {
 namespace {
 constexpr auto routeModule = L"Mods/OFRetailRoute.dll";
 constexpr auto generatorFolder = L"MelonLoader/Dependencies/Il2CppAssemblyGenerator";
+constexpr auto assembliesFolder = L"MelonLoader/Il2CppAssemblies";
+constexpr auto metadataFile = L"launcher_Data/il2cpp_data/Metadata/global-metadata.dat";
+constexpr auto interopRuntime = L"MelonLoader/net6/Il2CppInterop.Runtime.dll";
+constexpr const wchar_t* managedLoaderFiles[]{
+    L"version.dll", L"MelonLoader/net6/MelonLoader.dll", L"MelonLoader/net6/0Harmony.dll",
+    interopRuntime, L"MelonLoader/net6/MelonLoader.runtimeconfig.json",
+    L"UserData/Loader.cfg", L"Mods/OFChannelLogin.dll"
+};
 
 fs::path StockFiles(const fs::path& kit) { return kit.parent_path() / L"stock-client"; }
 
-void RequireComponent(const fs::path& file) {
+bool HasStockFile(const fs::path& file) {
     std::error_code error;
-    if (!fs::is_regular_file(file, error))
+    const auto size = fs::file_size(file, error);
+    return !error && size != 0;
+}
+
+void RequireComponent(const fs::path& file) {
+    if (!HasStockFile(file))
         throw Error(L"联机组件缺失或无法读取 " + file.filename().wstring() + L"。请核对发行包和 Windows 保护历史。");
 }
 
 void CheckStockLoader(const fs::path& root) {
     for (const auto* name : {L"version.dll", L"MelonLoader/net6/MelonLoader.dll", routeModule, L"Mods/OFChannelLogin.dll"})
         RequireComponent(root / name);
+}
+
+std::string ReadStockFile(const fs::path& file) {
+    std::error_code error;
+    const auto size = fs::file_size(file, error);
+    if (error || !size || size > 256ull * 1024 * 1024)
+        throw Error(L"无法读取 " + file.filename().wstring() + L"。");
+    std::string data(static_cast<size_t>(size), '\0');
+    std::ifstream input(file, std::ios::binary);
+    if (!input.read(data.data(), static_cast<std::streamsize>(data.size())))
+        throw Error(L"无法读取 " + file.filename().wstring() + L"。");
+    return data;
+}
+
+void RestoreStockFile(const fs::path& installed, const fs::path& source) {
+    if (HasStockFile(installed)) return;
+    RequireComponent(source);
+    const auto data = ReadStockFile(source);
+    std::error_code error;
+    fs::create_directories(installed.parent_path(), error);
+    if (error) throw Error(L"无法创建联机组件目录。");
+    WriteAtomically(installed, data);
+}
+
+void RestoreStockTree(const fs::path& target, const fs::path& source) {
+    std::error_code error;
+    for (fs::recursive_directory_iterator entry(source, error), end;
+         !error && entry != end; entry.increment(error)) {
+        const auto status = fs::status(entry->path(), error);
+        if (error) break;
+        const auto destination = target / entry->path().lexically_relative(source);
+        if (fs::is_directory(status)) {
+            fs::create_directories(destination, error);
+            if (error) break;
+        } else if (fs::is_regular_file(status) && HasStockFile(entry->path())) {
+            RestoreStockFile(destination, entry->path());
+        }
+    }
+    if (error) throw Error(L"无法恢复联机组件。");
+}
+
+void RepairStockComponents(const fs::path& client, const fs::path& loader) {
+    for (const auto* name : managedLoaderFiles) RestoreStockFile(client / name, loader / name);
+}
+
+bool HasStockAssemblies(const fs::path& folder) {
+    return HasStockFile(folder / L"Assembly-CSharp.dll") && HasStockFile(folder / L"Il2Cppmscorlib.dll") &&
+           HasStockFile(folder / L"UnityEngine.CoreModule.dll");
+}
+
+bool HasStockInterop(const fs::path& client) {
+    return HasStockAssemblies(client / assembliesFolder) && HasStockFile(client / generatorFolder / L"Config.cfg");
 }
 
 void RefreshRouteModule(const fs::path& source, const fs::path& installed) {
@@ -109,30 +174,92 @@ void StageFiles(const fs::path& source, const fs::path& cache, const fs::path& l
     fs::rename(stage.path, cache);
 }
 
-std::string GameAssemblyCacheKey(const fs::path& path) {
+std::string HashInteropInput(const fs::path& path, const wchar_t* algorithmName = BCRYPT_SHA512_ALGORITHM,
+                             ULONG digestSize = 64) {
     winrt::file_handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                        FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     LARGE_INTEGER size{};
     if (!file || !GetFileSizeEx(file.get(), &size) || size.QuadPart <= 0 || size.QuadPart > MAXDWORD)
-        throw Error(L"无法读取互操作组件的游戏版本缓存键。");
+        throw Error(L"无法读取互操作组件的版本输入 " + path.filename().wstring() + L"。");
     winrt::handle mapping(CreateFileMappingW(file.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
     const std::unique_ptr<void, decltype(&UnmapViewOfFile)> bytes(
         mapping ? MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, 0) : nullptr, UnmapViewOfFile);
     std::array<UCHAR, 64> digest{};
     BCRYPT_ALG_HANDLE algorithm{};
-    if (!bytes || BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA512_ALGORITHM, nullptr, 0) < 0)
+    if (!bytes || BCryptOpenAlgorithmProvider(&algorithm, algorithmName, nullptr, 0) < 0)
         throw Error(L"无法计算互操作组件的版本缓存键。");
     const auto status = BCryptHash(algorithm, nullptr, 0, static_cast<PUCHAR>(bytes.get()),
-                                   static_cast<ULONG>(size.QuadPart), digest.data(), static_cast<ULONG>(digest.size()));
+                                   static_cast<ULONG>(size.QuadPart), digest.data(), digestSize);
     BCryptCloseAlgorithmProvider(algorithm, 0);
     if (status < 0) throw Error(L"无法计算互操作组件的版本缓存键。");
     std::string key;
-    for (const auto value : digest) {
+    key.reserve(2 * digestSize);
+    for (ULONG i = 0; i < digestSize; ++i) {
+        const auto value = digest[i];
         constexpr auto hex = "0123456789ABCDEF";
         key += hex[value >> 4];
         key += hex[value & 0x0f];
     }
     return key;
+}
+
+void WriteStockInteropConfig(const fs::path& generator, const std::string& key) {
+    WriteAtomically(generator / L"Config.cfg", "[Il2CppAssemblyGenerator]\nGameAssemblyHash = \"" + key +
+        "\"\nUnityVersion = \"2021.3.45\"\nDumperVersion = \"2022.1.0-pre-release.21\"\n"
+        "DumperSCRSVersion = \"2022.1.0-pre-release.21\"\nOldFiles = []\n");
+}
+
+struct InteropInputs {
+    std::string assembly, metadata;
+
+    void Read(const fs::path& client) {
+        if (assembly.empty()) assembly = HashInteropInput(client / L"GameAssembly.dll");
+        if (metadata.empty()) metadata = HashInteropInput(client / metadataFile, BCRYPT_SHA256_ALGORITHM, 32);
+    }
+};
+
+// Seeds are optional kit files. A different executable or metadata uses local generation.
+bool StagePackagedInterop(const fs::path& seeds, const fs::path& client, const fs::path& staged,
+                          InteropInputs& inputs, const ProgressSink& progress) {
+    try {
+        inputs.Read(client);
+        const auto seedKey = winrt::to_hstring(inputs.assembly.substr(0, 16) + "-" + inputs.metadata.substr(0, 16));
+        const auto seed = seeds / seedKey.c_str();
+        const auto index = seed / L"manifest.json";
+        if (!HasStockFile(index)) return false;
+        const auto manifest = ReadObject(index, 64 * 1024);
+        if (manifest.GetNamedNumber(L"format", 0) != 1 || winrt::to_string(Text(manifest, L"gameAssembly")) != inputs.assembly ||
+            winrt::to_string(Text(manifest, L"metadata")) != inputs.metadata ||
+            winrt::to_string(Text(manifest, L"interopRuntime")) != HashInteropInput(client / interopRuntime, BCRYPT_SHA256_ALGORITHM, 32))
+            return false;
+
+        const auto files = manifest.GetNamedObject(L"files");
+        if (!files.HasKey(L"MethodAddressToToken.db") || !files.HasKey(L"MethodXrefScanCache.db")) return false;
+        ReportStage(progress, LaunchStage::InstallInterop);
+        fs::create_directory(staged);
+        for (const auto& file : files) {
+            const auto encodedName = file.Key();
+            const std::wstring_view name(encodedName);
+            if (name.find_first_not_of(L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != name.npos ||
+                (!name.ends_with(L".dll") && name != L"MethodAddressToToken.db" && name != L"MethodXrefScanCache.db"))
+                return false;
+            const fs::path filename(name);
+            const auto input = seed / filename;
+            const auto attributes = GetFileAttributesW(input.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES || attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                return false;
+            const auto size = fs::file_size(input);
+            if (!size || file.Value().GetNumber() != static_cast<double>(size)) return false;
+            fs::copy_file(input, staged / filename);
+        }
+        return HasStockAssemblies(staged);
+    } catch (const fs::filesystem_error&) {
+        return false;
+    } catch (const winrt::hresult_error&) {
+        return false;
+    } catch (const Error&) {
+        return false;
+    }
 }
 
 void RunTool(const fs::path& exe, const std::vector<std::wstring>& arguments, const Environment& environment) {
@@ -148,30 +275,81 @@ void RunTool(const fs::path& exe, const std::vector<std::wstring>& arguments, co
         throw Error(exe.filename().wstring() + L" 无法生成客户端组件，退出码 " + std::to_wstring(code) + L"。");
 }
 
-void GenerateInterop(const Instance& client, const fs::path& state) {
+void CommitStockInterop(const fs::path& staged, const fs::path& output,
+                        const fs::path& generator, const std::string& assemblyKey) {
+    std::error_code error;
+    fs::create_directories(output.parent_path(), error);
+    if (error) throw Error(L"无法创建客户端互操作目录。");
+    const auto previous = output.parent_path() / (L".Il2CppAssemblies.old-" + NewId());
+    const bool existed = fs::exists(output, error);
+    if (error) throw Error(L"无法检查旧的客户端互操作组件。");
+    if (existed) {
+        fs::rename(output, previous, error);
+        if (error) throw Error(L"无法保留旧的客户端互操作组件。");
+    }
+    bool installed = false;
+    try {
+        fs::rename(staged, output, error);
+        if (error) throw Error(L"无法保存新的客户端互操作组件。");
+        installed = true;
+        WriteStockInteropConfig(generator, assemblyKey);
+    } catch (...) {
+        std::error_code ignored;
+        if (installed) fs::rename(output, staged, ignored);
+        if (existed) fs::rename(previous, output, ignored);
+        throw;
+    }
+    if (existed) {
+        std::error_code ignore;
+        fs::remove_all(previous, ignore);
+    }
+}
+
+InteropInputs PrepareInterop(const Instance& client, const fs::path& state, const fs::path& loader,
+                             const ProgressSink& progress) {
+    const auto installed = client.exe.parent_path();
+    InteropInputs inputs;
+    std::error_code error;
+    const auto bundled = ExecutableFolder() / L"stock-client/interop-v1";
+    const auto configured = StockFiles(client.kit) / L"interop-v1";
+    for (const auto& seeds : {bundled, configured == bundled ? fs::path{} : configured}) {
+        if (seeds.empty() || !fs::is_directory(seeds, error)) continue;
+        TemporaryDirectory seedStage(installed.parent_path());
+        const auto staged = seedStage.path / L"Il2CppAssemblies";
+        if (StagePackagedInterop(seeds, installed, staged, inputs, progress)) {
+            CommitStockInterop(staged, installed / assembliesFolder, installed / generatorFolder, inputs.assembly);
+            return inputs;
+        }
+    }
+
     const auto launch = PrepareClientPath(client, state);
     TemporaryDirectory stage(launch.exe.parent_path().parent_path());
     const auto source = launch.exe.parent_path();
     const auto generator = source / generatorFolder;
+    RestoreStockTree(generator, loader / generatorFolder);
+    RequireComponent(generator / L"Cpp2IL/Cpp2IL.exe");
+    RequireComponent(generator / L"OFInteropGen/OFInteropGen.dll");
     const auto assembly = source / L"GameAssembly.dll";
     const auto dump = stage.path / L"dump";
-    const auto output = source / L"MelonLoader/Il2CppAssemblies";
+    const auto staged = stage.path / L"Il2CppAssemblies";
+    const auto output = source / assembliesFolder;
     auto environment = PlayerEnvironment(L"OF_");
     environment[L"DOTNET_ROOT"] = environment[L"DOTNET_ROOT_X64"] = client.runtime.native();
     environment[L"TEMP"] = environment[L"TMP"] = stage.path.native();
     environment[L"DOTNET_BUNDLE_EXTRACT_BASE_DIR"] = (stage.path / L"dotnet-bundle").native();
+    ReportStage(progress, LaunchStage::ReadClientMetadata);
+    inputs.Read(source);
     RunTool(generator / L"Cpp2IL/Cpp2IL.exe", {L"--game-path", source.native(), L"--exe-name", L"launcher",
         L"--output-as", L"dummydll", L"--use-processor", L"attributeanalyzer", L"attributeinjector",
         L"--output-to", dump.native()}, environment);
+    ReportStage(progress, LaunchStage::BuildInterop);
     RunTool(client.runtime / L"dotnet.exe", {L"exec", (generator / L"OFInteropGen/OFInteropGen.dll").native(),
         (source / L"MelonLoader/net6").native(), assembly.native(), dump.native(),
-        (generator / L"UnityDependencies").native(), output.native()}, environment);
-    if (!fs::is_regular_file(output / L"Assembly-CSharp.dll")) throw Error(L"客户端互操作程序集未生成。");
+        (generator / L"UnityDependencies").native(), staged.native()}, environment);
+    if (!HasStockAssemblies(staged)) throw Error(L"客户端互操作程序集未生成。");
 
-    const auto key = GameAssemblyCacheKey(assembly);
-    WriteAtomically(generator / L"Config.cfg", "[Il2CppAssemblyGenerator]\nGameAssemblyHash = \"" + key +
-        "\"\nUnityVersion = \"2021.3.45\"\nDumperVersion = \"2022.1.0-pre-release.21\"\n"
-        "DumperSCRSVersion = \"2022.1.0-pre-release.21\"\nOldFiles = []\n");
+    CommitStockInterop(staged, output, generator, inputs.assembly);
+    return inputs;
 }
 }
 
@@ -186,12 +364,13 @@ fs::path FindStockClientKit(const fs::path& directory) {
     return {};
 }
 
-bool HasStockRoute(const Instance& client) {
-    std::error_code error;
+bool IsPreparedStockClient(const Instance& client) {
     const auto directory = client.exe.parent_path();
-    return fs::is_regular_file(directory / routeModule, error) ||
-           (_wcsicmp(directory.filename().c_str(), L"Client") == 0 &&
-            fs::is_regular_file(directory.parent_path() / L".stock-ready", error));
+    return _wcsicmp(directory.filename().c_str(), L"Client") == 0 && HasStockFile(directory.parent_path() / L".stock-ready");
+}
+
+bool HasStockRoute(const Instance& client) {
+    return HasStockFile(client.exe.parent_path() / routeModule) || IsPreparedStockClient(client);
 }
 
 void CheckStockRuntime(const Instance& client) {
@@ -202,10 +381,10 @@ void CheckStockRuntime(const Instance& client) {
 fs::path PreparedStockDirectory(const Instance& stock, const fs::path& state) {
     if (state.empty() || stock.kit.empty()) return {};
     const auto home = CacheRoot(stock.exe, state) / stock.id;
-    std::error_code error;
-    if (!fs::is_regular_file(home / L".stock-ready", error) ||
-        !fs::is_regular_file(home / L"Client/launcher.exe", error) || !CacheBelongsTo(home, stock)) return {};
-    return home / L"Client";
+    const auto client = home / L"Client";
+    if (!HasStockFile(home / L".stock-ready") || !HasStockFile(client / L"launcher.exe") ||
+        !HasStockInterop(client) || !CacheBelongsTo(home, stock)) return {};
+    return client;
 }
 
 Instance PrepareStockClient(const Instance& stock, const fs::path& state, const ProgressSink& progress) {
@@ -224,17 +403,19 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
 
     const auto home = root / stock.id;
     const auto files = StockFiles(stock.kit);
+    const auto loader = files / L"loader";
     if (fs::exists(home)) {
         if (!CacheBelongsTo(home, stock)) throw Error(L"联机缓存的来源与当前游戏不匹配，请重新添加原版游戏。");
     } else {
-        CheckStockLoader(files / L"loader");
-        RequireComponent(files / L"loader" / generatorFolder / L"Cpp2IL/Cpp2IL.exe");
-        StageFiles(stock.exe, home, files / L"loader", stock.id);
+        CheckStockLoader(loader);
+        StageFiles(stock.exe, home, loader, stock.id);
     }
+    const auto client = home / L"Client";
+    RepairStockComponents(client, loader);
     auto route = ExecutableFolder() / L"stock-client/loader" / routeModule;
-    if (!fs::is_regular_file(route, error)) route = files / L"loader" / routeModule;
-    RefreshRouteModule(route, home / L"Client" / routeModule);
-    auto player = AddExe(home / L"Client/launcher.exe");
+    if (!fs::is_regular_file(route, error)) route = loader / routeModule;
+    RefreshRouteModule(route, client / routeModule);
+    auto player = AddExe(client / L"launcher.exe");
     player.kit = stock.kit;
     player.runtime = stock.runtime.empty() ? StockClientRuntime(stock.kit) : stock.runtime;
     if (ApplyClientDefaults(player, stock.kit, false) != ClientSetup::Ready)
@@ -244,14 +425,26 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
     player.gamePort = stock.gamePort;
     auto linked = stock;
     LinkPlayerClient(linked, player);
-    if (!fs::is_regular_file(home / L".stock-ready")) {
+    const auto ready = home / L".stock-ready";
+    const bool wasReady = HasStockFile(ready);
+    const bool interopReady = HasStockInterop(client);
+    std::string readyRecord = "1\n";
+    if (!interopReady) {
+        fs::remove(ready);
         CheckStockRuntime(linked);
-        const auto generator = linked.exe.parent_path() / generatorFolder;
-        RequireComponent(generator / L"Cpp2IL/Cpp2IL.exe");
-        RequireComponent(generator / L"OFInteropGen/OFInteropGen.dll");
-        GenerateInterop(linked, state);
-        WriteAtomically(home / L".stock-ready", "1\n");
+        const auto generator = client / generatorFolder;
+        if (!wasReady || !HasStockAssemblies(client / assembliesFolder)) {
+            const auto inputs = PrepareInterop(linked, state, loader, progress);
+            JsonObject identity;
+            SetText(identity, L"gameAssembly", winrt::to_hstring(inputs.assembly));
+            SetText(identity, L"metadata", winrt::to_hstring(inputs.metadata));
+            readyRecord = winrt::to_string(identity.Stringify());
+        } else {
+            fs::create_directories(generator);
+            WriteStockInteropConfig(generator, HashInteropInput(client / L"GameAssembly.dll"));
+        }
     }
+    if (!wasReady || !interopReady) WriteAtomically(ready, readyRecord);
     return linked;
 }
 }

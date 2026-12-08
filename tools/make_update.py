@@ -35,11 +35,13 @@ def file_version(path, *, production_only=False):
     if c.wstring_at(query(r"\StringFileInfo\080404b0\ProductName")) != "OF Launcher":
         raise ValueError("EXE belongs to a different product")
     fixed = c.cast(query("\\"), c.POINTER(w.DWORD))
-    if fixed[0] != 0xfeef04bd or fixed[9] != 1 or fixed[3] & 0xffff:
-        raise ValueError("expected a three-part application file version")
+    if fixed[0] != 0xfeef04bd or fixed[9] != 1:
+        raise ValueError("expected an application file version")
     if production_only and fixed[7] & 0x00000008:  # VS_FF_PRIVATEBUILD
         raise ValueError("release artifacts require a production launcher, not a test build")
-    return f"{fixed[2] >> 16}.{fixed[2] & 0xffff}.{fixed[3] >> 16}"
+    version = f"{fixed[2] >> 16}.{fixed[2] & 0xffff}.{fixed[3] >> 16}"
+    revision = fixed[3] & 0xffff
+    return f"{version}.{revision}" if revision else version
 
 
 if __name__ == "__main__":

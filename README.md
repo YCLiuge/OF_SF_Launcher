@@ -1,10 +1,12 @@
-# OF Launcher 0.7.10
+# OF Launcher 0.7.12.1
 
 Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面内嵌游戏插画《绿荫小憩》。
 
 ## 连接服务器
 
 把房主分享的完整 HTTPS 邀请粘贴到「区服地址或邀请」，包括 `#ofsf=` 和后面的证书指纹。也可直接粘贴聊天中复制的 `[链接](链接)` 或带外层引号的写法。填写邀请中的端口，只填域名或 IP 时默认使用 18443。
+
+局域网区服开放明文 HTTP 登录时，可填写 `http://192.168.1.20:18881`。省略端口时使用 18881。通过启动器开启的本地服使用 HTTPS，请让房主复制完整邀请。
 
 填写该区服的账号和密码。点击「注册账号」后，输入的账号会在停顿或离开输入框时向当前区服查重。需要验证码的区服会先显示验证，再给出占用结果。勾选「记住密码」会把凭据保存在本机 Windows 凭据管理器中，并按区服及信任设置区分。
 
@@ -63,12 +65,12 @@ Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为
 
 主窗口右下角显示当前版本。打开启动器后会在后台检查更新，找到新版时显示「有更新」。点击可下载新版并重启，点击普通版本号可手动检查。更新范围为 `OFLauncher.exe`；游戏、Mod、存档及服务端组件各自独立。
 
-C++ 版默认从 `YCLiuge/OF_SF_Launcher` 的 `launcher-cpp-stable` 标签读取 `of-launcher-win-x64.json`。分支可通过本机环境变量 `OF_LAUNCHER_UPDATE_FEED` 指定自己的 HTTPS 清单或本地清单绝对路径。
+从 0.7.12.1 开始，C++ 版默认从 `YCLiuge/OF_SF_Launcher` 的 `launcher-cpp-stable` 标签读取支持四段版本号的 `of-launcher-win-x64-v2.json`。从 0.7.12 或更早版本升级到四段版本时，请使用完整发行包。分支可通过本机环境变量 `OF_LAUNCHER_UPDATE_FEED` 指定自己的 HTTPS 清单或本地清单绝对路径。
 
 已签名的启动器接受通过 Windows 信任验证、且与当前版本使用同一签名密钥的更新。发布者换用新密钥时，通过完整发行包安装新版本。正式发布时先完成签名，再生成对应的更新清单。上传可执行文件后发布清单。
 
 ```powershell
-python tools\make_update.py artifacts\Release\OFLauncher.exe --output artifacts\Release\of-launcher-win-x64.json
+python tools\make_update.py artifacts\Release\OFLauncher.exe --output artifacts\Release\of-launcher-win-x64-v2.json
 ```
 
 ## 发行校验
@@ -96,6 +98,8 @@ python -B tests\verify.py --runs 30
 `-TestHooks` 将测试构建放在 `artifacts\Release-test`。发行构建默认放在 `artifacts\Release`，便携打包和更新清单工具会检查发行构建标记。
 
 完整便携包由 `tools/package_portable.py` 生成。输入为启动器 EXE、Rust 服务端发行 ZIP、EDB PostgreSQL 17 Windows x64 二进制 ZIP 和 Visual C++ x64 再发行目录 `Microsoft.VC143.CRT`。`--player-zip` 提供兼容网关，`--dotnet-zip` 指向 Microsoft 的 x64 .NET 6.0.36 运行时 ZIP。原版离线组件默认来自 `--player-zip`，也可用 `--stock-zip` 指定 OF_SF_Launcher 发行 ZIP。`--resource-view RECIPE_INDEX ORIGINAL_MANIFEST` 可重复指定，为不同原版添加由 Rust 配方生成的资源视图。打包机构建区服地址模块需要 .NET SDK。下面的命令使用解压在 `artifacts\Release-0.7.12` 的完整包。
+
+发布者可重复指定 `--interop-seed PREPARED_CLIENT`，为不同原版构建随包提供已生成的互操作组件。请使用由本次发行工具链刚完成联机准备的 `Client` 缓存目录。匹配的包体首次启动会直接安装这些组件，其余包体继续在本机生成。
 
 ```powershell
 python -B tests\client_defaults.py artifacts\Release-test\OFLauncher.exe

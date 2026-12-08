@@ -10,6 +10,7 @@ struct Realm {
     std::wstring origin;
     std::wstring pin;
     fs::path ca;
+    bool plainLan = false;
 };
 
 struct Credentials {
@@ -32,6 +33,7 @@ struct AuthReply {
     std::vector<BYTE> peer;
     bool firstProfile = false;
     bool framed = true;
+    unsigned lanGamePort = 0;
 };
 
 struct Challenge {

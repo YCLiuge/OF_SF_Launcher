@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import threading
 import time
 from urllib.request import urlopen
 
-from verify import Server, assert_progress, certificate, loopback_ports, run
+from verify import Server, assert_progress, certificate, fixture_resources, loopback_ports, run
 
 
 INSTANCE = "00000000-0000-0000-0000-000000000001"
@@ -68,6 +69,11 @@ def previous_gateway(kit, pair, state, lease, script):
 def verify(exe, kit, openssl, root, previous_script):
     context, pin, _ = certificate(openssl, root, "gateway-lifetime")
     pair = loopback_ports()
+    fixture = root / "fixture-game"
+    shutil.copytree(kit / "runtime-win64", fixture)
+    game_entry = fixture / exe.name
+    shutil.copyfile(exe, game_entry)
+    fixture_resources(fixture)
     with Server([context]) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -76,7 +82,7 @@ def verify(exe, kit, openssl, root, previous_script):
         state = root / "realm-state" / INSTANCE / realm_key
         active = state.with_name("." + realm_key + ".active")
         report, request, receipt = (root / file for file in ("launch.json", "request.json", "game-record.json"))
-        base = dict(entry=str(exe), kit=str(kit), realm=f"{origin}#ofsf={pin}", dispatch=pair[0], game=pair[1])
+        base = dict(entry=str(game_entry), kit=str(kit), realm=f"{origin}#ofsf={pin}", dispatch=pair[0], game=pair[1])
 
         def launch(**settings):
             request.write_text(json.dumps(dict(base, **settings)), encoding="utf-8")
@@ -93,7 +99,7 @@ def verify(exe, kit, openssl, root, previous_script):
             hold = ("import sys,time; from pathlib import Path\n"
                     "marker=Path(sys.argv[1]); end=time.monotonic()+35\n"
                     "while not marker.exists() and time.monotonic()<end: time.sleep(.05)")
-            deferred = launch(entry=str(sys.executable), arguments=["-I", "-B", "-c", hold, str(die)])
+            deferred = launch(entry=str(fixture / "python.exe"), arguments=["-I", "-B", "-c", hold, str(die)])
             assert deferred["ok"], deferred
             try:
                 current = healthy(pair[0])

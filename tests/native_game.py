@@ -20,6 +20,12 @@ def game_socket(ca, bridge_port):
             yield stream
         return
     realm = urlsplit(os.environ["OF_SF_REALM"])
+    if realm.scheme == "http":
+        assert realm.hostname == os.environ["OF_SF_GAME_HOST"]
+        assert "OF_SF_CERT_SHA256" not in os.environ
+        with socket.create_connection((realm.hostname, int(os.environ["OF_SF_GAME_PORT"])), timeout=12) as stream:
+            yield stream
+        return
     assert realm.scheme == "https"
     context = ssl.create_default_context(cafile=str(ca))
     with socket.create_connection((realm.hostname, realm.port), timeout=12) as tcp:
