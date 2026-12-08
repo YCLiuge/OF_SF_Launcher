@@ -32,9 +32,11 @@ struct Channel {
     CtxtHandle context{};
     SecPkgContext_StreamSizes sizes{};
     std::vector<char> input;
-    Clock::time_point deadline = Clock::now() + 20s;
+    const DWORD timeout;
+    const Clock::time_point deadline;
 
-    Channel() {
+    explicit Channel(DWORD timeoutMs)
+        : timeout(timeoutMs), deadline(Clock::now() + std::chrono::milliseconds(std::max<DWORD>(20000, timeoutMs))) {
         SecInvalidateHandle(&credentials);
         SecInvalidateHandle(&context);
         input.reserve(32768);
@@ -74,7 +76,6 @@ struct Channel {
             }
             nonblocking = 0;
             if (ready && !ioctlsocket(socket, FIONBIO, &nonblocking)) {
-                const DWORD timeout = 5500;
                 const BOOL nodelay = TRUE;
                 setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
                 setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
@@ -231,9 +232,9 @@ struct Channel {
 }
 
 std::string ExchangeAccount(const std::wstring& host, unsigned port, std::string_view message,
-                            const std::function<void(PCCERT_CONTEXT)>& verify) {
+                            const std::function<void(PCCERT_CONTEXT)>& verify, DWORD timeout) {
     static Winsock winsock;
-    Channel channel;
+    Channel channel(timeout);
     channel.Connect(host, port);
     channel.StartTls(host, bool(verify));
     channel.Verify(verify);

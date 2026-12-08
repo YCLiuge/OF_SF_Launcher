@@ -10,9 +10,9 @@ void Put(HWND window, int id, const std::wstring& text);
 unsigned ReadPort(HWND window, int id);
 fs::path Pick(HWND owner, const wchar_t* title, const wchar_t* pattern = nullptr);
 bool ConfigureClient(HWND owner, Instance& client, bool editConnection = false,
-                     std::optional<ModChange>* mod = nullptr);
+                     std::optional<ModChange>* mod = nullptr, const fs::path& stateFolder = {});
 std::optional<Instance> SelectOnlineClient(HWND owner, const std::vector<Instance>& saved,
-                                          const fs::path& stateFolder, const Instance* existing = nullptr);
+                                          const Instance* existing = nullptr);
 std::optional<Instance> ChoosePlayerLink(HWND owner, const Instance& selected);
 enum class HelpTopic { Invite, Game, Advanced };
 void ShowConnectionHelp(HWND owner, HelpTopic topic);

@@ -88,7 +88,8 @@ void Home::ShowDiscovered(std::vector<Instance> candidates) {
             return SameClientEntry(found.exe, saved.exe);
         });
     });
-    if (settings_.instances.empty() && candidates.size() == 1) {
+    if (settings_.instances.empty() && (candidates.size() == 1 ||
+        std::ranges::count_if(candidates, IsStockClient) == 1)) {
         const auto pending = NeedsPlayerLink(candidates.front());
         SaveGame(std::move(candidates.front()));
         Status(pending ? L"已找到游戏。首次联机，请关联已有玩家包。" : L"已找到游戏，可以登录。");
@@ -101,7 +102,7 @@ void Home::ShowDiscovered(std::vector<Instance> candidates) {
 }
 
 bool Home::SelectGame(const Instance* existing) {
-    auto client = SelectOnlineClient(window_, settings_.instances, directory_, existing);
+    auto client = SelectOnlineClient(window_, settings_.instances, existing);
     if (!client) return false;
     const bool pending = NeedsPlayerLink(*client);
     const bool matched = !existing && !client->sourceExe.empty();
@@ -114,7 +115,7 @@ bool Home::SelectGame(const Instance* existing) {
 void Home::LinkPlayer() {
     const auto selected = Selected();
     if (!selected) return;
-    auto linked = SelectOnlineClient(window_, settings_.instances, directory_, selected);
+    auto linked = SelectOnlineClient(window_, settings_.instances, selected);
     if (linked && NeedsPlayerLink(*linked)) linked = ChoosePlayerLink(window_, *selected);
     if (linked) {
         SaveGame(std::move(*linked));
@@ -131,10 +132,9 @@ void Home::EditGame() {
     }
     auto client = *selection;
     // A launch may have moved the package's managed ports since this window loaded the profile.
-    if (client.portMode == PortMode::Package || client.mode == L"exe")
-        ApplyClientDefaults(client, ExecutableFolder(), settings_.instances, directory_);
+    ApplyClientDefaults(client, ExecutableFolder());
     std::optional<ModChange> mod;
-    if (!ConfigureClient(window_, client, false, &mod)) return;
+    if (!ConfigureClient(window_, client, false, &mod, directory_)) return;
     if (!mod) {
         SaveGame(std::move(client));
         return;
@@ -142,8 +142,8 @@ void Home::EditGame() {
     const auto state = directory_;
     const auto status = IsStockClient(client) ? L"正在准备联机客户端和 Mod…" : L"正在应用 Mod 设置…";
     Submit(status, [client = std::move(client), change = std::move(*mod), state]() mutable {
-        if (IsStockClient(client)) client = PrepareStockClient(client, state, {});
-        ApplyOverFieldMod(client, change);
+        const auto runtime = IsStockClient(client) ? PrepareStockClient(client, state, {}) : client;
+        ApplyOverFieldMod(runtime, change);
         const bool imported = change.files.UpdatesCore() || !change.files.privateServer.empty();
         Result result{imported ? L"Mod 文件已保存。" : L"Mod 开关已保存。"};
         result.client = std::move(client);
@@ -180,7 +180,7 @@ void Home::Login(LoginState login) {
     const auto first = path == LaunchPath::Stock ? LaunchStage::PrepareClient : LaunchStage::Connect;
     const auto progress = game ? BeginProgress(first, path) : ProgressSink{};
     Submit(action == IDOK ? L"正在连接区服…" : L"正在获取验证码…",
-           [login = std::move(login), game, home, action, progress, path, writable = writable_]() mutable {
+           [login = std::move(login), game, home, action, progress, path]() mutable {
         Result output;
         const auto retry = [&](std::wstring status) {
             output.message = std::move(status);
@@ -223,7 +223,6 @@ void Home::Login(LoginState login) {
         case LoginPurpose::Launch:
             output.message = L"PID " + std::to_wstring(LaunchOnline(prepared ? *prepared : login.client,
                                                                     login.realm, auth, home, *game, progress));
-            if (prepared && writable) output.client = std::move(*prepared);
             break;
         }
         return output;

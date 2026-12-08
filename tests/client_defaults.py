@@ -68,13 +68,27 @@ def verify(exe, root):
         assert unrelated["setup"] == "player" and Path(unrelated["entry"]) == stock
     legacy.write_text(json.dumps({"source": str(stock.parent), "publicTls": "https://previous.example:40000",
                                   "caFile": str(home / "previous.crt")}), encoding="utf-8")
-    linked = select(stock)
-    assert linked["setup"] == "ready" and Path(linked["entry"]).samefile(game)
-    assert (linked["channel"], linked["dispatchPort"], linked["gamePort"]) == ("taptap", 43319, 43320)
-    assert not linked["realm"]
+    assert select(stock)["setup"] == "player"
+    assert Path(select(legacy)["entry"]) == game
 
     write(launcher / "stock-client/loader/Mods/OFRetailRoute.dll")
     write(launcher / "stock-client/dotnet/dotnet.exe")
+    for path in (stock, legacy, game):
+        preferred = select(path)
+        assert preferred["setup"] == "ready" and preferred["mode"] == "exe"
+        assert preferred["channel"] == "taptap" and Path(preferred["entry"]) == stock
+        assert Path(preferred["kit"]) == portable_kit
+        assert (preferred["dispatchPort"], preferred["gamePort"]) == (18881, 11033)
+    assert not select(stock)["realm"]
+
+    adjacent = write(root / "launcher.exe")
+    write(root / "GameAssembly.dll")
+    (root / "launcher_Data").mkdir()
+    write(root / "version", b"2026-10-21-14-05-50")
+    subprocess.run([exe, "--test-discover-clients", launcher, root, "nearby", output], check=True, timeout=8)
+    entries = json.loads(output.read_text(encoding="utf-8"))["clients"]
+    assert [Path(client["entry"]) for client in entries] == [adjacent]
+
     for stamp, channel in ((b"2026-10-21-14-05-50", "taptap"), (b"2026-10-21-14-06-13", "bilibili")):
         base = write(root / channel / "launcher.exe")
         write(base.parent / "version", stamp)
@@ -92,4 +106,4 @@ def verify(exe, root):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="of-client-defaults-") as scratch:
         verify(Path(sys.argv[1]).resolve(strict=True), Path(scratch))
-    print("Client selection: direct, stock, explicit native mod, moved player kit and custom ports passed.")
+    print("Client selection: original-first discovery, legacy source migration, native mod and fallback passed.")

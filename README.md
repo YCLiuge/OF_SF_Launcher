@@ -8,13 +8,15 @@ Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面�
 
 填写该区服的账号和密码。点击「注册账号」后，输入的账号会在停顿或离开输入框时向当前区服查重。需要验证码的区服会先显示验证，再给出占用结果。勾选「记住密码」会把凭据保存在本机 Windows 凭据管理器中，并按区服及信任设置区分。
 
-首次启动时会查找已登记的玩家包、启动器附近的游戏、Windows 安装记录和常见的 TapTap 游戏目录。找到一份就自动选中，发现多份时可从下拉列表选择。也可点「选择…」手动选择游戏 EXE、分支的 `of-launch.json` 或旧玩家包里的 `player-settings.json`。
+首次启动优先识别游戏本体的 `launcher.exe`。启动器会查找附近的游戏、Windows 安装记录和常见的 TapTap 安装目录。只发现一份原版时自动选中，发现多份时可从下拉列表选择。也可点「选择…」手动选择原版入口、分支的 `of-launch.json` 或旧玩家包里的 `player-settings.json`。
 
 完整便携包支持直接选择 TapTap 或哔哩哔哩国服 PC 1.1.12 的原版 `launcher.exe`。点「登录并启动」后，首次启动会在游戏所在磁盘卷生成联机缓存，通过硬链接复用原版资源。进度条会显示客户端准备阶段。之后沿用缓存，换区服或调整自动端口时在启动进程中传入最新地址。
 
+兼容网关在启动游戏前统一准备派发、更新配置和资源清单。活动缓存不完整时，可从游戏自带的完整清单继续启动。v0.7.12 便携包内置 TapTap 1.1.12 末版的隐藏角色资源视图，只有安装清单与该视图对应时才启用。其他原版或自定义资源包沿用自己的清单和游戏文件。
+
 已有联机玩家包也可使用。只下载了启动器 EXE 时，可以点「关联玩家包…」选择已有配置，或解压完整便携包来启动原版游戏。
 
-本机有单独存放的旧玩家包时，可以在启动器状态目录或启动器旁放一个 `player-package.json`，将 `home` 设为玩家包的绝对目录。启动器会用玩家包记录的原装游戏来源确认匹配。该文件只用于定位本机玩家包，服务器地址和信任设置仍由玩家当前配置决定。
+使用完整便携包时，已有配置可沿用旧玩家包记录的原版路径，重新从本体准备联机客户端。配置保存原版入口，启动时使用独立缓存。只保留了旧玩家包的玩家可以继续手动选择该包，也可用 `player-package.json` 的 `home` 指向它做后备发现。
 
 Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为受管玩家包分配可用的本机端口，并通过玩家包自带的工具同步连接地址。仅在派发端口需要更换时更新游戏的连接配置。手动设定的端口会按原值使用。
 
@@ -41,9 +43,11 @@ Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为
 
 填写区服地址和账号密码，点「导入存档」。无需选择游戏或进入角色。窗口会显示目标区服和角色。
 
-1. 选择个人备份 ZIP、`snapshot.json` 或导出结果目录。读取旧备份需要玩家兼容包中的 `OverField-Server`。已有客户端配置或启动器旁边有该组件时会自动使用，其他位置可在预览时选择。
+1. 选择个人备份 ZIP、OF-capture 报文备份 ZIP、`snapshot.json` 或导出结果目录。启动器使用已有客户端配置或旁边的 `OverField-Server` 读取备份，也可在预览时指定该组件。
 2. 点「预览存档」。启动器在本地提取可继承的角色资料和进度，将这些字段发给区服计算预览。根据区服返回的可用选项选择 UID 和昵称。
 3. 核对后点「确认导入」。符合区服撤销条件时，可在此窗口点「撤销上次导入」。完整继承、补录和撤销的可用范围由目标角色当前进度决定。
+
+新版支持 128 MiB 备份 ZIP、64 MiB 解压快照和 8 MiB 区服预览请求。进度上限包括 24,000 件装备、32,000 种堆叠物品和 6,000 条任务。大存档需要区服同步更新 Rust 服务端。
 
 ## 本地开服
 
@@ -91,14 +95,14 @@ python -B tests\verify.py --runs 30
 
 `-TestHooks` 将测试构建放在 `artifacts\Release-test`。发行构建默认放在 `artifacts\Release`，便携打包和更新清单工具会检查发行构建标记。
 
-完整便携包由 `tools/package_portable.py` 生成。输入为启动器 EXE、Rust 服务端发行 ZIP、EDB PostgreSQL 17 Windows x64 二进制 ZIP 和 Visual C++ x64 再发行目录 `Microsoft.VC143.CRT`。`--player-zip` 提供兼容网关，`--dotnet-zip` 指向 Microsoft 的 x64 .NET 6.0.36 运行时 ZIP。原版离线组件默认来自 `--player-zip`，也可用 `--stock-zip` 指定 OF_SF_Launcher 发行 ZIP。打包机构建区服地址模块需要 .NET SDK。下面的命令使用解压在 `artifacts\Release-0.7.10` 的完整包。
+完整便携包由 `tools/package_portable.py` 生成。输入为启动器 EXE、Rust 服务端发行 ZIP、EDB PostgreSQL 17 Windows x64 二进制 ZIP 和 Visual C++ x64 再发行目录 `Microsoft.VC143.CRT`。`--player-zip` 提供兼容网关，`--dotnet-zip` 指向 Microsoft 的 x64 .NET 6.0.36 运行时 ZIP。原版离线组件默认来自 `--player-zip`，也可用 `--stock-zip` 指定 OF_SF_Launcher 发行 ZIP。`--resource-view RECIPE_INDEX ORIGINAL_MANIFEST` 可重复指定，为不同原版添加由 Rust 配方生成的资源视图。打包机构建区服地址模块需要 .NET SDK。下面的命令使用解压在 `artifacts\Release-0.7.12` 的完整包。
 
 ```powershell
 python -B tests\client_defaults.py artifacts\Release-test\OFLauncher.exe
 python -B tests\mod_files.py artifacts\Release-test\OFLauncher.exe Temporary
-python -B tests\portable_host_ui.py artifacts\Release-0.7.10\OFLauncher.exe
-python -B tests\private_host.py --exe artifacts\Release-test\OFLauncher.exe --kit artifacts\Release-0.7.10\host
-python -B tests\updater.py artifacts\Release-0.7.10\OFLauncher.exe
+python -B tests\portable_host_ui.py artifacts\Release-0.7.12\OFLauncher.exe
+python -B tests\private_host.py --exe artifacts\Release-test\OFLauncher.exe --kit artifacts\Release-0.7.12\host
+python -B tests\updater.py artifacts\Release-0.7.12\OFLauncher.exe
 ```
 
 `--openssl` 检查 TLS 和证书指纹。`--gateway-kit` 指向已有玩家兼容包。联测时 `--host-kit` 指向 Rust 主服，`--pg-bin` 指向含 initdb 和 pg_ctl 的 PostgreSQL bin 目录，`--protocol-kit` 指向含协议测试客户端的原服开发目录。套件在临时目录创建独立数据库，验证开服、原生游戏报文、账号和存档流程。

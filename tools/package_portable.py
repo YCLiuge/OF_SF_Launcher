@@ -1,15 +1,19 @@
 """Build the Windows portable launcher from a Rust server release ZIP and an EDB PostgreSQL binary ZIP."""
 import argparse
+from datetime import datetime, timedelta
 import hashlib
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import struct
 import subprocess
 import tempfile
 import uuid
 import zipfile
+import zlib
 
 if __package__:
     from .make_update import file_version
@@ -109,7 +113,6 @@ def pg_runtime(archive, vc_dir):
 
 def player_runtime(source):
     # Use the player project's distributed bridge and bundled Python as a unit.
-    # Its operator artwork, installer, client patches and desktop UI are separate.
     prefix = "OverField-Server/"
     modules = ("app/", "resources/data/", "resources/swirlnoisetexture/",
                "runtime-win64/", "vendor/common/", "vendor/win64/")
@@ -131,6 +134,67 @@ def player_runtime(source):
         f"Player compatibility runtime: {source.name}\nSHA-256: {sha256(source)}\n"
         "Source: https://github.com/YCLiuge/OF_SF_Launcher\n"
     ).encode("utf-8")
+    return payload
+
+
+def resource_views(sources):
+    """Encode compiled Rust recipe data as fixed, standalone resource overlays."""
+    root = "stock-client/resources/"
+    prefix = "PackageManifest_DefaultPackage"
+    stamp_pattern = r"[0-9]{4}(?:-[0-9]{2}){5}"
+    payload, views, seen = {}, [], set()
+    for index_path, original in sources:
+        index = json.loads(index_path.read_bytes())
+        build, patch = index["build"], index["patch"]
+        if (index["format"] != 1 or not all(re.fullmatch(stamp_pattern, s) for s in (build, patch))
+                or original.name != f"{prefix}_{patch}.bytes" or (build, patch) in seen):
+            raise ValueError("Expected a distinct retail recipe and its original manifest")
+        seen.add((build, patch))
+        view = index["views"]["auto"]
+        recipe = view["recipe"]
+
+        def load(digest):
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("Invalid recipe object name")
+            data = (index_path.parent / "objects" / digest).read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError("Recipe object was changed")
+            return data
+
+        manifest = bytearray(load(recipe["manifest"]))
+        offsets = recipe["record"], recipe["stamp"]
+        record, stamp = offsets
+        if (recipe["patch"] != patch or not 0 <= record <= len(manifest) - 56
+                or not 0 <= stamp <= len(manifest) - len(patch)
+                or manifest[stamp:stamp + len(patch)] != patch.encode("ascii")):
+            raise ValueError("Recipe does not describe this manifest")
+        normal = recipe["normal"]
+        config = load(normal["bundle"])
+        asset_name = hashlib.md5(config).hexdigest()
+        unity_crc = zlib.crc32(load(normal["node"]))
+        # A YooAsset bundle record contains the Unity CRC, content name,
+        # file CRC in little-endian hex, and file length.
+        entry = (struct.pack("<IH", unity_crc, 32) + asset_name.encode("ascii") + b"\x08\x00"
+                 + struct.pack("<I", zlib.crc32(config)).hex().encode("ascii") + struct.pack("<Q", len(config)))
+        manifest[record:record+56] = entry
+        seconds = int.from_bytes(hashlib.sha256(manifest).digest()[:4], "big")
+        version = (datetime(recipe["year"], 1, 1) + timedelta(seconds=seconds)).strftime("%Y-%m-%d-%H-%M-%S")
+        manifest[stamp:stamp+len(patch)] = version.encode("ascii")
+        files = {f"{prefix}_{version}.bytes": bytes(manifest),
+                 f"{prefix}_{version}.hash": hashlib.md5(manifest).hexdigest().encode("ascii"),
+                 asset_name + ".bundle": config}
+        for leaf, digest in view["objects"].items():
+            if re.fullmatch(r"[0-9a-f]{32}\.bundle", leaf) and leaf[:-7].encode("ascii") in manifest:
+                files[leaf] = load(digest)
+        views.append({"build": build, "patch": patch, "version": version, "files": sorted(files),
+                      "source_sha256": sha256(original), "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+                      "manifest_size": {patch: original.stat().st_size, version: len(manifest)}})
+        target = {f"{root}{version}/{name}": data for name, data in files.items()}
+        if payload.keys() & target.keys():
+            raise ValueError("Conflicting resource view versions")
+        payload.update(target)
+    if views:
+        payload[root + "index.json"] = json.dumps({"format": 1, "views": views}).encode("utf-8")
     return payload
 
 
@@ -251,6 +315,7 @@ def assemble(args):
         payload.update(player_runtime(args.player_zip))
         if args.dotnet_zip:
             payload.update(stock_runtime(args.stock_zip or args.player_zip, args.dotnet_zip))
+        payload.update(resource_views(args.resource_view))
 
     for name in payload:
         parts = name.split("/")
@@ -312,17 +377,22 @@ if __name__ == "__main__":
     parser.add_argument("--player-zip", type=Path, help="Include the existing OF_SF_Launcher player gateway and save reader")
     parser.add_argument("--dotnet-zip", type=Path, help="Include stock client support with Microsoft's .NET 6.0.36 x64 runtime ZIP")
     parser.add_argument("--stock-zip", type=Path, help="OF_SF_Launcher release for the offline stock components. Defaults to --player-zip")
+    parser.add_argument("--resource-view", action="append", nargs=2, type=Path, default=[],
+                        metavar=("RECIPE_INDEX", "ORIGINAL_MANIFEST"),
+                        help="Bundle a compiled Rust retail recipe and its matching stock manifest")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--install-host", action="store_true", help="also install the selected runtimes beside the input EXE")
     args = parser.parse_args()
     if (args.dotnet_zip and not args.player_zip) or (args.stock_zip and not args.dotnet_zip):
         parser.error("Stock client support requires --player-zip and --dotnet-zip.")
+    if args.resource_view and not args.player_zip:
+        parser.error("Stock resource views require --player-zip.")
     files = assemble(args)
     if args.install_host:
         install_runtime(files, args.launcher, "host")
         if args.player_zip:
             install_runtime(files, args.launcher, "OverField-Server")
-        if args.dotnet_zip:
+        if args.dotnet_zip or args.resource_view:
             install_runtime(files, args.launcher, "stock-client")
     write_zip(files, args.output)
     digest = sha256(args.output)

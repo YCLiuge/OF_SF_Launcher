@@ -169,6 +169,15 @@ struct WipeText {
     ~WipeText() { if (!value.empty()) SecureZeroMemory(value.data(), value.size()); }
 };
 
+bool IsSaveRoute(std::wstring_view path) {
+    return path.starts_with(L"/local/v1/accounts/import-");
+}
+
+void CheckSaveSize(std::wstring_view path, size_t bytes) {
+    if (path == L"/local/v1/accounts/import-preview" && bytes > MaxSavePreview)
+        throw Error(L"可迁移进度超过区服的 8 MiB 上限。");
+}
+
 }
 
 class Http {
@@ -197,6 +206,8 @@ public:
         InternetHandle request(WinHttpOpenRequest(connection.get(), post ? L"POST" : L"GET", path, nullptr,
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0), WinHttpCloseHandle);
         if (!request) HttpError(L"建立请求");
+        if (IsSaveRoute(path) && !WinHttpSetTimeouts(request.get(), 4000, 4000, 30000, 45000))
+            HttpError(L"设置存档传输时限");
         DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
         if (!WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled))) {
             HttpError(L"配置请求");
@@ -212,6 +223,7 @@ public:
         }
         auto payload = post ? winrt::to_string(body.Stringify()) : std::string();
         WipeText wipe{payload};
+        CheckSaveSize(path, payload.size());
         const wchar_t* headers = post ? L"Content-Type: application/json\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS;
         if (!WinHttpSendRequest(request.get(), headers, post ? static_cast<DWORD>(-1) : 0,
                                WINHTTP_NO_REQUEST_DATA, 0, static_cast<DWORD>(payload.size()), 0)) {
@@ -254,6 +266,7 @@ namespace {
 Reply FramedAccount(const Realm& realm, const wchar_t* path, const JsonObject& body) {
     auto payload = body ? winrt::to_string(body.Stringify()) : std::string();
     WipeText erasePayload{payload};
+    CheckSaveSize(path, payload.size());
     std::string request = body ? "OF-SF/1 ACCOUNT\nPOST " : "OF-SF/1 ACCOUNT\nGET ";
     request += winrt::to_string(path);
     request += " HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n";
@@ -269,7 +282,7 @@ Reply FramedAccount(const Realm& realm, const wchar_t* path, const JsonObject& b
             peer.assign(leaf->pbCertEncoded, leaf->pbCertEncoded + leaf->cbCertEncoded);
         };
     }
-    const auto response = ExchangeAccount(realm.host, realm.port, request, verify);
+    const auto response = ExchangeAccount(realm.host, realm.port, request, verify, IsSaveRoute(path) ? 45000 : 5500);
     const auto headerEnd = response.find("\r\n\r\n");
     if (headerEnd == std::string::npos || headerEnd > 8192 || headerEnd < 12 ||
         (!response.starts_with("HTTP/1.0 ") && !response.starts_with("HTTP/1.1 "))) {
@@ -435,6 +448,20 @@ bool RequestBridgeStop(const fs::path& state) {
     return bool(request);
 }
 
+struct LaunchBridge {
+    Bridge* pending = nullptr;
+    ~LaunchBridge() {
+        if (!pending || !Alive(pending->process.get())) return;
+        try {
+            if (RequestBridgeStop(pending->state) &&
+                WaitForSingleObject(pending->process.get(), 2000) == WAIT_OBJECT_0) return;
+        } catch (...) {
+        }
+        TerminateProcess(pending->process.get(), 1);
+        WaitForSingleObject(pending->process.get(), 2000);
+    }
+};
+
 void WaitForBridgeState(const fs::path& state, const fs::path& sessions,
                         std::chrono::steady_clock::time_point deadline) {
     bool requested = false;
@@ -514,7 +541,7 @@ void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& 
     environment[L"OF_HTTP_PORT"] = std::to_wstring(instance.dispatchPort);
     environment[L"OF_GAME_PORT"] = std::to_wstring(instance.gamePort);
     environment[L"OF_DISPATCH_URL"] = L"http://" + host;
-    environment[L"OF_LAUNCHER_ASSET_DIR"] = instance.cwd.native();
+    environment[L"OF_LAUNCHER_ASSET_DIR"] = instance.exe.parent_path().native();
     environment[L"OF_PRIVATE_CLIENT_EXE"] = instance.exe.native();
     environment[L"OF_NATIVE_SESSION"] = tag;
     environment[L"OF_ACCOUNT_NATIVE"] = L"1";
@@ -522,10 +549,14 @@ void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& 
     environment[L"OF_PLAYER_REALM_TLS"] = realm.origin;
     if (!certificate.empty()) environment[L"OF_PLAYER_REALM_CA"] = certificate.native();
     auto lease = run / L"game.json";
+    auto overlays = ExecutableFolder() / L"stock-client/resources";
+    std::error_code error;
+    if (!fs::is_regular_file(overlays / L"index.json", error))
+        overlays = instance.kit.parent_path() / L"stock-client/resources";
     fs::create_directories(relayState.parent_path());
     auto started = StartProcess(python, instance.kit,
         {L"-I", L"-B", L"-c", EmbeddedText(IDR_LEGACY_GATEWAY), instance.kit.native(), relayState.native(),
-         std::to_wstring(GetCurrentProcessId()), lease.native()}, &environment, CREATE_NO_WINDOW);
+         std::to_wstring(GetCurrentProcessId()), lease.native(), overlays.native()}, &environment, CREATE_NO_WINDOW);
     try {
         auto deadline = std::chrono::steady_clock::now() + 12s;
         while (std::chrono::steady_clock::now() < deadline) {
@@ -642,7 +673,8 @@ void ValidateOnlineLaunch(const Instance& instance) {
 }
 
 static std::wstring PrepareBridge(Instance& instance, const Realm& realm, const AuthReply& auth,
-                                  const fs::path& state, Bridge& bridge, const ProgressSink& progress) {
+                                  const fs::path& state, Bridge& bridge, LaunchBridge& launchBridge,
+                                  const ProgressSink& progress) {
     ReportStage(progress, LaunchStage::PrepareBridge);
     const auto origin = winrt::to_string(realm.origin);
     const auto realmKey = Sha256(reinterpret_cast<const BYTE*>(origin.data()), static_cast<DWORD>(origin.size()));
@@ -662,6 +694,7 @@ static std::wstring PrepareBridge(Instance& instance, const Realm& realm, const 
             Http connection(local, true, 30000);
             try {
                 StartBridge(instance, realm, auth, state, relayState, bridge, connection);
+                launchBridge.pending = &bridge;
                 return connection;
             } catch (const BridgeStateBusy&) {
                 if (attempt >= 2 || std::chrono::steady_clock::now() >= restartDeadline) throw;
@@ -678,10 +711,22 @@ static std::wstring PrepareBridge(Instance& instance, const Realm& realm, const 
         }
     }();
     auto resources = loopback.Send(L"/dispatch/region_info", JsonObject());
+    if (Text(resources.body, L"error") == L"client_manifest_unavailable") {
+        throw Error(L"找不到游戏可用的资源清单。请在设置中选择完整的原版安装或联机分支。");
+    }
     if (resources.status != 200 || !resources.body.GetNamedBoolean(L"is_server_open", false) ||
         Text(resources.body, L"gate_tcp_ip") != L"127.0.0.1" ||
         resources.body.GetNamedNumber(L"gate_tcp_port", 0) != instance.gamePort) {
         throw Error(L"兼容网关未返回可用的游戏派发信息。");
+    }
+    auto update = loopback.Send(L"/dispatch/client_hot_update", JsonObject());
+    const auto version = Text(resources.body, L"currentVersion");
+    const auto resourceOrigin = L"http://127.0.0.1:" + std::to_wstring(instance.dispatchPort) + L"/Resources";
+    const auto resourceUrl = Text(update.body, L"hotOssUrl");
+    if (update.status != 200 || !update.body.GetNamedBoolean(L"status", false) || version.empty() ||
+        Text(update.body, L"currentVersion") != version ||
+        (resourceUrl != resourceOrigin && !resourceUrl.starts_with(resourceOrigin + L"/pinned/"))) {
+        throw Error(L"兼容网关的更新配置与游戏派发信息不一致。请重新启动游戏。");
     }
     if (!Alive(bridge.process.get()) || Listener(instance.dispatchPort) != bridge.pid) {
         throw Error(L"本机网关在登录交接前退出。");
@@ -713,6 +758,7 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
     const auto launch = PrepareClientPath(instance, state);
     auto environment = PlayerEnvironment(L"OF_SF_");
     environment.erase(L"OF_LOCAL_GAME_PORT");
+    LaunchBridge launchBridge;
     const bool direct = instance.kit.empty();
     if (direct) {
         JsonObject request;
@@ -734,7 +780,7 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
         if (!realm.pin.empty()) environment[L"OF_SF_CERT_SHA256"] = realm.pin;
         if (!realm.ca.empty()) environment[L"OF_SF_CA"] = realm.ca.native();
     } else {
-        environment[L"OF_SF_TICKET"] = PrepareBridge(instance, realm, auth, state, bridge, progress);
+        environment[L"OF_SF_TICKET"] = PrepareBridge(instance, realm, auth, state, bridge, launchBridge, progress);
         // The optional PrivateServer mod uses this pair to defer login and routing to the launcher.
         environment[L"OF_LOCAL_GAME_PORT"] = std::to_wstring(instance.gamePort);
         environment[L"OF_SF_REALM_URL"] = realm.origin;
@@ -751,6 +797,7 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
     }
     ReportStage(progress, LaunchStage::StartGame);
     auto started = StartGame(launch, &environment);
+    launchBridge.pending = nullptr;
     const auto created = direct ? std::wstring{} : ProcessCreationTime(started.handle.get());
     if (!created.empty()) {
         JsonObject lease;

@@ -3,7 +3,7 @@ using System.Reflection;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OverField.StockRoute), "OF Community Realm", "1.0.0", "OF Launcher")]
+[assembly: MelonInfo(typeof(OverField.StockRoute), "OF Community Realm", "1.0.1", "OF Launcher")]
 
 namespace OverField
 {
@@ -31,30 +31,33 @@ namespace OverField
 
             Type config = getConfig.ReturnType;
             loginServer = RouteProperty(config, "LoginServer");
-            fallbackLoginServer = RouteProperty(config, "FallBackLoginServer");
+            fallbackLoginServer = RouteProperty(config, "FallBackLoginServer", false);
             cdn = RouteProperty(config, "CDNAddress");
-            fallbackCdn = RouteProperty(config, "FallBackCDNAddress");
+            fallbackCdn = RouteProperty(config, "FallBackCDNAddress", false);
             origin = endpoint.GetLeftPart(UriPartial.Authority);
             resources = origin + "/Resources";
             HarmonyInstance.Patch(getConfig, postfix: new HarmonyMethod(typeof(StockRoute), nameof(ApplyRoute)));
             MelonLogger.Msg("Community realm route ready.");
         }
 
-        private static PropertyInfo RouteProperty(Type config, string name)
+        private static PropertyInfo RouteProperty(Type config, string name, bool required = true)
         {
             PropertyInfo property = AccessTools.Property(config, name);
             if (property == null || property.PropertyType != typeof(string) || !property.CanWrite)
+            {
+                if (!required) return null;
                 throw new InvalidOperationException("Missing writable realm setting " + name);
+            }
             return property;
         }
 
         private static void ApplyRoute(object __result)
         {
-            if (__result == null || (string)loginServer.GetValue(__result) == origin) return;
+            if (__result == null) return;
             loginServer.SetValue(__result, origin);
-            fallbackLoginServer.SetValue(__result, origin);
+            fallbackLoginServer?.SetValue(__result, origin);
             cdn.SetValue(__result, resources);
-            fallbackCdn.SetValue(__result, resources);
+            fallbackCdn?.SetValue(__result, resources);
         }
     }
 }

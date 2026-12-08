@@ -22,6 +22,6 @@ struct ModChange {
 };
 
 ModFiles SelectModFiles(const std::vector<fs::path>& paths);
-ModStatus InspectOverFieldMod(const Instance& client);
+ModStatus InspectOverFieldMod(const Instance& client, const fs::path& state = {});
 void ApplyOverFieldMod(const Instance& client, const ModChange& change);
 }

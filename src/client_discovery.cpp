@@ -20,38 +20,23 @@ bool GameDirectory(const fs::path& folder) {
 
 bool SameGame(const Instance& first, const Instance& second) {
     return SameClientEntry(first.exe, second.exe) ||
-           SameClientEntry(first.sourceExe, second.exe) || SameClientEntry(first.exe, second.sourceExe);
-}
-
-void KeepOriginalPath(Instance& client) {
-    if (client.kit.empty() || !client.sourceExe.empty()) return;
-    const auto stamp = client.exe.parent_path() / L".of-private-client.json";
-    if (!File(stamp)) return;
-    try {
-        fs::path original = Text(ReadObject(stamp, 64 * 1024), L"source");
-        if (!original.is_absolute()) return;
-        if (_wcsicmp(original.filename().c_str(), L"launcher.exe") != 0) original /= L"launcher.exe";
-        if (!File(original)) return;
-        auto source = AddExe(original);
-        source.channel = client.channel;
-        LinkPlayerClient(source, client);
-        client.sourceExe = std::move(source.sourceExe);
-    } catch (const winrt::hresult_error&) {
-    } catch (const std::exception&) {
-    }
+           SameClientEntry(first.sourceExe, second.exe) || SameClientEntry(first.exe, second.sourceExe) ||
+           SameClientEntry(first.sourceExe, second.sourceExe);
 }
 
 void AddCandidate(std::vector<Instance>& found, const fs::path& path,
-                  const fs::path& launcherFolder, const fs::path& stateFolder) {
+                  const fs::path& launcherFolder) {
     try {
         auto client = ImportClient(path);
         std::error_code error;
         if (!File(client.exe) || fs::equivalent(ExecutablePath(), client.exe, error)) return;
-        const auto setup = ApplyClientDefaults(client, launcherFolder, {}, stateFolder);
+        const auto setup = ApplyClientDefaults(client, launcherFolder);
         if (setup != ClientSetup::Ready && (setup != ClientSetup::NeedsPlayerClient || !NeedsPlayerLink(client))) return;
-        KeepOriginalPath(client);
-        if (std::ranges::none_of(found, [&](const auto& other) { return SameGame(client, other); }))
+        const auto duplicate = std::ranges::find_if(found, [&](const auto& other) { return SameGame(client, other); });
+        if (duplicate == found.end())
             found.push_back(std::move(client));
+        else if (!IsStockClient(*duplicate) && IsStockClient(client))
+            *duplicate = std::move(client);
     } catch (const winrt::hresult_error&) {
         // Optional discovery entries can be stale.
     } catch (const std::exception&) {
@@ -59,18 +44,18 @@ void AddCandidate(std::vector<Instance>& found, const fs::path& path,
 }
 
 void Nearby(std::vector<Instance>& found, const fs::path& folder,
-            const fs::path& launcherFolder, const fs::path& stateFolder) {
+            const fs::path& launcherFolder) {
     if (!folder.is_absolute()) return;
     if (File(folder / L"of-launch.json"))
-        AddCandidate(found, folder / L"of-launch.json", launcherFolder, stateFolder);
+        AddCandidate(found, folder / L"of-launch.json", launcherFolder);
     else if (GameDirectory(folder) || File(folder / L".of-private-client.json"))
-        AddCandidate(found, folder / L"launcher.exe", launcherFolder, stateFolder);
+        AddCandidate(found, folder / L"launcher.exe", launcherFolder);
     const auto client = folder / L"Client";
     if (File(client / L"of-launch.json"))
-        AddCandidate(found, client / L"of-launch.json", launcherFolder, stateFolder);
+        AddCandidate(found, client / L"of-launch.json", launcherFolder);
     else if (GameDirectory(client) || File(client / L".of-private-client.json") ||
              File(folder / L"player-settings.json"))
-        AddCandidate(found, client / L"launcher.exe", launcherFolder, stateFolder);
+        AddCandidate(found, client / L"launcher.exe", launcherFolder);
 }
 
 std::wstring RegistryText(HKEY key, const wchar_t* subkey, const wchar_t* value) {
@@ -81,7 +66,7 @@ std::wstring RegistryText(HKEY key, const wchar_t* subkey, const wchar_t* value)
     return buffer.data();
 }
 
-void RegistryGames(std::vector<Instance>& found, const fs::path& launcherFolder, const fs::path& stateFolder) {
+void RegistryGames(std::vector<Instance>& found, const fs::path& launcherFolder) {
     constexpr wchar_t uninstall[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
     for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
         for (auto view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
@@ -99,7 +84,7 @@ void RegistryGames(std::vector<Instance>& found, const fs::path& launcherFolder,
                 if (!taptap && !title.starts_with(L"开放空间") && _wcsicmp(title.c_str(), L"OverField") != 0) continue;
                 const fs::path folder = Trim(RegistryText(entries, name.data(), L"InstallLocation"));
                 if (!folder.is_absolute() || GetDriveTypeW(folder.root_path().c_str()) != DRIVE_FIXED) continue;
-                Nearby(found, taptap ? folder / L"PC Games" / L"176228" : folder, launcherFolder, stateFolder);
+                Nearby(found, taptap ? folder / L"PC Games" / L"176228" : folder, launcherFolder);
             }
         }
     }
@@ -109,26 +94,27 @@ void RegistryGames(std::vector<Instance>& found, const fs::path& launcherFolder,
 std::vector<Instance> DiscoverClients(const fs::path& launcherFolder, const fs::path& stateFolder,
                                       bool includeInstalled) {
     std::vector<Instance> found;
-    for (const auto& folder : {stateFolder, launcherFolder}) {
-        const auto home = PlayerPackageHint(folder);
-        if (home.empty()) continue;
-        AddCandidate(found, home / L"Client" / L"launcher.exe", launcherFolder, stateFolder);
-        if (!found.empty()) return found;
+    Nearby(found, launcherFolder, launcherFolder);
+    Nearby(found, launcherFolder.parent_path(), launcherFolder);
+    if (includeInstalled && std::ranges::none_of(found, IsStockClient)) {
+        RegistryGames(found, launcherFolder);
+        const auto drives = GetLogicalDrives();
+        for (unsigned i = 0; i < 26; ++i) {
+            if (!(drives & (1u << i))) continue;
+            const wchar_t letter[]{static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0'};
+            if (GetDriveTypeW(letter) != DRIVE_FIXED) continue;
+            const auto folder = fs::path(letter) / L"TapTap" / L"PC Games" / L"176228";
+            if (GameDirectory(folder))
+                AddCandidate(found, folder / L"launcher.exe", launcherFolder);
+        }
     }
-    Nearby(found, launcherFolder, launcherFolder, stateFolder);
-    Nearby(found, launcherFolder.parent_path(), launcherFolder, stateFolder);
-    if (!found.empty() || !includeInstalled) return found;
-
-    RegistryGames(found, launcherFolder, stateFolder);
-    const auto drives = GetLogicalDrives();
-    for (unsigned i = 0; i < 26; ++i) {
-        if (!(drives & (1u << i))) continue;
-        const wchar_t letter[]{static_cast<wchar_t>(L'A' + i), L':', L'\\', L'\0'};
-        if (GetDriveTypeW(letter) != DRIVE_FIXED) continue;
-        const auto folder = fs::path(letter) / L"TapTap" / L"PC Games" / L"176228";
-        if (GameDirectory(folder))
-            AddCandidate(found, folder / L"launcher.exe", launcherFolder, stateFolder);
+    if (std::ranges::none_of(found, IsStockClient)) {
+        for (const auto& folder : {stateFolder, launcherFolder}) {
+            const auto home = PlayerPackageHint(folder);
+            if (!home.empty()) AddCandidate(found, home / L"Client" / L"launcher.exe", launcherFolder);
+        }
     }
+    std::ranges::stable_partition(found, IsStockClient);
     return found;
 }
 }

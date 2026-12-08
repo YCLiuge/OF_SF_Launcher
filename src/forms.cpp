@@ -193,7 +193,6 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             SendDlgItemMessageW(window, ID_CLIENT_CHANNEL, CB_SETCURSEL,
                                 client->channel == L"bilibili" ? 2 : !client->kit.empty() || client->channel == L"taptap" ? 1 : 0, 0);
             if (form->mod) {
-                form->modStatus = InspectOverFieldMod(*client);
                 CheckDlgButton(window, ID_OVERFIELD_MOD, form->modStatus.core == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
                 CheckDlgButton(window, ID_PRIVATE_SERVER_MOD, form->modStatus.privateServer == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
                 RefreshModControls(window, *form);
@@ -388,8 +387,10 @@ INT_PTR CALLBACK LoginDialog(HWND window, UINT message, WPARAM wparam, LPARAM lp
 }
 }
 
-bool ConfigureClient(HWND owner, Instance& client, bool editConnection, std::optional<ModChange>* mod) {
+bool ConfigureClient(HWND owner, Instance& client, bool editConnection, std::optional<ModChange>* mod,
+                     const fs::path& stateFolder) {
     ClientForm form{client, editConnection, editConnection, mod};
+    if (mod) form.modStatus = InspectOverFieldMod(client, stateFolder);
     return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_CLIENT), owner, ClientDialog,
                            reinterpret_cast<LPARAM>(&form)) == IDOK;
 }

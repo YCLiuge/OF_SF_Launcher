@@ -104,6 +104,7 @@ JsonObject SaveRequest(const Realm& realm, const wchar_t* path, const JsonObject
     RealmAccount client(realm);
     if (!body && std::wstring_view(path) == L"/local/v1/region") return client.region;
     auto reply = client.Send(path, body);
+    if (reply.status == 413) SetText(reply.body, L"error", L"body_too_large");
     if ((reply.status < 200 || reply.status >= 300) &&
         Text(reply.body, L"error").empty() && Text(reply.body, L"code").empty()) {
         throw Error(L"区服存档接口返回 HTTP " + std::to_wstring(reply.status) + L"。");

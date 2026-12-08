@@ -5,6 +5,7 @@
 namespace of {
 fs::path FindStockClientKit(const fs::path& directory);
 fs::path StockClientRuntime(const fs::path& kit);
+fs::path PreparedStockDirectory(const Instance& stock, const fs::path& state);
 bool HasStockRoute(const Instance& client);
 void CheckStockRuntime(const Instance& client);
 Instance PrepareStockClient(const Instance& stock, const fs::path& state, const ProgressSink& progress);

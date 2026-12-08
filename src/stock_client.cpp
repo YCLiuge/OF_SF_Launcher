@@ -4,6 +4,7 @@
 
 #include <array>
 #include <bcrypt.h>
+#include <fstream>
 #include <memory>
 
 namespace of {
@@ -24,11 +25,35 @@ void CheckStockLoader(const fs::path& root) {
         RequireComponent(root / name);
 }
 
+void RefreshRouteModule(const fs::path& source, const fs::path& installed) {
+    RequireComponent(source);
+    const auto size = fs::file_size(source);
+    if (!size || size > 128 * 1024) throw Error(L"发行包内的区服组件大小无效。");
+    std::string latest(static_cast<size_t>(size), '\0');
+    std::ifstream module(source, std::ios::binary);
+    if (!module.read(latest.data(), latest.size())) throw Error(L"无法读取区服组件。");
+    std::error_code error;
+    if (fs::file_size(installed, error) == size) {
+        std::string current(latest.size(), '\0');
+        std::ifstream cached(installed, std::ios::binary);
+        if (cached.read(current.data(), current.size()) && current == latest) return;
+    }
+    WriteAtomically(installed, latest);
+}
+
 fs::path CacheRoot(const fs::path& game, const fs::path& state) {
     if (SameVolume(game, state)) return state / L"stock-clients";
     const auto launcher = ExecutableFolder();
     if (SameVolume(game, launcher)) return launcher / L".of-launcher-clients";
     return game.parent_path().parent_path() / L".of-launcher-clients";
+}
+
+bool CacheBelongsTo(const fs::path& home, const Instance& stock) {
+    try {
+        const auto owner = ReadObject(home / L"client-config.json", 16 * 1024);
+        return Text(owner, L"instance") == stock.id && SameClientEntry(Text(owner, L"source"), stock.exe);
+    } catch (const winrt::hresult_error&) { return false; }
+      catch (const std::exception&) { return false; }
 }
 
 struct TemporaryDirectory {
@@ -174,6 +199,15 @@ void CheckStockRuntime(const Instance& client) {
     RequireComponent(client.runtime / L"dotnet.exe");
 }
 
+fs::path PreparedStockDirectory(const Instance& stock, const fs::path& state) {
+    if (state.empty() || stock.kit.empty()) return {};
+    const auto home = CacheRoot(stock.exe, state) / stock.id;
+    std::error_code error;
+    if (!fs::is_regular_file(home / L".stock-ready", error) ||
+        !fs::is_regular_file(home / L"Client/launcher.exe", error) || !CacheBelongsTo(home, stock)) return {};
+    return home / L"Client";
+}
+
 Instance PrepareStockClient(const Instance& stock, const fs::path& state, const ProgressSink& progress) {
     ReportStage(progress, LaunchStage::PrepareClient);
     const auto root = CacheRoot(stock.exe, state);
@@ -190,15 +224,20 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
 
     const auto home = root / stock.id;
     const auto files = StockFiles(stock.kit);
-    if (!fs::exists(home)) {
+    if (fs::exists(home)) {
+        if (!CacheBelongsTo(home, stock)) throw Error(L"联机缓存的来源与当前游戏不匹配，请重新添加原版游戏。");
+    } else {
         CheckStockLoader(files / L"loader");
         RequireComponent(files / L"loader" / generatorFolder / L"Cpp2IL/Cpp2IL.exe");
         StageFiles(stock.exe, home, files / L"loader", stock.id);
     }
+    auto route = ExecutableFolder() / L"stock-client/loader" / routeModule;
+    if (!fs::is_regular_file(route, error)) route = files / L"loader" / routeModule;
+    RefreshRouteModule(route, home / L"Client" / routeModule);
     auto player = AddExe(home / L"Client/launcher.exe");
     player.kit = stock.kit;
     player.runtime = stock.runtime.empty() ? StockClientRuntime(stock.kit) : stock.runtime;
-    if (ApplyClientDefaults(player, stock.kit) != ClientSetup::Ready)
+    if (ApplyClientDefaults(player, stock.kit, false) != ClientSetup::Ready)
         throw Error(L"准备完成的客户端缺少联机配置。");
     player.portMode = stock.portMode == PortMode::Fixed ? PortMode::Fixed : PortMode::Package;
     player.dispatchPort = stock.dispatchPort;

@@ -35,10 +35,10 @@ const Instance* PreviousSelection(const fs::path& path, const std::vector<Instan
     return match;
 }
 
-std::optional<Instance> Prepare(HWND owner, Instance client, const std::vector<Instance>& saved, const fs::path& stateFolder) {
+std::optional<Instance> Prepare(HWND owner, Instance client, bool preferInstalled = true) {
     const auto folder = ExecutableFolder();
     for (;;) {
-        switch (ApplyClientDefaults(client, folder, saved, stateFolder)) {
+        switch (ApplyClientDefaults(client, folder, preferInstalled)) {
         case ClientSetup::Ready:
             ValidateOnlineLaunch(client);
             return client;
@@ -67,18 +67,18 @@ std::optional<Instance> Prepare(HWND owner, Instance client, const std::vector<I
 }
 
 std::optional<Instance> SelectOnlineClient(HWND owner, const std::vector<Instance>& saved,
-                                          const fs::path& stateFolder, const Instance* existing) {
-    if (existing) return Prepare(owner, *existing, saved, stateFolder);
-    const auto path = Pick(owner, L"选择游戏 EXE 或启动配置", L"*.exe;*.json");
+                                          const Instance* existing) {
+    if (existing) return Prepare(owner, *existing);
+    const auto path = Pick(owner, L"选择原版 launcher.exe 或联机分支入口", L"*.exe;*.json");
     if (path.empty()) return {};
-    if (const auto prior = PreviousSelection(path, saved)) return Prepare(owner, *prior, saved, stateFolder);
-    return Prepare(owner, ImportClient(path), saved, stateFolder);
+    if (const auto prior = PreviousSelection(path, saved)) return Prepare(owner, *prior);
+    return Prepare(owner, ImportClient(path));
 }
 
 std::optional<Instance> ChoosePlayerLink(HWND owner, const Instance& selected) {
     const auto path = Pick(owner, L"关联玩家包的 player-settings.json 或 Client 下的 launcher.exe", L"*.json;*.exe");
     if (path.empty()) return {};
-    auto player = Prepare(owner, ImportClient(path), {}, {});
+    auto player = Prepare(owner, ImportClient(path), false);
     if (!player) return {};
     if (player->mode != L"ofsf" || player->kit.empty())
         throw Error(L"请选择已配置联机的玩家包里的 player-settings.json 或 Client 下的 launcher.exe。");

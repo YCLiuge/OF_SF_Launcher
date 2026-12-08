@@ -25,12 +25,22 @@ def verify_save_roundtrip(exe, temporary, invite, internal_http_port, gateway_ki
     archive = root / "个人存档.zip"
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as out:
         out.write(source, "导出结果/snapshot.json")
+    large = root / "大型个人存档.zip"
+    posters = [{"poster_id": 10010, "instance_id": i, "star": 1} for i in range(1, 6001)]
+    frames = [{"ok": True, "decoded": {"status": 1, "posters": posters}}]
+    big_snapshot = {**snapshot, "decoded": {**snapshot["decoded"],
+                                          "posters": {"name": "GetPosterRsp", "frames": frames}},
+                    "unimported_export_metadata": " " * (17 * 1024 * 1024)}
+    with ZipFile(large, "w", compression=ZIP_DEFLATED) as out:
+        out.writestr("导出结果/snapshot.json", json.dumps(big_snapshot), compress_type=ZIP_DEFLATED)
     config, output = root / "input.json", root / "result.json"
-    for path in [source, archive, root]:
+    for path in [source, archive, root, large]:
         config.write_text(json.dumps({"realm": invite, "kit": str(gateway_kit), "source": str(path)}), encoding="utf-8")
         call = subprocess.run([str(exe), "--test-save", str(config), str(output)], timeout=90)
         received = json.loads(output.read_text(encoding="utf-8"))
         assert call.returncode == 0 and received["ok"], received
         assert received["applied"] == {"uid": 9078321, "nickname": "原存档角色"}, received
         assert received["restored"]["nickname"] == "当前角色" and received["restored"]["uid"] != 9078321, received
+        if path == large:
+            assert received["counts"]["装备"] == len(posters), received
     return True

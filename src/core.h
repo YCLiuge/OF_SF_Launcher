@@ -84,8 +84,7 @@ fs::path PlayerPackageHint(const fs::path& directory);
 std::vector<Instance> DiscoverClients(const fs::path& launcherFolder, const fs::path& stateFolder,
                                       bool includeInstalled = true);
 void LinkPlayerClient(Instance& original, const Instance& prepared);
-ClientSetup ApplyClientDefaults(Instance& client, const fs::path& launcherFolder,
-                               const std::vector<Instance>& known = {}, const fs::path& stateFolder = {});
+ClientSetup ApplyClientDefaults(Instance& client, const fs::path& launcherFolder, bool preferInstalled = true);
 std::vector<std::wstring> SplitArguments(const std::wstring& line);
 std::wstring JoinArguments(const std::vector<std::wstring>& arguments);
 Environment InheritedEnvironment(std::wstring_view excludePrefix);

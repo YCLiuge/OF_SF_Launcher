@@ -231,15 +231,25 @@ def loopback_ports():
         return left.getsockname()[1], right.getsockname()[1]
 
 
-def gateway_fixture(kit, temporary, script=None):
-    fixture = temporary / "魔改分支 空格"
+def fixture_resources(fixture):
     installed = fixture / "launcher_Data" / "StreamingAssets" / "yoo" / "DefaultPackage"
     installed.mkdir(parents=True)
-    (fixture / "version").write_text("community-test", encoding="ascii")
-    (installed / "PackageManifest_DefaultPackage.version").write_text("custom", encoding="ascii")
+    (fixture / "version").write_text("community-test", encoding="utf-8-sig")
+    (installed / "PackageManifest_DefaultPackage.version").write_text("custom", encoding="utf-8-sig")
+    active = fixture / "launcher_Data/yoo/DefaultPackage/ManifestFiles"
+    active.mkdir(parents=True)
+    (active / "PackageManifest_DefaultPackage.version").write_text("interrupted", encoding="ascii")
+    (active / "PackageManifest_DefaultPackage_interrupted.bytes").write_bytes(b"partial cache")
     changed = b"different bytes installed by the community author"
     (installed / "PackageManifest_DefaultPackage_custom.bytes").write_bytes(changed)
+    (installed / "PackageManifest_DefaultPackage_custom.hash").write_bytes(b"custom-hash")
     (installed / "custom.bundle").write_bytes(changed)
+    return changed
+
+
+def gateway_fixture(kit, temporary, script=None):
+    fixture = temporary / "魔改分支 空格"
+    changed = fixture_resources(fixture)
     dispatch, game = loopback_ports()
     origin = f"http://127.0.0.1:{dispatch}"
     environment = {name: value for name, value in os.environ.items() if not name.upper().startswith("OF_")}
@@ -279,6 +289,9 @@ def gateway_fixture(kit, temporary, script=None):
                 with urlopen(Request(routes + "region_info", data=b"{}"), timeout=3) as reply:
                     region = json.load(reply)
                     assert region["gate_tcp_ip"] == "127.0.0.1" and region["gate_tcp_port"] == game, region
+                    assert region["currentVersion"] == update["currentVersion"], region
+            with urlopen(origin + "/Resources/community-test/PackageManifest_DefaultPackage.version", timeout=3) as reply:
+                assert reply.read() == b"custom"
             for leaf in ("PackageManifest_DefaultPackage_custom.bytes", "custom.bundle"):
                 with urlopen(origin + "/Resources/community-test/" + leaf, timeout=3) as reply:
                     assert reply.read() == changed
@@ -294,7 +307,7 @@ def online_fixture(exe, kit, temporary, openssl):
     launcher.mkdir()
     binary = launcher / "Launcher.exe"
     shutil.copyfile(exe, binary)
-    fixture = temporary / "魔改分支 空格"
+    fixture = temporary / "登录测试 魔改分支"
     fixture.mkdir()
     shutil.copyfile(exe, fixture / "community.exe")
     dispatch, game = loopback_ports()
@@ -319,6 +332,14 @@ def online_fixture(exe, kit, temporary, openssl):
                 assert_progress(blocked, 5, [1, 2, 3], False)
                 assert server.launch_requests == 0 and not receipt.exists()
 
+            incomplete, _ = run(binary, temporary / "online.json", "--test-online", config)
+            assert not incomplete["ok"] and "资源清单" in incomplete["error"], incomplete
+            assert_progress(incomplete, 5, [1, 2, 3], False)
+            assert server.launch_requests == 0 and not receipt.exists()
+            with socket.socket() as probe:
+                assert probe.connect_ex(("127.0.0.1", dispatch)) != 0
+            fixture_resources(fixture)
+
             entry = Path(settings["entry"])
             for compatibility_host in (False, True):
                 if compatibility_host:
@@ -341,7 +362,7 @@ def online_fixture(exe, kit, temporary, openssl):
                     assert str(actual_entry).isascii(), data
                 else:
                     assert actual_entry == entry, data
-                assert len(server.account_requests) == 3 + compatibility_host
+                assert len(server.account_requests) == 4 + compatibility_host
                 assert server.launch_requests == 1 + compatibility_host
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:

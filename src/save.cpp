@@ -8,7 +8,6 @@
 
 namespace of {
 namespace {
-constexpr DWORD bodyLimit = 2 * 1024 * 1024;
 constexpr UINT saveReady = WM_APP + 83;
 
 fs::path ProjectionKit(const fs::path& directory) {
@@ -24,7 +23,7 @@ fs::path ProjectionKit(const fs::path& directory) {
 JsonObject ProjectSave(const fs::path& kit, const fs::path& source) {
     // The projection leaves no temporary save on disk. The account ticket stays in this process.
     const auto name = L"Local\\OFLauncher-Save-" + NewId();
-    const DWORD capacity = bodyLimit + sizeof(DWORD);
+    const DWORD capacity = MaxSavePreview + sizeof(DWORD);
     winrt::handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, capacity, name.c_str()));
     if (!mapping) throw Error(L"无法分配备份读取缓冲区。");
     std::unique_ptr<void, decltype(&UnmapViewOfFile)> memory(
@@ -34,7 +33,7 @@ JsonObject ProjectSave(const fs::path& kit, const fs::path& source) {
     auto process = StartProcess(kit / L"runtime-win64" / L"python.exe", kit,
         {L"-I", L"-B", L"-c", EmbeddedText(IDR_PROJECT_SAVE), kit.native(), source.native(),
          name, std::to_wstring(capacity)}, &environment, CREATE_NO_WINDOW);
-    const auto wait = WaitForSingleObject(process.handle.get(), 60000);
+    const auto wait = WaitForSingleObject(process.handle.get(), 120000);
     if (wait != WAIT_OBJECT_0) {
         TerminateProcess(process.handle.get(), 1);
         throw Error(L"读取备份超时。");
@@ -43,7 +42,7 @@ JsonObject ProjectSave(const fs::path& kit, const fs::path& source) {
     const auto bytes = static_cast<const char*>(memory.get());
     DWORD size = 0;
     memcpy(&size, bytes, sizeof(size));
-    if (!GetExitCodeProcess(process.handle.get(), &code) || code || !size || size > bodyLimit) {
+    if (!GetExitCodeProcess(process.handle.get(), &code) || code || !size || size > MaxSavePreview) {
         throw Error(L"个人备份读取失败，请检查备份文件和客户端兼容工具。");
     }
     auto result = JsonObject::Parse(winrt::to_hstring(std::string_view(bytes + sizeof(size), size)));
@@ -61,14 +60,12 @@ std::wstring ImportError(const std::wstring& code) {
     if (code == L"import_uid_unavailable" || code == L"import_nickname_unavailable") return L"备份中的身份已被占用，请重新预览并选择本服身份。";
     if (code == L"invalid_nickname") return L"请换一个符合区服规则的昵称。";
     if (code == L"invalid_import_data") return L"区服无法识别这份进度，请检查备份的格式与版本。";
+    if (code == L"body_too_large") return L"存档超过了当前区服允许的导入大小。";
     return L"区服未完成存档操作（" + code.substr(0, 80) + L"）。";
 }
 
 JsonObject SendSave(const Realm& realm, const std::wstring& ticket, int action, const JsonObject& body) {
     SetText(body, L"import_ticket", ticket);
-    if (action == IDS_PREVIEW && winrt::to_string(body.Stringify()).size() > bodyLimit) {
-        throw Error(L"可迁移进度超过区服的 2 MiB 上限。");
-    }
     const auto path = action == IDS_PREVIEW ? L"/local/v1/accounts/import-preview" :
                       action == IDS_APPLY ? L"/local/v1/accounts/import-apply" : L"/local/v1/accounts/import-undo";
     auto reply = SaveRequest(realm, path, body);

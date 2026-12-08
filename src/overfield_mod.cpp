@@ -1,4 +1,5 @@
 #include "overfield_mod.h"
+#include "stock_client.h"
 #include "resource.h"
 
 #include <initguid.h>
@@ -219,12 +220,13 @@ ModFiles SelectModFiles(const std::vector<fs::path>& paths) {
     return files;
 }
 
-ModStatus InspectOverFieldMod(const Instance& client) {
+ModStatus InspectOverFieldMod(const Instance& client, const fs::path& state) {
+    auto game = client.exe.parent_path();
     if (IsStockClient(client)) {
-        return client.kit.empty() ? ModStatus{} : ModStatus{ModState::Available, ModState::Available};
-    }
-    if (!LoaderAvailable(client)) return {};
-    const auto game = client.exe.parent_path();
+        if (client.kit.empty()) return {};
+        game = PreparedStockDirectory(client, state);
+        if (game.empty()) return {ModState::Available, ModState::Available};
+    } else if (!LoaderAvailable(client)) return {};
     return {InspectSlot(game, coreMod), InspectSlot(game, redirectMod)};
 }
 

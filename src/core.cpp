@@ -1,5 +1,6 @@
 #include "core.h"
 #include "stock_client.h"
+#include <array>
 #include "host.h"
 
 #include <shlobj.h>
@@ -381,6 +382,15 @@ static std::wstring PlayerChannel(const fs::path& directory) {
     return {};
 }
 
+static bool IsPlayerPackage(const fs::path& entry) {
+    if (_wcsicmp(entry.filename().c_str(), L"launcher.exe") != 0) return false;
+    const auto directory = entry.parent_path();
+    const auto root = directory.parent_path();
+    return ClientFile(directory / L".of-private-client.json") ||
+        (_wcsicmp(directory.filename().c_str(), L"Client") == 0 &&
+         (ClientFile(root / L"player-settings.json") || ClientFile(root / L"client-config.json")));
+}
+
 static ClientSetup PrepareClient(Instance& client, const fs::path& launcherFolder) {
     // An explicit native profile may use a modified client with the original filename and build stamp.
     if (client.mode == L"ofsf" && client.channel.empty() && client.kit.empty()) return ClientSetup::Ready;
@@ -388,8 +398,7 @@ static ClientSetup PrepareClient(Instance& client, const fs::path& launcherFolde
     const bool launcher = _wcsicmp(client.exe.filename().c_str(), L"launcher.exe") == 0;
     const bool playerLayout = launcher && _wcsicmp(directory.filename().c_str(), L"Client") == 0;
     const auto home = playerLayout ? directory.parent_path() : directory;
-    const bool playerPackage = launcher && (ClientFile(directory / L".of-private-client.json") ||
-        (playerLayout && (ClientFile(home / L"player-settings.json") || ClientFile(home / L"client-config.json"))));
+    const bool playerPackage = IsPlayerPackage(client.exe);
     if (launcher && client.channel.empty()) client.channel = PlayerChannel(directory);
     if ((client.channel == L"taptap" || client.channel == L"bilibili") && client.name == client.exe.stem().wstring()) {
         client.name = client.channel == L"taptap" ? L"开放空间 · TapTap" : L"开放空间 · 哔哩哔哩";
@@ -446,23 +455,29 @@ bool SameClientEntry(const fs::path& a, const fs::path& b) {
 
 enum class Match { Unspecified, Confirmed, Conflict };
 
+static auto PlayerRecords(const fs::path& entry) {
+    const auto directory = entry.parent_path();
+    const auto home = _wcsicmp(directory.filename().c_str(), L"Client") == 0 ? directory.parent_path() : directory;
+    return std::array{directory / L".of-private-client.json", home / L"client-config.json", home / L"player-settings.json"};
+}
+
+static fs::path ReadPlayerSource(const fs::path& path) {
+    if (!ClientFile(path)) return {};
+    fs::path source = Text(ReadObject(path, 64 * 1024), L"source");
+    if (!source.empty() && _wcsicmp(source.filename().c_str(), L"launcher.exe") != 0) source /= L"launcher.exe";
+    return source;
+}
+
 static Match PlayerSource(const Instance& player, const fs::path& source) {
     bool confirmed = false;
     if (!player.sourceExe.empty()) {
         if (!SameClientEntry(source, player.sourceExe)) return Match::Conflict;
         confirmed = true;
     }
-    const auto directory = player.exe.parent_path();
-    const bool inPlayerFolder = _wcsicmp(directory.filename().c_str(), L"Client") == 0;
-    const auto home = inPlayerFolder ? directory.parent_path() : directory;
-    for (const auto& path : {directory / L".of-private-client.json",
-                             home / L"client-config.json", home / L"player-settings.json"}) {
-        if (!ClientFile(path)) continue;
-        const auto recorded = fs::path(Text(ReadObject(path), L"source"));
+    for (const auto& path : PlayerRecords(player.exe)) {
+        const auto recorded = ReadPlayerSource(path);
         if (recorded.empty()) continue;
-        const auto entry = _wcsicmp(recorded.filename().c_str(), L"launcher.exe") == 0 ?
-                           recorded : recorded / L"launcher.exe";
-        if (!SameClientEntry(source, entry)) return Match::Conflict;
+        if (!SameClientEntry(source, recorded)) return Match::Conflict;
         confirmed = true;
     }
     return confirmed ? Match::Confirmed : Match::Unspecified;
@@ -491,24 +506,36 @@ void LinkPlayerClient(Instance& original, const Instance& prepared) {
     BindPlayer(original, prepared);
 }
 
-static std::optional<Instance> MatchingPlayer(Instance candidate, const Instance& original, const fs::path& folder) {
+static fs::path InstalledSource(const Instance& player) {
+    if (player.sourceExe.empty() && !IsPlayerPackage(player.exe)) return {};
     try {
-        if ((!candidate.channel.empty() && candidate.channel != original.channel) ||
-            _wcsicmp(candidate.exe.filename().c_str(), L"launcher.exe") != 0 ||
-            !ClientFile(candidate.exe) || SameClientEntry(candidate.exe, original.exe) ||
-            PlayerSource(candidate, original.exe) != Match::Confirmed) return {};
-        if (PrepareClient(candidate, folder) != ClientSetup::Ready || candidate.kit.empty() ||
-            candidate.channel != original.channel) return {};
-        return candidate;
+        auto source = player.sourceExe;
+        for (const auto& path : PlayerRecords(player.exe)) {
+            const auto recorded = ReadPlayerSource(path);
+            if (recorded.empty()) continue;
+            if (!source.empty() && !SameClientEntry(source, recorded)) return {};
+            source = recorded;
+        }
+        if (!source.is_absolute() || !ClientFile(source) || IsPlayerPackage(source) ||
+            SameClientEntry(source, player.exe) || _wcsicmp(source.filename().c_str(), L"launcher.exe") != 0) return {};
+        const auto channel = PlayerChannel(source.parent_path());
+        if (channel.empty() || (!player.channel.empty() && player.channel != channel)) return {};
+        return source;
     } catch (const winrt::hresult_error&) { return {}; }
-      catch (const std::exception&) { return {}; }  // Unusable optional metadata leaves the selected EXE intact.
+      catch (const std::exception&) { return {}; }
 }
 
-static std::optional<Instance> PlayerIn(const fs::path& home, const Instance& original, const fs::path& folder) {
-    if (!home.is_absolute()) return {};
-    const auto entry = home / L"Client" / L"launcher.exe";
-    if (!ClientFile(entry)) return {};
-    return MatchingPlayer(AddExe(entry), original, folder);
+static void UseInstalledSource(Instance& client, fs::path source, fs::path kit) {
+    client.exe = std::move(source);
+    client.sourceExe.clear();
+    client.cwd = client.exe.parent_path();
+    client.mode = L"exe";
+    client.kit = std::move(kit);
+    client.runtime.clear();
+    if (client.portMode != PortMode::Fixed) {
+        client.dispatchPort = client.gamePort = 0;
+        client.portMode = PortMode::Unspecified;
+    }
 }
 
 fs::path PlayerPackageHint(const fs::path& directory) {
@@ -522,55 +549,19 @@ fs::path PlayerPackageHint(const fs::path& directory) {
       catch (const std::exception&) { return {}; }
 }
 
-ClientSetup ApplyClientDefaults(Instance& client, const fs::path& launcherFolder,
-                                const std::vector<Instance>& known, const fs::path& stateFolder) {
-    if (!client.sourceExe.empty() && !client.kit.empty() && !ClientFile(client.exe)) {
-        // The linked player package was moved. Keep the logical game and its trust settings.
-        client.exe = std::move(client.sourceExe);
-        client.sourceExe.clear();
-        client.cwd = client.exe.parent_path();
-        client.mode = L"exe";
-        client.kit.clear();
-        client.runtime.clear();
-        client.dispatchPort = client.gamePort = 0;
-        client.portMode = PortMode::Unspecified;
+ClientSetup ApplyClientDefaults(Instance& client, const fs::path& launcherFolder, bool preferInstalled) {
+    if (preferInstalled && (!client.sourceExe.empty() || IsPlayerPackage(client.exe))) {
+        auto source = InstalledSource(client);
+        if (!source.empty()) {
+            auto kit = FindStockClientKit(launcherFolder);
+            if (kit.empty()) kit = FindStockClientKit(client.kit);
+            if (!kit.empty() || !ClientFile(client.exe))
+                UseInstalledSource(client, std::move(source), std::move(kit));
+        }
     }
     const auto setup = PrepareClient(client, launcherFolder);
     if (setup != ClientSetup::NeedsPlayerClient || !IsStockClient(client)) return setup;
 
-    std::optional<Instance> match;
-    const auto accumulate = [&](std::optional<Instance> candidate) {
-        if (!candidate) return true;
-        if (!match) match = std::move(candidate);
-        else if (!SameClientEntry(match->exe, candidate->exe) || match->kit != candidate->kit ||
-                 match->dispatchPort != candidate->dispatchPort || match->gamePort != candidate->gamePort ||
-                 match->runtime != candidate->runtime) return false;
-        return true;
-    };
-    for (const auto& saved : known) {
-        if (SameClientEntry(saved.sourceExe, client.exe) && !accumulate(MatchingPlayer(saved, client, launcherFolder)))
-            return setup;
-    }
-    if (!match) {
-        // Optional installation/user hint. It names a package, never a server or credential.
-        for (const auto& directory : {stateFolder, launcherFolder}) {
-            match = PlayerIn(PlayerPackageHint(directory), client, launcherFolder);
-            if (match) break;
-        }
-    }
-    if (!match) {
-        for (const auto& saved : known) {
-            if (!saved.kit.empty() && !accumulate(MatchingPlayer(saved, client, launcherFolder))) return setup;
-        }
-        const auto directory = client.exe.parent_path();
-        for (const auto& home : {directory, directory.parent_path(), launcherFolder}) {
-            if (!accumulate(PlayerIn(home, client, launcherFolder))) return setup;
-        }
-    }
-    if (match) {
-        BindPlayer(client, *match);
-        return ClientSetup::Ready;
-    }
     auto kit = FindStockClientKit(client.kit);
     if (kit.empty()) kit = FindStockClientKit(launcherFolder);
     client.kit = std::move(kit);
