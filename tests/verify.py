@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+import ctypes
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -12,6 +13,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+from tempfile import TemporaryDirectory
 import threading
 import time
 import uuid
@@ -60,7 +62,7 @@ def invite_fixture(exe, temporary):
         assert result["ok"] and result["origin"] == expected and not result["pin"], result
 
 
-def client_path_fixture(exe, temporary):
+def client_path_fixture(exe, temporary, cross_volume=False):
     report = temporary / "client-path.json"
     profile = str(uuid.UUID(int=42))
     short = temporary / "stock" / profile / "Client"
@@ -85,13 +87,63 @@ def client_path_fixture(exe, temporary):
     assert str(original).isascii() and len(str(deep / hash_file)) >= 260, original
     custom, _ = run(exe, report, "--test-client-path", original, temporary)
     assert custom["ok"] and Path(custom["entry"]) == original, custom
-    path, _ = run(exe, report, "--test-client-path", original, temporary, "stock")
+    path, _ = run(exe, report, "--test-client-path", original, temporary, "stock", profile)
     assert path["ok"], path
     alias = Path(path["entry"])
     assert alias != original and alias.samefile(original), path
     assert Path(path["workingDirectory"]) == alias.parent, path
     manifest = alias.parent / hash_file
     assert len(str(manifest)) < 260 and manifest.read_bytes() == payload, manifest
+    repeated, _ = run(exe, report, "--test-client-path", original, temporary, "stock", profile)
+    assert Path(repeated["entry"]) == alias, repeated
+    relocated = temporary / (("玩家目录" * 17) + "新位置") / "Client" / "launcher.exe"
+    relocated.parent.mkdir(parents=True)
+    relocated.touch()
+    updated, _ = run(exe, report, "--test-client-path", relocated, temporary, "stock", profile)
+    new_entry = Path(updated["entry"])
+    assert updated["ok"] and new_entry != alias and new_entry.samefile(relocated) and alias.samefile(original), updated
+
+    if not cross_volume:
+        return
+    with TemporaryDirectory(prefix="of-path-") as scratch:
+        state = Path(scratch)
+        assert state.drive.casefold() != temporary.drive.casefold() and str(state).isascii(), state
+        portable = temporary / "portable"
+        portable.mkdir()
+        runner = portable / exe.name
+        shutil.copyfile(exe, runner)
+        cross = temporary / ("中文游戏" * 18) / "Client"
+        cross.mkdir(parents=True)
+        entry = cross / "launcher.exe"
+        entry.touch()
+        long_name = "\\\\?\\" + str(cross / hash_file)
+        source = Path(long_name)
+        source.parent.mkdir(parents=True)
+        source.write_bytes(payload)
+        short_name = ctypes.create_unicode_buffer(260)
+        length = ctypes.windll.kernel32.GetShortPathNameW(str(entry), short_name, len(short_name))
+        if 0 < length < len(short_name) and short_name.value.isascii() and len(str(Path(short_name.value).parent / hash_file)) < 260:
+            return  # The fallback is only needed when Windows cannot supply a short name.
+        result, _ = run(runner, report, "--test-client-path", entry, state, "stock")
+        assert result["ok"], result
+        short_entry = Path(result["entry"])
+        if short_entry.drive.casefold() == state.drive.casefold():
+            assert short_entry.parents[2].samefile(state), result
+        else:
+            assert short_entry.parents[2].samefile(portable), result
+            assert not list(state.glob(".of-client-*")), "failed junction attempt left an alias behind"
+        assert short_entry.samefile(entry), result
+        assert Path(result["workingDirectory"]) == short_entry.parent, result
+        manifest = short_entry.parent / hash_file
+        assert len(str(manifest)) < 260 and manifest.read_bytes() == payload, manifest
+
+        (cross / "game-work").mkdir()
+        config = cross / "of-launch.json"
+        config.write_text(json.dumps({"schemaVersion": 1, "entry": entry.name, "workingDirectory": "game-work"}), encoding="utf-8")
+        result, _ = run(runner, report, "--test-client-path", config, state, "stock")
+        assert result["ok"], result
+        workdir = Path(result["workingDirectory"])
+        assert workdir == Path(result["entry"]).parent / "game-work" and workdir.samefile(cross / "game-work"), result
 
 
 def launch_fixture(exe, temporary, runs):
@@ -254,8 +306,10 @@ def network_fixture(exe, temporary, openssl):
                     result, _ = run(exe, report, "--test-account", f"[{wrong}]({wrong})", "-")
                     assert not result["ok"] and len(server.account_requests) == count, result
                     # A rejected certificate must stop the progress bar before credentials or a game ticket are sent.
+                    entry = temporary / "client-for-certificate-rejection.exe"
+                    entry.touch()
                     config = temporary / "failed-connection.json"
-                    config.write_text(json.dumps({"entry": str(exe), "kit": "", "dispatch": 18881, "game": 11033,
+                    config.write_text(json.dumps({"entry": str(entry), "kit": "", "dispatch": 18881, "game": 11033,
                         "realm": initial + "#ofsf=" + "0" * 64, "arguments": []}), encoding="utf-8")
                     failed, _ = run(exe, report, "--test-online", config)
                     assert not failed["ok"], failed
@@ -603,6 +657,7 @@ def main():
     parser.add_argument("--host-kit", type=Path, help="Extracted Rust native server release or built OF_SF_Rebuild source tree")
     parser.add_argument("--pg-bin", type=Path, help="PostgreSQL bin directory with initdb and pg_ctl for the disposable host test")
     parser.add_argument("--protocol-kit", type=Path, help="Original OF_SF/OverField-Server checkout with tests/test_game_realm.py")
+    parser.add_argument("--cross-volume", action="store_true", help="check NTFS junctions on a second local volume")
     parser.add_argument("--runs", type=int, default=15)
     args = parser.parse_args()
     if not 2 <= args.runs <= 100:
@@ -615,7 +670,7 @@ def main():
     temporary.mkdir()
     try:
         invite_fixture(exe, temporary)
-        client_path_fixture(exe, temporary)
+        client_path_fixture(exe, temporary, args.cross_volume)
         launches = launch_fixture(exe, temporary, args.runs)
         ui = []
         ui_initialization = []

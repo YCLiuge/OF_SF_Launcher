@@ -185,10 +185,17 @@ int Run(const std::vector<std::wstring>& options) {
             result.SetNamedValue(L"created", JsonValue::CreateBooleanValue(EnsureBilibiliProxy(client)));
             const auto proxy = client.exe.parent_path() / L"winmm.dll";
             result.SetNamedValue(L"winmm", JsonValue::CreateBooleanValue(fs::is_regular_file(proxy)));
-        } else if (options[0] == L"--test-client-path" && (options.size() == 4 || options.size() == 5)) {
-            const bool stock = options.size() == 5 && options[3] == L"stock";
-            if (options.size() == 5 && !stock) return 2;
-            const auto client = PrepareClientPath(AddExe(fs::absolute(options[1])), fs::absolute(options[2]), stock);
+        } else if (options[0] == L"--test-client-path" && options.size() >= 4 && options.size() <= 6) {
+            const bool stock = options.size() >= 5 && options[3] == L"stock";
+            if (options.size() >= 5 && !stock) return 2;
+            auto instance = ImportClient(fs::absolute(options[1]));
+            if (options.size() == 6) {
+                GUID id{};
+                if (options[4].size() != 36 || FAILED(CLSIDFromString((L"{" + options[4] + L"}").c_str(), &id)))
+                    return 2;
+                instance.id = options[4];
+            }
+            const auto client = PrepareClientPath(std::move(instance), fs::absolute(options[2]), stock);
             SetText(result, L"entry", client.exe.native());
             SetText(result, L"workingDirectory", client.cwd.native());
         } else if (options[0] == L"--test-gateway-ports" && options.size() == 4) {

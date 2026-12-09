@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import time
 import tomllib
 from urllib.parse import urlsplit
@@ -47,14 +48,14 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def prepare_fixture(root, kit, protocol):
+def prepare_fixture(root, kit, protocol, cache_root):
     source = root / "stock"
     source.mkdir()
     entry = source / "launcher.exe"
     entry.write_bytes(b"Fixture source entry")
     (source / "version").write_text(BUILD, encoding="ascii")
 
-    cache = root / "stock-clients" / STOCK_ID
+    cache = cache_root / STOCK_ID
     client = cache / "Client"
     runtime = kit / "runtime-win64"
     shutil.copytree(runtime, client)
@@ -99,7 +100,7 @@ def game(mode, protocol, certificate, receipt):
     port = int(os.environ["OF_LOCAL_GAME_PORT"])
     routes = []
     result = {"dispatch": urlsplit(origin).port, "game": port, "routes": routes,
-              "hideGuides": os.getenv("OF_SF_HIDE_GUIDES") == "1"}
+              "hideGuides": os.getenv("OF_SF_HIDE_GUIDES") == "1", "workingDirectory": os.getcwd()}
     if mode in ("partial", "both"):
         config = post(origin + "/dispatch/client_hot_update", {})
         assert config["status"]
@@ -146,18 +147,22 @@ def assert_released(ports):
             time.sleep(0.02)
 
 
-def exercise(exe, kit, host_kit, protocol, root):
-    entry, client = prepare_fixture(root, kit, protocol)
+def exercise(exe, kit, host_kit, protocol, root, state=None, host_launcher=None):
+    cross_volume = state is not None
+    state = state or root
+    cache_root = exe.parent / ".of-launcher-clients" if cross_volume else root / "stock-clients"
+    entry, client = prepare_fixture(root, kit, protocol, cache_root)
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith(("OFSF_", "OF_", "PG"))}
     env.update(OF_ACCOUNT_REGISTRATION="open", OFSF_REQUIRE_ACCOUNT_CHALLENGE="0")
     world = root / "world"
     host_port = free_port()
 
     def command(option, name, data, timeout):
-        request = root / (name + "-input.json")
+        request = state / (name + "-input.json")
         receipt = root / (name + "-output.json")
         write(request, data)
-        proc = subprocess.run([exe, option, request, receipt], timeout=timeout, env=env)
+        runner = host_launcher if option == "--test-host" and host_launcher else exe
+        proc = subprocess.run([runner, option, request, receipt], timeout=timeout, env=env)
         result = read(receipt)
         assert proc.returncode == (0 if result["ok"] else 1), result
         return result
@@ -175,6 +180,7 @@ def exercise(exe, kit, host_kit, protocol, root):
         assert account["created"]
         script = Path(__file__).resolve()
         certificate = world / "certs/127.0.0.1.crt"
+        previous_workdir = None
         for mode, routes in (("early", []), ("partial", ["client_hot_update"]),
                              ("both", ["client_hot_update", "region_info"])):
             if mode == "both":
@@ -195,6 +201,12 @@ def exercise(exe, kit, host_kit, protocol, root):
                 assert result["ok"] == (mode == "both"), result
                 game_result = game_receipt(receipt, lambda data: data["routes"] == routes)
                 assert game_result["hideGuides"] == request["hideGuides"], game_result
+                if cross_volume:
+                    workdir = Path(game_result["workingDirectory"])
+                    assert str(workdir).isascii() and workdir != client and workdir.samefile(client), game_result
+                    assert workdir.parents[1].samefile(state) or workdir.is_relative_to(root), game_result
+                    assert previous_workdir is None or workdir == previous_workdir, game_result
+                    previous_workdir = workdir
                 trace = result["progress"]
                 assert any(row["step"] == row["total"] and not row["complete"] for row in trace), trace
                 assert trace[-1]["complete"] == (mode == "both"), trace
@@ -226,6 +238,7 @@ if __name__ == "__main__":
     for key in ("exe", "kit", "host-kit", "protocol-kit"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--build", default=BUILD, help="stock client build stamp")
+    parser.add_argument("--cross-volume", action="store_true", help="place launch state and the game cache on different local volumes")
     args = parser.parse_args()
     BUILD = args.build
     paths = [path.resolve(strict=True) for path in (args.exe, args.kit, args.host_kit, args.protocol_kit)]
@@ -234,7 +247,18 @@ if __name__ == "__main__":
     scratch = artifacts / ("stock-launch-" + uuid4().hex)
     scratch.mkdir()
     try:
-        exercise(*paths, scratch)
+        if args.cross_volume:
+            with TemporaryDirectory(prefix="of-state-") as folder:
+                state = Path(folder)
+                if state.drive.casefold() == scratch.drive.casefold() or not str(state).isascii():
+                    parser.error("cross-volume fixture requires an ASCII temporary directory on another local drive")
+                portable = scratch / ("便携启动器" * 9)
+                portable.mkdir()
+                launcher = portable / paths[0].name
+                shutil.copyfile(paths[0], launcher)
+                exercise(launcher, *paths[1:], scratch, state=state, host_launcher=paths[0])
+        else:
+            exercise(*paths, scratch)
     finally:
         if not (scratch / "world/private-postgres/data/postmaster.pid").exists():
             shutil.rmtree(scratch)

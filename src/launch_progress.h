@@ -27,7 +27,7 @@ constexpr StageDescription DescribeStage(LaunchStage stage, LaunchPath path = La
     case LaunchStage::InstallInterop: return {1, total, L"安装预构建联机组件"};
     case LaunchStage::ReadClientMetadata: return {1, total, L"读取游戏程序集元数据"};
     case LaunchStage::BuildInterop:   return {1, total, L"生成联机组件"};
-    case LaunchStage::PrepareBridge: return {total - preparation - 2, total, L"准备本机兼容网关"};
+    case LaunchStage::PrepareBridge: return {total - preparation - 2, total, L"准备游戏入口和网关"};
     case LaunchStage::RequestTicket: return {total - preparation - 1, total, L"申请游戏票据"};
     case LaunchStage::StartGame:     return {total - preparation, total, L"启动游戏进程"};
     case LaunchStage::WaitForConfig: return {total, total, L"等待游戏请求联机配置"};

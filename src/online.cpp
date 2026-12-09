@@ -845,7 +845,6 @@ void ValidateOnlineLaunch(const Instance& instance) {
 static std::wstring PrepareBridge(Instance& instance, const Realm& realm, const AuthReply& auth,
                                   const fs::path& state, Bridge& bridge, LaunchBridge& launchBridge,
                                   const StockBootstrap* bootstrap, const ProgressSink& progress) {
-    ReportStage(progress, LaunchStage::PrepareBridge);
     const auto origin = winrt::to_string(realm.origin);
     const auto realmKey = Sha256(reinterpret_cast<const BYTE*>(origin.data()), static_cast<DWORD>(origin.size()));
     const auto relayState = state / L"realm-state" / instance.id / realmKey;
@@ -922,10 +921,12 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
     if (auth.ticket.empty() || auth.firstProfile) throw Error(L"请完成区服登录后再启动。");
     if (realm.plainLan && !auth.lanGamePort) throw Error(L"该局域网区服未提供游戏端口。请核对地址或使用房主的 HTTPS 邀请。");
     if (Alive(bridge.game.get())) throw Error(L"该联机实例仍在运行。");
-    const bool prepared = !instance.kit.empty() && IsPreparedStockClient(instance);
-    const bool stock = prepared || (!instance.kit.empty() && HasStockRoute(instance));
+    const bool direct = instance.kit.empty();
+    if (!direct) ReportStage(progress, LaunchStage::PrepareBridge);
+    const bool prepared = !direct && IsPreparedStockClient(instance);
+    const bool stock = prepared || (!direct && HasStockRoute(instance));
     if (prepared) RepairStockRuntime(instance);
-    if (!instance.kit.empty()) EnsureBilibiliProxy(instance);
+    if (!direct) EnsureBilibiliProxy(instance);
     if (stock) {
         if (instance.runtime.empty()) instance.runtime = StockClientRuntime(instance.kit);
         CheckStockRuntime(instance);
@@ -933,7 +934,6 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
     const auto launch = PrepareClientPath(instance, state, stock);
     auto environment = PlayerEnvironment(L"OF_SF_");
     environment.erase(L"OF_LOCAL_GAME_PORT");
-    const bool direct = instance.kit.empty();
     const auto launchLock = direct ? winrt::file_handle{} : LockGatewayLaunch(state, instance.id);
     LaunchBridge launchBridge;
     std::optional<StockBootstrap> bootstrap;
