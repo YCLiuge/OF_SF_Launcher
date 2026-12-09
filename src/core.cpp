@@ -213,6 +213,7 @@ Settings LoadSettings(const fs::path& path) {
         if (ports == L"fixed") instance.portMode = PortMode::Fixed;
         instance.channel = Text(row, L"channel");
         instance.sourceExe = Text(row, L"sourceExe");
+        instance.hideGuides = row.GetNamedBoolean(L"hideGuides", false);
         Validate(instance);
         if (!ids.insert(instance.id).second) {
             throw Error(L"配置包含重复的实例编号。");
@@ -244,6 +245,7 @@ void SaveSettings(const fs::path& path, const Settings& settings) {
         SetText(row, L"runtime", instance.runtime.native());
         SetText(row, L"channel", instance.channel);
         if (!instance.sourceExe.empty()) SetText(row, L"sourceExe", instance.sourceExe.native());
+        if (instance.hideGuides) row.SetNamedValue(L"hideGuides", JsonValue::CreateBooleanValue(true));
         row.SetNamedValue(L"dispatchPort", JsonValue::CreateNumberValue(instance.dispatchPort));
         row.SetNamedValue(L"gamePort", JsonValue::CreateNumberValue(instance.gamePort));
         if (instance.portMode != PortMode::Unspecified)
@@ -263,6 +265,8 @@ Instance AddExe(const fs::path& path) {
     Instance instance;
     instance.id = NewId();
     instance.exe = fs::absolute(path).lexically_normal();
+    if (SameClientEntry(instance.exe, ExecutablePath()))
+        throw Error(L"请选择游戏的 launcher.exe。OFLauncher.exe 是启动器。");
     instance.cwd = instance.exe.parent_path();
     instance.name = instance.exe.stem();
     Validate(instance);
@@ -367,7 +371,7 @@ Instance ImportClient(const fs::path& path) {
     return instance;
 }
 
-static std::wstring PlayerChannel(const fs::path& directory) {
+std::wstring ClientBuildStamp(const fs::path& directory) {
     winrt::file_handle file(CreateFileW((directory / L"version").c_str(), GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!file) return {};
@@ -377,8 +381,14 @@ static std::wstring PlayerChannel(const fs::path& directory) {
     std::string_view build(bytes, count);
     if (build.starts_with("\xEF\xBB\xBF")) build.remove_prefix(3);
     while (!build.empty() && (build.back() == '\r' || build.back() == '\n' || build.back() == ' ')) build.remove_suffix(1);
-    if (build == "2026-10-21-14-05-50") return L"taptap";
-    if (build == "2026-10-21-14-06-13") return L"bilibili";
+    if (std::ranges::any_of(build, [](unsigned char c) { return c < 32 || c >= 127; })) return {};
+    return {build.begin(), build.end()};
+}
+
+static std::wstring PlayerChannel(const fs::path& directory) {
+    const auto build = ClientBuildStamp(directory);
+    if (build == L"2026-10-21-14-05-50") return L"taptap";
+    if (build == L"2026-10-21-14-06-13") return L"bilibili";
     return {};
 }
 
@@ -391,15 +401,29 @@ static bool IsPlayerPackage(const fs::path& entry) {
          (ClientFile(root / L"player-settings.json") || ClientFile(root / L"client-config.json")));
 }
 
+static bool IsStockLayout(const fs::path& directory) {
+    std::error_code error;
+    return ClientFile(directory / L"launcher.exe") &&
+        ClientFile(directory / L"GameAssembly.dll") &&
+        ClientFile(directory / L"UnityPlayer.dll") &&
+        fs::is_directory(directory / L"launcher_Data", error);
+}
+
 static ClientSetup PrepareClient(Instance& client, const fs::path& launcherFolder) {
-    // An explicit native profile may use a modified client with the original filename and build stamp.
-    if (client.mode == L"ofsf" && client.channel.empty() && client.kit.empty()) return ClientSetup::Ready;
     const auto directory = client.exe.parent_path();
     const bool launcher = _wcsicmp(client.exe.filename().c_str(), L"launcher.exe") == 0;
     const bool playerLayout = launcher && _wcsicmp(directory.filename().c_str(), L"Client") == 0;
     const auto home = playerLayout ? directory.parent_path() : directory;
     const bool playerPackage = IsPlayerPackage(client.exe);
-    if (launcher && client.channel.empty()) client.channel = PlayerChannel(directory);
+    if (!ClientFile(client.exe)) return ClientSetup::NeedsPlayerClient;
+    // An explicit native profile may use a modified client with the original filename and build stamp.
+    if (client.mode == L"ofsf" && client.channel.empty() && client.kit.empty() && !playerPackage)
+        return ClientSetup::Ready;
+    const auto detected = launcher ? PlayerChannel(directory) : std::wstring{};
+    if (!detected.empty() && !playerPackage && IsStockLayout(directory)) {
+        client.channel = detected;
+        client.mode = L"exe";
+    } else if (client.channel.empty()) client.channel = detected;
     if ((client.channel == L"taptap" || client.channel == L"bilibili") && client.name == client.exe.stem().wstring()) {
         client.name = client.channel == L"taptap" ? L"开放空间 · TapTap" : L"开放空间 · 哔哩哔哩";
     }
@@ -410,7 +434,8 @@ static ClientSetup PrepareClient(Instance& client, const fs::path& launcherFolde
         client.mode = L"ofsf";
         return ClientSetup::Ready;
     }
-    if (!ClientFile(client.exe)) return ClientSetup::NeedsPlayerClient;
+    // A player package uses the gateway even when its Client directory looks like a stock layout.
+    if (playerPackage) client.mode = L"ofsf";
     if (playerLayout) ReadPlayerPorts(client, home);
     if (!client.dispatchPort) client.dispatchPort = 18881;
     if (!client.gamePort) client.gamePort = 11033;

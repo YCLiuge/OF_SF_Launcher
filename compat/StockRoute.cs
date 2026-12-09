@@ -3,7 +3,7 @@ using System.Reflection;
 using HarmonyLib;
 using MelonLoader;
 
-[assembly: MelonInfo(typeof(OverField.StockRoute), "OF Community Realm", "1.0.1", "OF Launcher")]
+[assembly: MelonInfo(typeof(OverField.StockRoute), "OF Community Realm", "1.0.2", "OF Launcher")]
 
 namespace OverField
 {
@@ -38,6 +38,8 @@ namespace OverField
             resources = origin + "/Resources";
             HarmonyInstance.Patch(getConfig, postfix: new HarmonyMethod(typeof(StockRoute), nameof(ApplyRoute)));
             MelonLogger.Msg("Community realm route ready.");
+            StockGacha.Install();
+            if (Environment.GetEnvironmentVariable("OF_SF_HIDE_GUIDES") == "1") StockGuides.Install();
         }
 
         private static PropertyInfo RouteProperty(Type config, string name, bool required = true)

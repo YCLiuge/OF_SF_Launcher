@@ -2,6 +2,7 @@
 #include "forms.h"
 #include "host.h"
 #include "resource.h"
+#include "stock_client.h"
 
 #include <commctrl.h>
 #include <shobjidl.h>
@@ -113,6 +114,7 @@ struct ClientForm {
     std::optional<ModChange>* mod = nullptr;
     ModStatus modStatus;
     ModFiles files;
+    bool canHideGuides = false;
 };
 
 void ClientLayout(HWND window, const ClientForm& form) {
@@ -123,7 +125,10 @@ void ClientLayout(HWND window, const ClientForm& form) {
     show(ID_PRIVATE_SERVER_MOD, form.mod != nullptr);
     show(ID_MOD_NOTE, form.mod != nullptr);
     show(ID_MOD_FILES, form.mod && form.modStatus.core != ModState::NeedsLoader);
-    const int offset = form.mod ? 43 : 0;
+    const int modOffset = form.mod ? 43 : 0;
+    show(ID_HIDE_GUIDES, form.canHideGuides);
+    Place(window, ID_HIDE_GUIDES, 68 + modOffset);
+    const int offset = modOffset + (form.canHideGuides ? 24 : 0);
     for (int id : {ID_CHANNEL_LABEL, ID_CLIENT_CHANNEL, ID_CERT_CAPTION, ID_CLIENT_CERT, ID_PICK_CERT,
                    ID_RUNTIME_CAPTION, ID_CLIENT_RUNTIME, ID_PICK_RUNTIME}) show(id, expanded);
     for (int id : {ID_KIT_CAPTION, ID_CLIENT_KIT, ID_PICK_KIT, ID_PORTS_CAPTION, ID_CLIENT_GAME, ID_CLIENT_DISPATCH})
@@ -196,6 +201,7 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             }
             SendDlgItemMessageW(window, ID_CLIENT_CHANNEL, CB_SETCURSEL,
                                 client->channel == L"bilibili" ? 2 : !client->kit.empty() || client->channel == L"taptap" ? 1 : 0, 0);
+            CheckDlgButton(window, ID_HIDE_GUIDES, client->hideGuides ? BST_CHECKED : BST_UNCHECKED);
             if (form->mod) {
                 CheckDlgButton(window, ID_OVERFIELD_MOD, form->modStatus.core == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
                 CheckDlgButton(window, ID_PRIVATE_SERVER_MOD, form->modStatus.privateServer == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
@@ -268,6 +274,7 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             auto updated = form->client;
             updated.name = Trim(Field(window, ID_CLIENT_NAME));
             if (updated.name.empty() || updated.name.size() > 256) throw Error(L"请输入 1 到 256 个字符的客户端名称。");
+            if (form->canHideGuides) updated.hideGuides = IsDlgButtonChecked(window, ID_HIDE_GUIDES) == BST_CHECKED;
             if (form->changed) {
                 const auto channel = SendDlgItemMessageW(window, ID_CLIENT_CHANNEL, CB_GETCURSEL, 0, 0);
                 updated.channel = channel == 1 ? L"taptap" : channel == 2 ? L"bilibili" : L"";
@@ -289,7 +296,8 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
                     throw Error(L"证书和便携运行时必须使用绝对路径。");
                 }
                 if (updated.ca != form->client.ca) ValidateRealmCaFile(updated.ca);
-                if (!IsStockClient(form->client) || updated.channel != form->client.channel) updated.mode = L"ofsf";
+                // A stock source stays on the stock path even if its channel is corrected.
+                updated.mode = IsStockClient(form->client) ? L"exe" : L"ofsf";
                 ValidateOnlineLaunch(updated);
             }
             if (form->mod) {
@@ -398,6 +406,7 @@ bool ConfigureClient(HWND owner, Instance& client, bool editConnection, std::opt
                      const fs::path& stateFolder) {
     ClientForm form{client, editConnection, editConnection, mod};
     if (mod) form.modStatus = InspectOverFieldMod(client, stateFolder);
+    form.canHideGuides = !client.kit.empty() && (IsStockClient(client) || IsPreparedStockClient(client));
     return DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_CLIENT), owner, ClientDialog,
                            reinterpret_cast<LPARAM>(&form)) == IDOK;
 }

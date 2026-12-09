@@ -37,6 +37,7 @@ struct Instance {
     PortMode portMode = PortMode::Unspecified;
     std::wstring channel;
     fs::path sourceExe;
+    bool hideGuides = false;
 };
 
 struct Settings {
@@ -76,6 +77,7 @@ Settings LoadSettings(const fs::path& path);
 void SaveSettings(const fs::path& path, const Settings& settings);
 Instance AddExe(const fs::path& path);
 Instance ImportClient(const fs::path& path);
+std::wstring ClientBuildStamp(const fs::path& directory);
 enum class ClientSetup { Ready, NeedsPlayerClient, NeedsKit, NeedsChannel, NeedsPorts };
 bool IsStockClient(const Instance& client);
 bool NeedsPlayerLink(const Instance& client);

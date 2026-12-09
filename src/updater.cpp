@@ -8,6 +8,7 @@
 #include <wintrust.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <functional>
 #include <memory>
 #include <span>
@@ -240,19 +241,30 @@ void CheckImage(const fs::path& file, const Version& version) {
         !(header.Characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) || (header.Characteristics & IMAGE_FILE_DLL)) {
         throw Error(L"更新文件不是有效的 x64 启动器。");
     }
-    auto n = GetFileVersionInfoSizeW(file.c_str(), &unused);
+    // MelonLoader can supply its own version.dll beside the launcher in a game directory.
+    const std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> versions(
+        LoadLibraryExW(L"version.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), FreeLibrary);
+    if (!versions) throw Error(L"无法加载 Windows 版本检查组件。");
+    const auto sizeOfInfo = std::bit_cast<decltype(&GetFileVersionInfoSizeW)>(
+        GetProcAddress(versions.get(), "GetFileVersionInfoSizeW"));
+    const auto getInfo = std::bit_cast<decltype(&GetFileVersionInfoW)>(
+        GetProcAddress(versions.get(), "GetFileVersionInfoW"));
+    const auto queryValue = std::bit_cast<decltype(&VerQueryValueW)>(
+        GetProcAddress(versions.get(), "VerQueryValueW"));
+    if (!sizeOfInfo || !getInfo || !queryValue) throw Error(L"无法读取 Windows 版本检查接口。");
+    auto n = sizeOfInfo(file.c_str(), &unused);
     if (!n || n > 1024 * 1024) throw Error(L"更新文件缺少有效的启动器版本信息。");
     std::vector<BYTE> info(n);
     VS_FIXEDFILEINFO* fixed = nullptr;
     UINT length = 0;
-    if (!GetFileVersionInfoW(file.c_str(), 0, n, info.data()) ||
-        !VerQueryValueW(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &length) ||
+    if (!getInfo(file.c_str(), 0, n, info.data()) ||
+        !queryValue(info.data(), L"\\", reinterpret_cast<void**>(&fixed), &length) ||
         length < sizeof(*fixed) || fixed->dwSignature != VS_FFI_SIGNATURE || fixed->dwFileType != VFT_APP ||
         fixed->dwFileVersionMS != (DWORD(version[0]) << 16 | DWORD(version[1])) ||
         fixed->dwFileVersionLS != (DWORD(version[2]) << 16 | DWORD(version[3]))) throw Error(L"更新文件版本与清单不一致。");
     if (fixed->dwFileFlags & VS_FF_PRIVATEBUILD) throw Error(L"此文件是内部测试构建。");
     wchar_t* product = nullptr;
-    if (!VerQueryValueW(info.data(), L"\\StringFileInfo\\080404b0\\ProductName", reinterpret_cast<void**>(&product), &length) ||
+    if (!queryValue(info.data(), L"\\StringFileInfo\\080404b0\\ProductName", reinterpret_cast<void**>(&product), &length) ||
         !length || wcscmp(product, L"OF Launcher") != 0) throw Error(L"更新文件不是 OF Launcher。");
 }
 

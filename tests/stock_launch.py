@@ -19,6 +19,7 @@ from native_game import enter
 
 STOCK_ID = "00000000-0000-0000-0000-000000000001"
 BUILD = "2026-10-21-14-05-50"
+BILIBILI = "2026-10-21-14-06-13"
 NICKNAME = "Launch Fixture"
 HTTP = build_opener(ProxyHandler({}))
 
@@ -58,7 +59,14 @@ def prepare_fixture(root, kit, protocol):
     runtime = kit / "runtime-win64"
     shutil.copytree(runtime, client)
     shutil.copyfile(runtime / "python.exe", client / "launcher.exe")
-    write(cache / "client-config.json", {"instance": STOCK_ID, "source": str(entry)})
+    for name in ("GameAssembly.dll", "UnityPlayer.dll", "baselib.dll"):
+        (client / name).write_bytes(b"Fixture game binary")
+    write(cache / "client-config.json", {
+        "instance": STOCK_ID,
+        "source": str(entry),
+        "channel": "bilibili" if BUILD == BILIBILI else "taptap",
+        "build": BUILD,
+    })
     (cache / ".stock-ready").write_text("1\n", encoding="ascii")
     dependencies = ("app", "app/upstream", "vendor/common", "vendor/win64", "tests")
     sys_paths = ["python313.zip", ".", str(Path(__file__).resolve().parent),
@@ -70,6 +78,8 @@ def prepare_fixture(root, kit, protocol):
              "MelonLoader/Il2CppAssemblies/Assembly-CSharp.dll",
              "MelonLoader/Il2CppAssemblies/Il2Cppmscorlib.dll",
              "MelonLoader/Il2CppAssemblies/UnityEngine.CoreModule.dll",
+             "MelonLoader/Il2CppAssemblies/MethodAddressToToken.db",
+             "MelonLoader/Il2CppAssemblies/MethodXrefScanCache.db",
              "MelonLoader/Dependencies/Il2CppAssemblyGenerator/Config.cfg"]
     for file in files:
         path = client / file
@@ -88,7 +98,8 @@ def game(mode, protocol, certificate, receipt):
     origin = os.environ["OF_SF_DISPATCH_URL"]
     port = int(os.environ["OF_LOCAL_GAME_PORT"])
     routes = []
-    result = {"dispatch": urlsplit(origin).port, "game": port, "routes": routes}
+    result = {"dispatch": urlsplit(origin).port, "game": port, "routes": routes,
+              "hideGuides": os.getenv("OF_SF_HIDE_GUIDES") == "1"}
     if mode in ("partial", "both"):
         config = post(origin + "/dispatch/client_hot_update", {})
         assert config["status"]
@@ -169,17 +180,21 @@ def exercise(exe, kit, host_kit, protocol, root):
             if mode == "both":
                 (client / "version.dll").write_bytes(b"")
                 (client / "UserData/Loader.cfg").unlink()
+                if BUILD == BILIBILI:
+                    (client / "winmm.dll").unlink(missing_ok=True)
             receipt = root / (mode + "-game.json")
             dispatch, data = free_port(), free_port()
             while dispatch == data:
                 data = free_port()
             request = {"entry": str(entry), "kit": str(kit), "realm": started["invite"], "stock": True,
                        "dispatch": dispatch, "game": data, "nickname": NICKNAME, "birthday": "2001-01-15",
+                       "hideGuides": mode != "early",
                        "arguments": ["-B", str(script), "--game", mode, str(protocol), str(certificate), str(receipt)]}
             try:
                 result = command("--test-online", mode, request, 35)
                 assert result["ok"] == (mode == "both"), result
                 game_result = game_receipt(receipt, lambda data: data["routes"] == routes)
+                assert game_result["hideGuides"] == request["hideGuides"], game_result
                 trace = result["progress"]
                 assert any(row["step"] == row["total"] and not row["complete"] for row in trace), trace
                 assert trace[-1]["complete"] == (mode == "both"), trace
@@ -187,6 +202,8 @@ def exercise(exe, kit, host_kit, protocol, root):
                     assert game_result["entered"] and game_result["nickname"] == NICKNAME, game_result
                     loader = kit.parent / "stock-client/loader"
                     assert (client / "version.dll").read_bytes() == (loader / "version.dll").read_bytes()
+                    if BUILD == BILIBILI:
+                        assert (client / "winmm.dll").read_bytes() == (loader / "version.dll").read_bytes()
                     packaged = tomllib.loads((loader / "UserData/Loader.cfg").read_text(encoding="utf-8"))
                     repaired = tomllib.loads((client / "UserData/Loader.cfg").read_text(encoding="utf-8"))
                     for section, values in packaged.items():
@@ -208,7 +225,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "kit", "host-kit", "protocol-kit"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--build", default=BUILD, help="stock client build stamp")
     args = parser.parse_args()
+    BUILD = args.build
     paths = [path.resolve(strict=True) for path in (args.exe, args.kit, args.host_kit, args.protocol_kit)]
     artifacts = Path(__file__).resolve().parents[1] / "artifacts"
     artifacts.mkdir(exist_ok=True)

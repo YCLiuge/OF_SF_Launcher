@@ -1,4 +1,4 @@
-# OF Launcher 0.7.12.2
+# OF Launcher 0.7.12.3
 
 Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面内嵌游戏插画《绿荫小憩》。
 
@@ -14,7 +14,11 @@ Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面�
 
 首次启动优先识别游戏本体的 `launcher.exe`。启动器会查找附近的游戏、Windows 安装记录和常见的 TapTap 安装目录。只发现一份原版时自动选中，发现多份时可从下拉列表选择。也可点「选择…」手动选择原版入口、分支的 `of-launch.json` 或旧玩家包里的 `player-settings.json`。
 
-完整便携包支持直接选择 TapTap 或哔哩哔哩国服 PC 1.1.12 的原版 `launcher.exe`。点「登录并启动」后，首次启动会在游戏所在磁盘卷生成联机缓存，通过硬链接复用原版资源。进度条会显示客户端准备阶段。之后沿用缓存，缓存路径过长时，启动器会为旧版游戏建立较短的入口。换区服或调整自动端口时在启动进程中传入最新地址。
+也可以把完整便携包解压到游戏根目录。在同一目录里保留游戏的 `launcher.exe`，双击 `OFLauncher.exe` 打开联机启动器。已经使用 MelonLoader 的游戏目录也支持这种放置方式。
+
+完整便携包支持直接选择 TapTap 或哔哩哔哩国服 PC 1.1.12 的原版 `launcher.exe`。点「登录并启动」后，首次启动会在游戏所在磁盘卷生成联机缓存，通过硬链接复用原版资源。进度条会显示客户端准备阶段。之后沿用缓存，缓存路径过长时，启动器会为旧版游戏建立较短的入口。换区服或调整自动端口时在启动进程中传入最新地址。哔哩哔哩客户端首次准备会生成 `winmm.dll` 联机代理（与 `version.dll` 同源）；TapTap 客户端不生成，不需要再手工运行修复脚本。
+
+原版客户端可在「游戏设置」勾选「跳过界面新手引导」，重进游戏后生效。设置按客户端保存，默认保留引导。开场剧情、任务和奖励依照区服进度进行。
 
 兼容网关在启动游戏前统一准备派发、更新配置和资源清单。活动缓存不完整时，可从游戏自带的完整清单继续启动。v0.7.12 便携包内置 TapTap 1.1.12 末版的隐藏角色资源视图，只有安装清单与该视图对应时才启用。其他原版或自定义资源包沿用自己的清单和游戏文件。
 
@@ -67,6 +71,8 @@ Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为
 
 主窗口右下角显示当前版本。打开启动器后会在后台检查更新，找到新版时显示「有更新」。点击可下载新版并重启，点击普通版本号可手动检查。更新范围为 `OFLauncher.exe`；游戏、Mod、存档及服务端组件各自独立。
 
+0.7.12.3 请使用完整便携 ZIP 升级。跳过界面新手引导和卡池显示修复由新版 `stock-client` 组件提供。
+
 从 0.7.12.1 开始，C++ 版默认从 `YCLiuge/OF_SF_Launcher` 的 `launcher-cpp-stable` 标签读取支持四段版本号的 `of-launcher-win-x64-v2.json`。从 0.7.12 或更早版本升级到四段版本时，请使用完整发行包。分支可通过本机环境变量 `OF_LAUNCHER_UPDATE_FEED` 指定自己的 HTTPS 清单或本地清单绝对路径。
 
 已签名的启动器接受通过 Windows 信任验证、且与当前版本使用同一签名密钥的更新。发布者换用新密钥时，通过完整发行包安装新版本。正式发布时先完成签名，再生成对应的更新清单。上传可执行文件后发布清单。
@@ -107,6 +113,7 @@ python -B tests\verify.py --runs 30
 
 ```powershell
 python -B tests\client_defaults.py artifacts\Release-test\OFLauncher.exe
+python -B tests\channel_proxy.py artifacts\Release-test\OFLauncher.exe
 python -B tests\mod_files.py artifacts\Release-test\OFLauncher.exe Temporary
 python -B tests\portable_host_ui.py artifacts\Release-0.7.12\OFLauncher.exe
 python -B tests\private_host.py --exe artifacts\Release-test\OFLauncher.exe --kit artifacts\Release-0.7.12\host

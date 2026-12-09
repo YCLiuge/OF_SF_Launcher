@@ -281,9 +281,14 @@ public:
         std::vector<BYTE> peer;
         if (customTrust) peer = VerifyPeer(request.get(), realm);
         if (post) {
-            DWORD sent = 0;
-            if (!WinHttpWriteData(request.get(), payload.data(), static_cast<DWORD>(payload.size()), &sent) || sent != payload.size()) {
-                HttpError(L"发送请求");
+            size_t offset = 0;
+            while (offset < payload.size()) {
+                DWORD sent = 0;
+                const auto remaining = static_cast<DWORD>(payload.size() - offset);
+                if (!WinHttpWriteData(request.get(), payload.data() + offset, remaining, &sent) || !sent) {
+                    HttpError(L"发送请求");
+                }
+                offset += sent;
             }
         }
         if (!WinHttpReceiveResponse(request.get(), nullptr)) HttpError(L"读取区服响应");
@@ -640,6 +645,7 @@ void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& 
     environment[L"OF_LAUNCHER_ASSET_DIR"] = instance.exe.parent_path().native();
     environment[L"OF_PRIVATE_CLIENT_EXE"] = instance.exe.native();
     environment[L"OF_NATIVE_SESSION"] = tag;
+    environment[L"OF_LAUNCHER_CHANNEL"] = instance.channel;
     if (bootstrap) environment[L"OF_LAUNCHER_BOOTSTRAP"] = bootstrap->name;
     environment[L"OF_ACCOUNT_NATIVE"] = L"1";
     environment[L"OF_REMOTE_ACCOUNT_NATIVE"] = L"1";
@@ -916,7 +922,10 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
     if (auth.ticket.empty() || auth.firstProfile) throw Error(L"请完成区服登录后再启动。");
     if (realm.plainLan && !auth.lanGamePort) throw Error(L"该局域网区服未提供游戏端口。请核对地址或使用房主的 HTTPS 邀请。");
     if (Alive(bridge.game.get())) throw Error(L"该联机实例仍在运行。");
-    const bool stock = !instance.kit.empty() && HasStockRoute(instance);
+    const bool prepared = !instance.kit.empty() && IsPreparedStockClient(instance);
+    const bool stock = prepared || (!instance.kit.empty() && HasStockRoute(instance));
+    if (prepared) RepairStockRuntime(instance);
+    if (!instance.kit.empty()) EnsureBilibiliProxy(instance);
     if (stock) {
         if (instance.runtime.empty()) instance.runtime = StockClientRuntime(instance.kit);
         CheckStockRuntime(instance);
@@ -928,7 +937,7 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
     const auto launchLock = direct ? winrt::file_handle{} : LockGatewayLaunch(state, instance.id);
     LaunchBridge launchBridge;
     std::optional<StockBootstrap> bootstrap;
-    if (stock && IsPreparedStockClient(instance)) bootstrap.emplace(BridgeTag());
+    if (prepared) bootstrap.emplace(BridgeTag());
     if (direct) {
         JsonObject request;
         SetText(request, L"slot", auth.slot);
@@ -958,7 +967,10 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
         // The optional PrivateServer mod uses this pair to defer login and routing to the launcher.
         environment[L"OF_LOCAL_GAME_PORT"] = std::to_wstring(instance.gamePort);
         environment[L"OF_SF_REALM_URL"] = realm.origin;
-        if (stock) environment[L"OF_SF_DISPATCH_URL"] = L"http://127.0.0.1:" + std::to_wstring(instance.dispatchPort);
+        if (stock) {
+            environment[L"OF_SF_DISPATCH_URL"] = L"http://127.0.0.1:" + std::to_wstring(instance.dispatchPort);
+            if (prepared && instance.hideGuides) environment[L"OF_SF_HIDE_GUIDES"] = L"1";
+        }
         environment[L"NO_PROXY"] = L"127.0.0.1,localhost,::1";
     }
     environment[L"OF_SF_SLOT"] = auth.slot;

@@ -1,6 +1,9 @@
 """Check which setup a freshly selected client requires, without launching a game."""
+import ctypes
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +18,10 @@ def verify(exe, root):
         subprocess.run([exe, "--test-client-defaults", path, launcher, output], check=True, timeout=8)
         return json.loads(output.read_text(encoding="utf-8"))
 
+    def select_failure(path):
+        process = subprocess.run([exe, "--test-client-defaults", path, launcher, output], timeout=8)
+        return process.returncode, json.loads(output.read_text(encoding="utf-8"))
+
     def write(path, data=b""):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -28,6 +35,13 @@ def verify(exe, root):
 
     generic = write(root / "自定义" / "launcher.exe")
     assert select(generic)["setup"] == "ready" and select(generic)["mode"] == "ofsf"
+    unknown = write(root / "future" / "launcher.exe")
+    write(unknown.parent / "GameAssembly.dll")
+    write(unknown.parent / "UnityPlayer.dll")
+    (unknown.parent / "launcher_Data").mkdir()
+    write(unknown.parent / "version", b"future build")
+    custom = select(unknown)
+    assert custom["setup"] == "ready" and custom["mode"] == "ofsf" and not custom["channel"], custom
     stock = write(root / "TapTap" / "PC Games" / "176228" / "launcher.exe")
     write(stock.parent / "version", b"2026-10-21-14-05-50")
     data = select(stock)
@@ -52,7 +66,8 @@ def verify(exe, root):
     own_kit = add_kit(home)
     assert Path(select(game)["kit"]) == own_kit
     write(home / "player-ports.json", b'{"http": 43319, "game": 43319}')
-    assert select(game)["setup"] == "ports"
+    ports = select(game)
+    assert ports["setup"] == "ports" and ports["mode"] == "ofsf", ports
     write(home / "player-ports.json", b'{"http": 43319, "game": 43320}')
     write(game.parent / "version", b"future build")
     assert select(game)["setup"] == "channel"
@@ -101,6 +116,28 @@ def verify(exe, root):
     write(launcher / "stock-client/SOURCES.txt")
     (launcher / "stock-client/dotnet/dotnet.exe").unlink()
     assert select(base)["setup"] == "ready"
+
+    # Follow the actual deployment layout and give the game a non-system version.dll.
+    game_root = root / "原版游戏"
+    entry = write(game_root / "launcher.exe")
+    write(game_root / "GameAssembly.dll")
+    write(game_root / "version", b"2026-10-21-14-05-50")
+    (game_root / "launcher_Data").mkdir()
+    add_kit(game_root)
+    write(game_root / "stock-client/SOURCES.txt")
+    installed = game_root / "OFLauncher.exe"
+    shutil.copyfile(exe, installed)
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/lz32.dll", game_root / "version.dll")
+    previous = ctypes.windll.kernel32.SetErrorMode(1)  # Suppress native startup errors in the child.
+    try:
+        subprocess.run([installed, "--test-discover-clients", game_root, root, "nearby", output],
+                       check=True, timeout=8, cwd=game_root)
+    finally:
+        ctypes.windll.kernel32.SetErrorMode(previous)
+    entries = json.loads(output.read_text(encoding="utf-8"))["clients"]
+    assert entries[0]["needsPlayer"] is False and Path(entries[0]["entry"]) == entry
+    code, rejected = select_failure(exe)
+    assert code == 1 and not rejected["ok"] and "OFLauncher.exe" in rejected["error"], rejected
 
 
 if __name__ == "__main__":

@@ -127,7 +127,11 @@ HostStatus RunHost(const fs::path& kit, const fs::path& world, HostAction action
         remaining = elapsed < timeout ? timeout - static_cast<DWORD>(elapsed) : 0;
     }
     const auto wait = WaitForSingleObject(process.handle.get(), remaining);
-    if (wait != WAIT_OBJECT_0) throw Error(L"本地开服操作超时，请刷新状态。");
+    if (wait != WAIT_OBJECT_0) {
+        TerminateProcess(process.handle.get(), 1);
+        WaitForSingleObject(process.handle.get(), 3000);
+        throw Error(L"本地开服操作超时，已结束本次开服进程。请刷新状态后重试。");
+    }
     DWORD exit = 0;
     if (!GetExitCodeProcess(process.handle.get(), &exit) || exit) {
         throw Error(L"本地开服组件退出。请检查所选服务端包和存档目录权限。");

@@ -12,7 +12,7 @@ import sys
 import tempfile
 import uuid
 
-from home_ui import enum_proc, text, user, wait, window_for
+from home_ui import enum_proc, put, text, user, wait, window_for
 
 ROOT = Path(__file__).resolve().parents[1]
 TITLE = "开放空间 · OF Launcher"
@@ -70,6 +70,7 @@ def ui_update(exe, folder):
     state = folder / "测试 配置"
     target = folder / "OF [Launcher] 验证.exe"
     shutil.copyfile(exe, target)
+    shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/lz32.dll", folder / "version.dll")
     channel = folder / "channel"
     channel.mkdir()
     candidate = channel / "OFLauncher.exe"
@@ -105,8 +106,12 @@ def ui_update(exe, folder):
         status = lambda: text(user.GetDlgItem(home, 219))
         footer = lambda: text(user.GetDlgItem(home, 230))
         def manual(phrase):
-            user.SendMessageW(home, 0x111, 230, user.GetDlgItem(home, 230))
-            wait(lambda: phrase in status(), phrase)
+            put(user.GetDlgItem(home, 219), "")
+            click(home, 230)
+            try:
+                wait(lambda: phrase in status(), phrase)
+            except AssertionError as error:
+                raise AssertionError((phrase, status())) from error
         manual("最新版本")
         write(version=legacy_version)
         manual("最新版本")
@@ -124,7 +129,8 @@ def ui_update(exe, folder):
         manual("发现")
         assert "有更新" in footer()
         def consent(answer):
-            click(home, 230)
+            if not window_for(proc.pid, "启动器更新"):
+                click(home, 230)
             dialog = wait(lambda: window_for(proc.pid, "启动器更新"), "missing update confirmation")
             click(dialog, answer)
             wait(lambda: not window_for(proc.pid, "启动器更新"), "update confirmation did not close")

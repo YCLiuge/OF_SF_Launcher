@@ -5,6 +5,7 @@ from ctypes import wintypes as w
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -284,6 +285,42 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
                     mod_settings(home, expected_entry.parent, mod_archive, mod_files, dialog, closed, pick, shot)
             user.PostMessageW(home, 0x10, 0, 0)
             assert process.wait(timeout=10) == 0
+
+        # Run the production layout with the two executables side by side.
+        game_root = root / "原版根目录"
+        game_root.mkdir()
+        installed = game_root / "OFLauncher.exe"
+        shutil.copyfile(exe, installed)
+        shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/lz32.dll", game_root / "version.dll")
+        for name in ("launcher.exe", "GameAssembly.dll", "UnityPlayer.dll"):
+            (game_root / name).touch()
+        (game_root / "launcher_Data").mkdir()
+        (game_root / "version").write_text("2026-10-21-14-05-50", encoding="ascii")
+        kit = game_root / "OverField-Server"
+        (kit / "runtime-win64").mkdir(parents=True)
+        (kit / "runtime-win64/python.exe").touch()
+        (kit / "of.py").touch()
+        (game_root / "stock-client").mkdir()
+        (game_root / "stock-client/SOURCES.txt").touch()
+        state = root / "引导设置"
+        settings = state / "instances.json"
+        process = subprocess.Popen([installed, "--state-dir", state], env=env, cwd=game_root, startupinfo=startup)
+        home = dialog("开放空间 · OF Launcher")
+        wait(settings.is_file, "原版根目录未识别")
+        for before, after in ((0, 1), (1, 0)):
+            click(home, CONFIGURE)
+            form = dialog("游戏设置")
+            guide = user.GetDlgItem(form, 328)
+            assert text(guide) == "跳过界面新手引导" and user.SendMessageW(guide, 0xF0, 0, 0) == before
+            if not before:
+                shot(form, "stock-guides")
+            user.SendMessageW(guide, 0xF1, after, 0)
+            click(form, 1)
+            closed("游戏设置")
+            row = json.loads(settings.read_bytes())["instances"][0]
+            assert Path(row["entry"]) == game_root / "launcher.exe" and row.get("hideGuides", False) == bool(after), row
+        user.PostMessageW(home, 0x10, 0, 0)
+        assert process.wait(timeout=10) == 0
     finally:
         if process.poll() is None:
             process.terminate()

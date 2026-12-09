@@ -41,7 +41,7 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation Condition="'$(Configuration)'=='Release'">false</GenerateDebugInformation>
-      <AdditionalDependencies>advapi32.lib;bcrypt.lib;comctl32.lib;crypt32.lib;iphlpapi.lib;ole32.lib;runtimeobject.lib;secur32.lib;version.lib;winhttp.lib;wintrust.lib;windowscodecs.lib;windowsapp.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>advapi32.lib;bcrypt.lib;comctl32.lib;crypt32.lib;iphlpapi.lib;ole32.lib;runtimeobject.lib;secur32.lib;winhttp.lib;wintrust.lib;windowscodecs.lib;windowsapp.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(LauncherTestHooks)' == 'true'">

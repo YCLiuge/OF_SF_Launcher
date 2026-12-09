@@ -336,8 +336,10 @@ def main():
             return cls(identity, executable.resolve())
 
         def requires_channel_verification(self):
-            # The launcher ticket route remains separate from channel-SDK authentication.
-            return True
+            # Bilibili's channel SDK is retired for the supported 1.1.12 build. The
+            # launcher passes the selected channel explicitly so the gateway does
+            # not fall back to the TapTap QuickSDK verification route.
+            return os.environ.get("OF_LAUNCHER_CHANNEL", "") != "bilibili"
 
     native_account_seats.NativeAccountSeats = InstanceSeats
 

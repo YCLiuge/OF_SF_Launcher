@@ -267,7 +267,10 @@ int Home::Run(bool includeInstalled) {
         if (wait == WAIT_FAILED) throw Error(L"无法等待启动器事件。");
         if (wait == WAIT_OBJECT_0) {
             try { Finish(); }
-            catch (...) { Status(ExceptionMessage()); }
+            catch (...) {
+                Status(ExceptionMessage());
+                if (!work_.joinable() && !closing_) Update();
+            }
         }
         if (wait == WAIT_OBJECT_0 + 1 && signals[1]) FinishUpdateCheck();
         MSG message{};

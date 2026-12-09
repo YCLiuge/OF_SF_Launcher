@@ -219,7 +219,7 @@ def stock_route(loader, dotnet):
     with tempfile.TemporaryDirectory(prefix="of-stock-route-") as directory:
         root = Path(directory)
         references = []
-        for filename in ("System.Private.CoreLib.dll", "System.Runtime.dll", "System.Reflection.dll",
+        for filename in ("System.Private.CoreLib.dll", "System.Runtime.dll", "System.Collections.dll", "System.Reflection.dll",
                          "System.Private.Uri.dll", "netstandard.dll"):
             path = root / filename
             path.write_bytes(dotnet.read(framework + filename))
@@ -231,10 +231,11 @@ def stock_route(loader, dotnet):
         if not compiler.is_file():
             raise ValueError(f".NET SDK compiler is missing: {compiler}")
         output = root / "OFRetailRoute.dll"
-        source = Path(__file__).resolve().parents[1] / "compat/StockRoute.cs"
+        compat = Path(__file__).resolve().parents[1] / "compat"
+        sources = [compat / name for name in ("StockRoute.cs", "StockGuides.cs", "StockGacha.cs")]
         subprocess.run(["dotnet", str(compiler), "-nologo", "-noconfig", "-nostdlib+", "-target:library",
-                        "-optimize+", "-deterministic+", f"-out:{output}", *references, str(source)], check=True)
-        return output.read_bytes(), source.read_bytes()
+                        "-optimize+", "-deterministic+", f"-out:{output}", *references, *map(str, sources)], check=True)
+        return output.read_bytes(), {path.name: path.read_bytes() for path in sources}
 
 
 def stock_runtime(source, dotnet_zip):
@@ -265,7 +266,7 @@ def stock_runtime(source, dotnet_zip):
             for name, digest in origins.items():
                 if hashlib.sha256(tools_zip.read(name)).hexdigest() != digest:
                     raise ValueError(f"Stock runtime differs from the upstream Cpp2IL release: {name}")
-            route, route_source = stock_route(melon_zip, dotnet)
+            route, route_sources = stock_route(melon_zip, dotnet)
             for archive, prefix in ((melon_zip, loader), (tools_zip, offline_tools), (dotnet, root + "dotnet/")):
                 for entry in archive.infolist():
                     if not entry.is_dir():
@@ -277,7 +278,8 @@ def stock_runtime(source, dotnet_zip):
         for name in ("OFInteropGen.cs", "OFInteropGen.csproj"):
             payload[root + "source/" + name] = release.read("client_tools/interop_gen/" + name)
     payload[loader + "Mods/OFRetailRoute.dll"] = route
-    payload[root + "source/StockRoute.cs"] = route_source
+    for name, content in route_sources.items():
+        payload[root + "source/" + name] = content
     payload[loader + "UserData/Loader.cfg"] = (
         b"[loader]\ndisable_start_screen = true\n[console]\nhide_console = true\n"
         b'[unityengine]\nforce_offline_generation = true\nforce_il2cpp_dumper_version = "2022.1.0-pre-release.21"\n'

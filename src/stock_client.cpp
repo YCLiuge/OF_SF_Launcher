@@ -60,6 +60,14 @@ void RestoreStockFile(const fs::path& installed, const fs::path& source) {
     WriteAtomically(installed, data);
 }
 
+void RestoreStockBuild(const fs::path& client, const fs::path& source) {
+    const auto installed = client / L"version";
+    if (HasStockFile(installed)) return;
+    const auto original = source / L"version";
+    if (!HasStockFile(original)) throw Error(L"原版客户端缺少版本标记，无法恢复联机缓存。");
+    WriteAtomically(installed, ReadStockFile(original));
+}
+
 void RestoreStockTree(const fs::path& target, const fs::path& source) {
     std::error_code error;
     for (fs::recursive_directory_iterator entry(source, error), end;
@@ -86,8 +94,15 @@ bool HasStockAssemblies(const fs::path& folder) {
            HasStockFile(folder / L"UnityEngine.CoreModule.dll");
 }
 
+bool HasStockInteropData(const fs::path& client) {
+    const auto assemblies = client / assembliesFolder;
+    return HasStockAssemblies(assemblies) &&
+        HasStockFile(assemblies / L"MethodAddressToToken.db") &&
+        HasStockFile(assemblies / L"MethodXrefScanCache.db");
+}
+
 bool HasStockInterop(const fs::path& client) {
-    return HasStockAssemblies(client / assembliesFolder) && HasStockFile(client / generatorFolder / L"Config.cfg");
+    return HasStockInteropData(client) && HasStockFile(client / generatorFolder / L"Config.cfg");
 }
 
 void RefreshRouteModule(const fs::path& source, const fs::path& installed) {
@@ -116,7 +131,19 @@ fs::path CacheRoot(const fs::path& game, const fs::path& state) {
 bool CacheBelongsTo(const fs::path& home, const Instance& stock) {
     try {
         const auto owner = ReadObject(home / L"client-config.json", 16 * 1024);
-        return Text(owner, L"instance") == stock.id && SameClientEntry(Text(owner, L"source"), stock.exe);
+        if (Text(owner, L"instance") != stock.id || !SameClientEntry(Text(owner, L"source"), stock.exe))
+            return false;
+        const auto recordedChannel = Text(owner, L"channel");
+        if (!recordedChannel.empty() && recordedChannel != stock.channel) return false;
+        const auto sourceBuild = ClientBuildStamp(stock.exe.parent_path());
+        const auto recordedBuild = Text(owner, L"build");
+        const auto cachedBuild = ClientBuildStamp(home / L"Client");
+        if (!sourceBuild.empty() && !cachedBuild.empty() && cachedBuild != sourceBuild) return false;
+        if (!recordedBuild.empty() && !sourceBuild.empty() && recordedBuild != sourceBuild) return false;
+        // Older caches have no build field. A missing version stamp is rebuilt below only
+        // when the cache itself was already recorded against this source build.
+        if (recordedBuild.empty() && !sourceBuild.empty() && cachedBuild.empty()) return false;
+        return true;
     } catch (const winrt::hresult_error&) { return false; }
       catch (const std::exception&) { return false; }
 }
@@ -129,7 +156,8 @@ struct TemporaryDirectory {
     fs::path path;
 };
 
-void StageFiles(const fs::path& source, const fs::path& cache, const fs::path& loader, const std::wstring& id) {
+void StageFiles(const fs::path& source, const fs::path& cache, const fs::path& loader, const std::wstring& id,
+                const std::wstring& channel) {
     TemporaryDirectory stage(cache.parent_path());
     const auto client = stage.path / L"Client";
     fs::create_directory(client);
@@ -170,6 +198,8 @@ void StageFiles(const fs::path& source, const fs::path& cache, const fs::path& l
     JsonObject owner;
     SetText(owner, L"instance", id);
     SetText(owner, L"source", source.native());
+    SetText(owner, L"channel", channel);
+    SetText(owner, L"build", ClientBuildStamp(source.parent_path()));
     WriteAtomically(stage.path / L"client-config.json", winrt::to_string(owner.Stringify()));
     fs::rename(stage.path, cache);
 }
@@ -353,6 +383,22 @@ InteropInputs PrepareInterop(const Instance& client, const fs::path& state, cons
 }
 }
 
+bool EnsureBilibiliProxy(const Instance& client) {
+    if (client.channel != L"bilibili") return false;
+    const auto directory = client.exe.parent_path();
+    const auto installed = directory / L"winmm.dll";
+    const auto source = directory / L"version.dll";
+    if (HasStockFile(installed) || !HasStockFile(source) ||
+        !HasStockFile(directory / L"MelonLoader/net6/MelonLoader.dll")) return false;
+    try {
+        RestoreStockFile(installed, source);
+    } catch (...) {
+        throw Error(L"无法为哔哩哔哩客户端准备 winmm.dll 联机代理。请退出游戏并检查目录权限。\n" +
+                    ExceptionMessage());
+    }
+    return true;
+}
+
 fs::path StockClientRuntime(const fs::path& kit) { return StockFiles(kit) / L"dotnet"; }
 
 fs::path FindStockClientKit(const fs::path& directory) {
@@ -375,7 +421,20 @@ bool HasStockRoute(const Instance& client) {
 
 void CheckStockRuntime(const Instance& client) {
     CheckStockLoader(client.exe.parent_path());
+    if (client.channel == L"bilibili") RequireComponent(client.exe.parent_path() / L"winmm.dll");
     RequireComponent(client.runtime / L"dotnet.exe");
+}
+
+void RepairStockRuntime(const Instance& client) {
+    if (client.kit.empty()) return;
+    const auto loader = StockFiles(client.kit) / L"loader";
+    std::error_code error;
+    if (!fs::is_directory(loader, error)) return;
+    const auto directory = client.exe.parent_path();
+    RepairStockComponents(directory, loader);
+    auto route = ExecutableFolder() / L"stock-client/loader" / routeModule;
+    if (!fs::is_regular_file(route, error)) route = loader / routeModule;
+    RefreshRouteModule(route, directory / routeModule);
 }
 
 fs::path PreparedStockDirectory(const Instance& stock, const fs::path& state) {
@@ -405,10 +464,12 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
     const auto files = StockFiles(stock.kit);
     const auto loader = files / L"loader";
     if (fs::exists(home)) {
-        if (!CacheBelongsTo(home, stock)) throw Error(L"联机缓存的来源与当前游戏不匹配，请重新添加原版游戏。");
+        if (!CacheBelongsTo(home, stock))
+            throw Error(L"联机缓存的来源、渠道或游戏版本与当前游戏不匹配，请重新添加原版游戏。");
+        RestoreStockBuild(home / L"Client", stock.exe.parent_path());
     } else {
         CheckStockLoader(loader);
-        StageFiles(stock.exe, home, loader, stock.id);
+        StageFiles(stock.exe, home, loader, stock.id, stock.channel);
     }
     const auto client = home / L"Client";
     RepairStockComponents(client, loader);
@@ -416,6 +477,7 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
     if (!fs::is_regular_file(route, error)) route = loader / routeModule;
     RefreshRouteModule(route, client / routeModule);
     auto player = AddExe(client / L"launcher.exe");
+    player.channel = stock.channel;
     player.kit = stock.kit;
     player.runtime = stock.runtime.empty() ? StockClientRuntime(stock.kit) : stock.runtime;
     if (ApplyClientDefaults(player, stock.kit, false) != ClientSetup::Ready)
@@ -425,6 +487,7 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
     player.gamePort = stock.gamePort;
     auto linked = stock;
     LinkPlayerClient(linked, player);
+    if (linked.channel == L"bilibili") EnsureBilibiliProxy(linked);
     const auto ready = home / L".stock-ready";
     const bool wasReady = HasStockFile(ready);
     const bool interopReady = HasStockInterop(client);
@@ -433,7 +496,7 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
         fs::remove(ready);
         CheckStockRuntime(linked);
         const auto generator = client / generatorFolder;
-        if (!wasReady || !HasStockAssemblies(client / assembliesFolder)) {
+        if (!wasReady || !HasStockInteropData(client)) {
             const auto inputs = PrepareInterop(linked, state, loader, progress);
             JsonObject identity;
             SetText(identity, L"gameAssembly", winrt::to_hstring(inputs.assembly));

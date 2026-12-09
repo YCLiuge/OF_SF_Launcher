@@ -179,6 +179,12 @@ int Run(const std::vector<std::wstring>& options) {
             const auto status = InspectOverFieldMod(client);
             result.SetNamedValue(L"status", JsonValue::CreateNumberValue(static_cast<unsigned>(status.core)));
             result.SetNamedValue(L"private", JsonValue::CreateNumberValue(static_cast<unsigned>(status.privateServer)));
+        } else if (options[0] == L"--test-bilibili-proxy" && options.size() == 4) {
+            auto client = AddExe(fs::absolute(options[1]));
+            client.channel = options[2];
+            result.SetNamedValue(L"created", JsonValue::CreateBooleanValue(EnsureBilibiliProxy(client)));
+            const auto proxy = client.exe.parent_path() / L"winmm.dll";
+            result.SetNamedValue(L"winmm", JsonValue::CreateBooleanValue(fs::is_regular_file(proxy)));
         } else if (options[0] == L"--test-client-path" && (options.size() == 4 || options.size() == 5)) {
             const bool stock = options.size() == 5 && options[3] == L"stock";
             if (options.size() == 5 && !stock) return 2;
@@ -229,6 +235,7 @@ int Run(const std::vector<std::wstring>& options) {
             const auto config = ReadObject(fs::absolute(options[1]));
             auto target = AddExe(Text(config, L"entry"));
             target.id = L"00000000-0000-0000-0000-000000000001";
+            target.hideGuides = config.GetNamedBoolean(L"hideGuides", false);
             const bool stock = config.GetNamedBoolean(L"stock", false);
             target.mode = stock ? L"exe" : L"ofsf";
             target.kit = Text(config, L"kit");
