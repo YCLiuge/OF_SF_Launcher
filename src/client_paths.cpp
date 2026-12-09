@@ -18,13 +18,20 @@ bool Ascii(const fs::path& path) {
     return std::ranges::all_of(path.native(), [](wchar_t c) { return c < 128; });
 }
 
-fs::path ShortAscii(const fs::path& path) {
-    if (Ascii(path)) return path;
+fs::path ShortAscii(const fs::path& path, bool shorten = false) {
+    if (!shorten && Ascii(path)) return path;
     std::array<wchar_t, MAX_PATH> name{};
     const auto length = GetShortPathNameW(path.c_str(), name.data(), static_cast<DWORD>(name.size()));
     if (!length || length >= name.size()) return {};
     fs::path shortened(name.data());
     return Ascii(shortened) ? shortened : fs::path{};
+}
+
+bool RetailPathFits(const fs::path& directory) {
+    // Unity's legacy resource reader still has a MAX_PATH limit even when the launcher can open the file.
+    constexpr std::wstring_view resource =
+        L"\\launcher_Data\\yoo\\DefaultPackage\\ManifestFiles\\PackageManifest_DefaultPackage_0000-00-00-00-00-00.bytes";
+    return directory.native().size() + resource.size() < MAX_PATH;
 }
 
 bool ExistingAlias(const fs::path& alias, const fs::path& target) {
@@ -65,25 +72,27 @@ bool CreateAlias(const fs::path& alias, const fs::path& target) {
     return applied;
 }
 
-fs::path AsciiAlias(const fs::path& target, const fs::path& base, const std::wstring& id) {
+fs::path AsciiAlias(const fs::path& target, const fs::path& base, const fs::path& relative,
+                   const std::wstring& id, bool retail) {
     const auto parent = ShortAscii(base);
     if (parent.empty() || !SameVolume(target, parent)) return {};
+    const auto alias = parent / (L".of-client-" + id);
+    if (retail && !RetailPathFits((alias / relative).parent_path())) return {};
     std::error_code error;
     const auto physical = fs::canonical(parent, error);
     if (error || _wcsicmp(physical.c_str(), target.c_str()) == 0) return {};
-    const auto relative = physical.lexically_relative(target);
-    if (!relative.empty() && *relative.begin() != L"..") return {};
-    const auto alias = parent / (L".of-client-" + id);
+    const auto fromTarget = physical.lexically_relative(target);
+    if (!fromTarget.empty() && *fromTarget.begin() != L"..") return {};
     return CreateAlias(alias, target) ? alias : fs::path{};
 }
 }
 
-Instance PrepareClientPath(Instance client, const fs::path& state) {
-    if (Ascii(client.exe)) return client;
+Instance PrepareClientPath(Instance client, const fs::path& state, bool retail) {
     const auto directory = client.exe.parent_path();
+    if (Ascii(client.exe) && (!retail || RetailPathFits(directory))) return client;
     std::error_code error;
-    if (!fs::is_directory(directory / L"MelonLoader", error) ||
-        !fs::is_regular_file(directory / L"version.dll", error)) return client;
+    if (!retail && (!fs::is_directory(directory / L"MelonLoader", error) ||
+                   !fs::is_regular_file(directory / L"version.dll", error))) return client;
 
     const auto target = fs::canonical(_wcsicmp(directory.filename().c_str(), L"Client") == 0 ?
                                       directory.parent_path() : directory, error);
@@ -94,18 +103,22 @@ Instance PrepareClientPath(Instance client, const fs::path& state) {
     const auto relative = entry.lexically_relative(target);
     if (relative.empty() || *relative.begin() == L"..") throw Error(L"游戏入口与启动目录不匹配。");
 
-    auto alias = ShortAscii(target);
-    if (alias.empty() && !state.empty()) alias = AsciiAlias(target, state, client.id);
-    for (auto parent = target.parent_path(); alias.empty() && parent.has_relative_path(); parent = parent.parent_path())
-        alias = AsciiAlias(target, parent, client.id);
-    if (!alias.empty()) {
-        auto exe = ShortAscii(alias / relative);
-        if (!exe.empty() && fs::equivalent(exe, entry, error)) {
-            if (fs::equivalent(client.cwd, directory, error)) client.cwd = exe.parent_path();
-            client.exe = std::move(exe);
-            return client;
-        }
+    const auto use = [&](fs::path exe) {
+        if (exe.empty() || (retail && !RetailPathFits(exe.parent_path())) || !fs::equivalent(exe, entry, error))
+            return false;
+        if (fs::equivalent(client.cwd, directory, error)) client.cwd = exe.parent_path();
+        client.exe = std::move(exe);
+        return true;
+    };
+    if (use(ShortAscii(entry, true))) return client;
+    const auto useAlias = [&](const fs::path& base) {
+        const auto alias = AsciiAlias(target, base, relative, client.id, retail);
+        return !alias.empty() && use(ShortAscii(alias / relative));
+    };
+    if (!state.empty() && useAlias(state)) return client;
+    for (auto parent = target.parent_path(); parent.has_relative_path(); parent = parent.parent_path()) {
+        if (useAlias(parent)) return client;
     }
-    throw Error(L"无法建立旧版运行组件可读取的游戏路径。请将玩家包放在本机磁盘的英文路径下。");
+    throw Error(L"无法为游戏建立短路径。请把启动器或玩家包移到本机磁盘中较短的英文目录。");
 }
 }

@@ -57,6 +57,7 @@ std::wstring Lower(std::wstring value) {
 }
 
 struct HttpUnavailable : Error { using Error::Error; };
+struct CertificateError : Error { using Error::Error; };
 
 [[noreturn]] void HttpError(std::wstring_view action) {
     const DWORD code = GetLastError();
@@ -67,34 +68,58 @@ struct HttpUnavailable : Error { using Error::Error; };
     throw Error(std::wstring(action) + L"失败。 " + ErrorText(code));
 }
 
-Certificate LoadCertificate(const fs::path& path) {
+Certificate ReadDerCertificate(const BYTE* bytes, DWORD size) {
+    Certificate certificate(CertCreateCertificateContext(X509_ASN_ENCODING, bytes, size), CertFreeCertificateContext);
+    if (!certificate) throw CertificateError(L"CA 文件无法识别。请选择房主提供的 .pem、.crt 或 .cer 文件。");
+    return certificate;
+}
+
+bool IsCertificateRoot(PCCERT_CONTEXT certificate) {
+    return CertCompareCertificateName(X509_ASN_ENCODING, &certificate->pCertInfo->Subject, &certificate->pCertInfo->Issuer);
+}
+
+std::vector<Certificate> LoadCaCertificates(const fs::path& path) {
     winrt::file_handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     LARGE_INTEGER size{};
     if (!file || !GetFileSizeEx(file.get(), &size) || size.QuadPart <= 0 || size.QuadPart > 1024 * 1024) {
-        throw Error(L"无法读取区服根证书。");
+        throw CertificateError(L"无法读取区服 CA 证书。请重新选择文件。");
     }
     std::vector<BYTE> bytes(static_cast<size_t>(size.QuadPart));
     DWORD got = 0;
     if (!ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) || got != bytes.size()) {
-        throw Error(L"无法读取区服根证书。");
+        throw CertificateError(L"无法读取区服 CA 证书。请重新选择文件。");
     }
-    if (bytes[0] == '-') {
-        DWORD decoded = 0;
-        auto pem = reinterpret_cast<const char*>(bytes.data());
-        if (!CryptStringToBinaryA(pem, got, CRYPT_STRING_BASE64HEADER, nullptr, &decoded, nullptr, nullptr)) {
-            throw Error(L"区服证书 PEM 格式无效。");
+    std::vector<Certificate> certificates;
+    constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----";
+    constexpr std::string_view end = "-----END CERTIFICATE-----";
+    const auto trimStart = [](std::string_view value) {
+        const auto start = value.find_first_not_of(" \t\r\n");
+        return start == value.npos ? std::string_view{} : value.substr(start);
+    };
+    std::string_view pem(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (pem.starts_with("\xef\xbb\xbf")) pem.remove_prefix(3);
+    pem = trimStart(pem);
+    if (pem.starts_with(begin)) {
+        while (!pem.empty()) {
+            const auto footer = pem.find(end, begin.size());
+            if (!pem.starts_with(begin) || footer == pem.npos) throw CertificateError(L"区服 CA 的 PEM 内容不完整。");
+            const auto length = static_cast<DWORD>(footer + end.size());
+            DWORD decoded = 0;
+            if (!CryptStringToBinaryA(pem.data(), length, CRYPT_STRING_BASE64HEADER, nullptr, &decoded, nullptr, nullptr))
+                throw CertificateError(L"区服 CA 的 PEM 内容无效。");
+            std::vector<BYTE> der(decoded);
+            if (!CryptStringToBinaryA(pem.data(), length, CRYPT_STRING_BASE64HEADER, der.data(), &decoded, nullptr, nullptr))
+                throw CertificateError(L"区服 CA 的 PEM 内容无效。");
+            certificates.push_back(ReadDerCertificate(der.data(), decoded));
+            pem = trimStart(pem.substr(length));
         }
-        std::vector<BYTE> der(decoded);
-        if (!CryptStringToBinaryA(pem, got, CRYPT_STRING_BASE64HEADER, der.data(), &decoded, nullptr, nullptr)) {
-            throw Error(L"区服证书 PEM 格式无效。");
-        }
-        bytes = std::move(der);
+    } else {
+        certificates.push_back(ReadDerCertificate(bytes.data(), got));
     }
-    Certificate certificate(CertCreateCertificateContext(X509_ASN_ENCODING, bytes.data(),
-                               static_cast<DWORD>(bytes.size())), CertFreeCertificateContext);
-    if (!certificate) throw Error(L"区服证书格式无效。");
-    return certificate;
+    if (std::ranges::none_of(certificates, [](const auto& cert) { return IsCertificateRoot(cert.get()); }))
+        throw CertificateError(L"证书文件缺少根证书。请向房主索取 CA 根证书或包含根证书的证书链。");
+    return certificates;
 }
 
 void CheckCertificateChain(const Realm& realm, PCCERT_CONTEXT peer, HCERTCHAINENGINE engine, bool pinned) {
@@ -106,7 +131,7 @@ void CheckCertificateChain(const Realm& realm, PCCERT_CONTEXT peer, HCERTCHAINEN
     PCCERT_CHAIN_CONTEXT chain = nullptr;
     if (!CertGetCertificateChain(engine, peer, nullptr, peer->hCertStore, &parameters,
                                  CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, nullptr, &chain)) {
-        throw Error(L"无法验证区服证书链。");
+        throw CertificateError(L"无法验证区服证书链。");
     }
     std::unique_ptr<const CERT_CHAIN_CONTEXT, decltype(&CertFreeCertificateChain)> verified(chain, CertFreeCertificateChain);
     SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl{};
@@ -120,30 +145,38 @@ void CheckCertificateChain(const Realm& realm, PCCERT_CONTEXT peer, HCERTCHAINEN
     CERT_CHAIN_POLICY_STATUS status{};
     status.cbSize = sizeof(status);
     if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy, &status) || status.dwError) {
-        throw Error(L"区服证书的主机名、有效期或信任链无效。");
+        throw CertificateError(L"区服证书与地址、有效期或选用的 CA 不匹配。请向房主核对。");
     }
 }
 
 void CheckPrivateRoot(const Realm& realm, PCCERT_CONTEXT peer) {
-    auto root = LoadCertificate(realm.ca);
+    const auto certificates = LoadCaCertificates(realm.ca);
     auto closeStore = [](void* store) { CertCloseStore(store, 0); };
     std::unique_ptr<void, decltype(closeStore)> roots(
         CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, nullptr), closeStore);
-    if (!roots || !CertAddCertificateContextToStore(roots.get(), root.get(), CERT_STORE_ADD_ALWAYS, nullptr)) {
-        throw Error(L"无法载入指定的区服根证书。");
+    std::unique_ptr<void, decltype(closeStore)> intermediates(
+        CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, nullptr), closeStore);
+    if (!roots || !intermediates) throw CertificateError(L"无法载入区服 CA 证书链。");
+    for (const auto& cert : certificates) {
+        const auto store = IsCertificateRoot(cert.get()) ? roots.get() : intermediates.get();
+        if (!CertAddCertificateContextToStore(store, cert.get(), CERT_STORE_ADD_ALWAYS, nullptr))
+            throw CertificateError(L"无法载入区服 CA 证书链。");
     }
     CERT_CHAIN_ENGINE_CONFIG config{};
     config.cbSize = sizeof(config);
     config.hExclusiveRoot = roots.get();
+    HCERTSTORE supplied = intermediates.get();
+    config.cAdditionalStore = 1;
+    config.rghAdditionalStore = &supplied;
     HCERTCHAINENGINE raw = nullptr;
-    if (!CertCreateCertificateChainEngine(&config, &raw)) throw Error(L"无法创建区服证书链。");
+    if (!CertCreateCertificateChainEngine(&config, &raw)) throw CertificateError(L"无法创建区服证书链。");
     std::unique_ptr<void, decltype(&CertFreeCertificateChainEngine)> engine(raw, CertFreeCertificateChainEngine);
     CheckCertificateChain(realm, peer, raw, false);
 }
 
 void ValidatePeer(const Realm& realm, PCCERT_CONTEXT peer) {
     if (!realm.pin.empty() && Sha256(peer->pbCertEncoded, peer->cbCertEncoded) != realm.pin) {
-        throw Error(L"区服证书指纹不匹配。请联系服主核对邀请地址。");
+        throw CertificateError(L"区服证书指纹不匹配。请向房主索取最新邀请。");
     }
     if (!realm.ca.empty()) CheckPrivateRoot(realm, peer);
     else if (!realm.pin.empty()) CheckCertificateChain(realm, peer, nullptr, true);
@@ -153,7 +186,7 @@ std::vector<BYTE> VerifyPeer(HINTERNET request, const Realm& realm) {
     PCCERT_CONTEXT context = nullptr;
     DWORD size = sizeof(context);
     if (!WinHttpQueryOption(request, WINHTTP_OPTION_SERVER_CERT_CONTEXT, &context, &size) || !context) {
-        throw Error(L"无法在发送账号数据前检查当前连接的证书。");
+        throw CertificateError(L"无法在发送账号数据前检查当前连接的证书。");
     }
     Certificate peer(context, CertFreeCertificateContext);
     ValidatePeer(realm, peer.get());
@@ -187,6 +220,10 @@ void CheckSaveSize(std::wstring_view path, size_t bytes) {
         throw Error(L"可迁移进度超过区服的 8 MiB 上限。");
 }
 
+}
+
+void ValidateRealmCaFile(const fs::path& certificate) {
+    if (!certificate.empty()) LoadCaCertificates(certificate);
 }
 
 class Http {
@@ -323,6 +360,8 @@ RealmAccount::RealmAccount(const Realm& address) : realm(address) {
                 region = std::move(probe.body);
                 return;
             }
+        } catch (const CertificateError&) {
+            throw;
         } catch (const Error&) {}
     }
     direct = std::make_unique<Http>(realm);
@@ -514,7 +553,7 @@ void WaitForStockBootstrap(const StockBootstrap& bootstrap, const StartedProcess
     case WAIT_OBJECT_0 + 2:
         return;
     case WAIT_TIMEOUT:
-        throw Error(L"游戏在 90 秒内未从本机网关取得联机配置。请查看 MelonLoader/Latest.log 和 Windows 保护历史。");
+        throw Error(L"游戏在 90 秒内未请求完整联机配置，启动器将结束本次启动。请查看游戏日志。");
     default:
         throw Error(L"无法确认游戏已取得联机配置。" + ErrorText(GetLastError()));
     }
@@ -583,14 +622,12 @@ void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& 
     auto run = state / L"gateways" / instance.id / tag;
     fs::create_directories(run);
     fs::path certificate;
-    if (!realm.pin.empty()) {
-        if (auth.peer.empty()) throw Error(L"未获得已验证的区服证书。");
-        certificate = run / (L"of-leaf-" + realm.pin + L".pem");
+    if (!realm.pin.empty() || !realm.ca.empty()) {
+        if (auth.peer.empty()) throw CertificateError(L"未获得已验证的区服证书。");
+        // Reuse the authenticated leaf for the game session, including CA-only realms.
+        const auto fingerprint = Sha256(auth.peer.data(), static_cast<DWORD>(auth.peer.size()));
+        certificate = run / (L"of-leaf-" + fingerprint + L".pem");
         WriteAtomically(certificate, Pem(auth.peer.data(), static_cast<DWORD>(auth.peer.size())));
-    } else if (!realm.ca.empty()) {
-        auto root = LoadCertificate(realm.ca);
-        certificate = run / L"realm-ca.pem";
-        WriteAtomically(certificate, Pem(root->pbCertEncoded, root->cbCertEncoded));
     }
     auto environment = PlayerEnvironment(L"OF_");
     const auto host = L"127.0.0.1:" + std::to_wstring(instance.dispatchPort);
@@ -669,6 +706,34 @@ bool IsLanIp(const std::wstring& host) {
            (IN6_IS_ADDR_LOOPBACK(&v6) || (v6.u.Byte[0] & 0xfe) == 0xfc);
 }
 
+bool ClipboardSpace(wchar_t c) {
+    return iswspace(c) || c == L'\u00a0' || c == L'\u202f' || c == L'\u3000';
+}
+
+std::wstring_view TrimLink(std::wstring_view text) {
+    while (!text.empty() && ClipboardSpace(text.front())) text.remove_prefix(1);
+    while (!text.empty() && ClipboardSpace(text.back())) text.remove_suffix(1);
+    return text;
+}
+
+std::wstring_view StripEnvelope(std::wstring_view text) {
+    constexpr std::wstring_view pairs[]{L"\"\"", L"''", L"“”", L"‘’", L"「」", L"『』", L"``", L"<>"};
+    constexpr std::wstring_view punctuation = L"。，；";
+    text = TrimLink(text);
+    while (!text.empty()) {
+        if (punctuation.find(text.back()) != punctuation.npos) {
+            text.remove_suffix(1);
+            text = TrimLink(text);
+            continue;
+        }
+        if (text.size() < 2 || std::ranges::none_of(pairs, [&](auto pair) {
+                return text.front() == pair.front() && text.back() == pair.back();
+            })) break;
+        text = TrimLink(text.substr(1, text.size() - 2));
+    }
+    return text;
+}
+
 Realm ParseAddress(std::wstring address, const fs::path& certificate) {
     auto fragment = address.find(L'#');
     std::wstring pin;
@@ -678,8 +743,9 @@ Realm ParseAddress(std::wstring address, const fs::path& certificate) {
         if (pin.size() != 64 || !IsHex(pin)) throw Error(L"区服邀请指纹无效。");
         address.resize(fragment);
     }
-    if (address.empty() || address.size() > 640 || address.find_first_of(L"\\@?%<>\"'`()\r\n\t ") != std::wstring::npos ||
-        address.find(L'\0') != std::wstring::npos) throw Error(L"请输入有效的区服地址。");
+    if (address.empty() || address.size() > 640 || address.find_first_of(L"\\@?%<>\"'`()") != std::wstring::npos ||
+        std::ranges::any_of(address, [](wchar_t c) { return c < 32 || ClipboardSpace(c); }))
+        throw Error(L"请只粘贴房主给的区服地址或完整邀请。");
     if (address.find(L"://") == std::wstring::npos) address = L"https://" + address;
     URL_COMPONENTS parts{};
     parts.dwStructSize = sizeof(parts);
@@ -688,13 +754,19 @@ Realm ParseAddress(std::wstring address, const fs::path& certificate) {
     if (!WinHttpCrackUrl(address.c_str(), static_cast<DWORD>(address.size()), ICU_REJECT_USERPWD, &parts) ||
         (parts.nScheme != INTERNET_SCHEME_HTTPS && parts.nScheme != INTERNET_SCHEME_HTTP) || !parts.dwHostNameLength || !parts.nPort ||
         (parts.dwUrlPathLength && std::wstring_view(parts.lpszUrlPath, parts.dwUrlPathLength) != L"/")) {
-        throw Error(L"请输入 HTTPS 邀请或局域网 HTTP 地址，可附带端口。");
+        throw Error(L"区服地址格式有误。请复制完整邀请，或填写 https://主机:端口。");
     }
     const bool plainLan = parts.nScheme == INTERNET_SCHEME_HTTP;
     const size_t start = plainLan ? 7 : 8;
-    auto authority = address.substr(start, address.find(L'/', start) - start);
-    if (authority.ends_with(L':')) throw Error(L"区服端口无效。");
-    bool explicitPort = authority.find(L':', authority.starts_with(L'[') ? authority.find(L']') : 0) != std::wstring::npos;
+    const auto authority = std::wstring_view(address).substr(start, address.find(L'/', start) - start);
+    const auto separator = authority.find(L':', authority.starts_with(L'[') ? authority.find(L']') : 0);
+    const bool explicitPort = separator != authority.npos;
+    if (explicitPort) {
+        const auto digits = authority.substr(separator + 1);
+        if (digits.empty() || digits.size() > 5 || !std::ranges::all_of(digits, [](wchar_t c) { return c >= L'0' && c <= L'9'; }) ||
+            (digits.size() == 5 && digits > L"65535"))
+            throw Error(L"区服端口无效。请使用房主给出的数字端口。");
+    }
     unsigned port = explicitPort ? parts.nPort : plainLan ? 18881 : 18443;
     auto host = Lower(std::wstring(parts.lpszHostName, parts.dwHostNameLength));
     if (host.starts_with(L'[') && host.ends_with(L']')) host = host.substr(1, host.size() - 2);
@@ -708,35 +780,34 @@ Realm ParseAddress(std::wstring address, const fs::path& certificate) {
     return {host, port, origin, pin, certificate, plainLan};
 }
 
-std::wstring StripEnvelope(std::wstring text) {
-    text = Trim(std::move(text));
-    for (const auto pair : {L"\"\"", L"''", L"“”", L"‘’", L"``", L"<>"}) {
-        if (text.size() >= 2 && text.front() == pair[0] && text.back() == pair[1]) {
-            text = Trim(text.substr(1, text.size() - 2));
-        }
-    }
-    return text;
-}
 }
 
 Realm ParseRealm(std::wstring address, const fs::path& certificate) {
     if (address.size() > MaxRealmInput) throw Error(L"区服邀请过长。");
-    address = StripEnvelope(std::move(address));
-    const auto divider = address.find(L"](");
-    if (!address.starts_with(L'[') || divider == address.npos) return ParseAddress(std::move(address), certificate);
-    if (!address.ends_with(L')')) throw Error(L"区服邀请链接不完整。");
-    auto label = Trim(address.substr(1, divider - 1));
-    auto target = StripEnvelope(address.substr(divider + 2, address.size() - divider - 3));
-    const auto scheme = Lower(target);
-    if (!scheme.starts_with(L"https://") && !scheme.starts_with(L"http://"))
-        throw Error(L"区服邀请链接需要 HTTPS 或局域网 HTTP 地址。");
-    auto realm = ParseAddress(std::move(target), certificate);
-    // A link can have a plain caption. When its caption shows an address, verify both identities.
-    if (label.find_first_of(L".:/#@?%\\[]") != label.npos) {
-        auto shown = ParseAddress(StripEnvelope(std::move(label)), certificate);
-        if (shown.origin != realm.origin || shown.pin != realm.pin) throw Error(L"邀请中显示的区服地址或指纹与链接目标不一致。");
+    // Chat clients can insert these formatting marks into URLs when copying a link.
+    std::erase_if(address, [](wchar_t c) { return c == L'\u200b' || c == L'\u2060' || c == L'\ufeff'; });
+    const auto text = StripEnvelope(address);
+    if (text.starts_with(L'[')) {
+        for (auto close = text.find(L']'); close != text.npos; close = text.find(L']', close + 1)) {
+            auto target = TrimLink(text.substr(close + 1));
+            if (!target.starts_with(L'(')) continue;
+            if (!target.ends_with(L')')) throw Error(L"区服邀请链接不完整。请复制完整链接。");
+            target = StripEnvelope(target.substr(1, target.size() - 2));
+            const auto scheme = Lower(std::wstring(target));
+            if (!scheme.starts_with(L"https://") && !scheme.starts_with(L"http://"))
+                throw Error(L"区服邀请链接需要 HTTPS 或局域网 HTTP 地址。");
+            auto realm = ParseAddress(std::wstring(target), certificate);
+            const auto label = StripEnvelope(text.substr(1, close - 1));
+            // A visible address must describe the same endpoint and trust as the click target.
+            if (label.find_first_of(L".:/#@?%\\[]") != label.npos) {
+                const auto shown = ParseAddress(std::wstring(label), certificate);
+                if (shown.origin != realm.origin || shown.pin != realm.pin)
+                    throw Error(L"邀请显示的地址或指纹与链接目标不一致，请向房主索取原邀请。");
+            }
+            return realm;
+        }
     }
-    return realm;
+    return ParseAddress(std::wstring(text), certificate);
 }
 
 Environment PlayerEnvironment(std::wstring_view excluded) {
@@ -850,7 +921,7 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
         if (instance.runtime.empty()) instance.runtime = StockClientRuntime(instance.kit);
         CheckStockRuntime(instance);
     }
-    const auto launch = PrepareClientPath(instance, state);
+    const auto launch = PrepareClientPath(instance, state, stock);
     auto environment = PlayerEnvironment(L"OF_SF_");
     environment.erase(L"OF_LOCAL_GAME_PORT");
     const bool direct = instance.kit.empty();

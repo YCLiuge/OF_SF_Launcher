@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import tempfile
@@ -344,6 +345,27 @@ def interop_seed(client, stock_payload):
     return {root + name: data for name, data in outputs.items()}
 
 
+def overfield_mod_payload(directory):
+    """Stage the supplied Mod files for installation through the launcher switches."""
+    directory = Path(directory)
+    if not directory.is_dir():
+        raise ValueError(f"Expected an OverField Mod directory: {directory}")
+    mod_names = ("mod.dll", "OverField.PrivateServer.dll")
+    files = {}
+    for name in (*mod_names, "Chat.Client.dll"):
+        file = directory / name
+        try:
+            mode = file.stat(follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode) or not (data := file.read_bytes()):
+            raise ValueError(f"Expected a nonempty regular Mod file: {file}")
+        files[name] = data
+    if not any(name in files for name in mod_names):
+        raise ValueError(f"Expected mod.dll or OverField.PrivateServer.dll in {directory}")
+    return {"stock-client/overfield-mod/" + name: data for name, data in files.items()}
+
+
 def assemble(args):
     file_version(args.launcher, production_only=True)
     payload = {"OFLauncher.exe": args.launcher.read_bytes()}
@@ -384,6 +406,8 @@ def assemble(args):
                     raise ValueError("Conflicting prepared interop versions")
                 payload.update(seed)
         payload.update(resource_views(args.resource_view))
+    if args.overfield_mod:
+        payload.update(overfield_mod_payload(args.overfield_mod))
 
     for name in payload:
         parts = name.split("/")
@@ -447,6 +471,8 @@ if __name__ == "__main__":
     parser.add_argument("--stock-zip", type=Path, help="OF_SF_Launcher release for the offline stock components. Defaults to --player-zip")
     parser.add_argument("--interop-seed", action="append", type=Path, default=[], metavar="PREPARED_CLIENT",
                         help="Bundle generated interop output from a launcher-prepared Client directory (repeatable)")
+    parser.add_argument("--overfield-mod", type=Path, metavar="DIRECTORY",
+                        help="Bundle mod.dll and/or OverField.PrivateServer.dll and optional Chat.Client.dll")
     parser.add_argument("--resource-view", action="append", nargs=2, type=Path, default=[],
                         metavar=("RECIPE_INDEX", "ORIGINAL_MANIFEST"),
                         help="Bundle a compiled Rust retail recipe and its matching stock manifest")
@@ -462,7 +488,7 @@ if __name__ == "__main__":
         install_runtime(files, args.launcher, "host")
         if args.player_zip:
             install_runtime(files, args.launcher, "OverField-Server")
-        if args.dotnet_zip or args.resource_view:
+        if args.dotnet_zip or args.resource_view or args.overfield_mod:
             install_runtime(files, args.launcher, "stock-client")
     write_zip(files, args.output)
     digest = sha256(args.output)

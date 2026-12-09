@@ -179,8 +179,10 @@ int Run(const std::vector<std::wstring>& options) {
             const auto status = InspectOverFieldMod(client);
             result.SetNamedValue(L"status", JsonValue::CreateNumberValue(static_cast<unsigned>(status.core)));
             result.SetNamedValue(L"private", JsonValue::CreateNumberValue(static_cast<unsigned>(status.privateServer)));
-        } else if (options[0] == L"--test-client-path" && options.size() == 4) {
-            const auto client = PrepareClientPath(AddExe(fs::absolute(options[1])), fs::absolute(options[2]));
+        } else if (options[0] == L"--test-client-path" && (options.size() == 4 || options.size() == 5)) {
+            const bool stock = options.size() == 5 && options[3] == L"stock";
+            if (options.size() == 5 && !stock) return 2;
+            const auto client = PrepareClientPath(AddExe(fs::absolute(options[1])), fs::absolute(options[2]), stock);
             SetText(result, L"entry", client.exe.native());
             SetText(result, L"workingDirectory", client.cwd.native());
         } else if (options[0] == L"--test-gateway-ports" && options.size() == 4) {
@@ -240,7 +242,7 @@ int Run(const std::vector<std::wstring>& options) {
             target.gamePort = port(L"game");
             if (!target.kit.empty()) ApplyClientDefaults(target, target.kit);
             for (const auto& argument : config.GetNamedArray(L"arguments")) target.arguments.emplace_back(argument.GetString());
-            auto realm = ParseRealm(Text(config, L"realm"));
+            auto realm = ParseRealm(Text(config, L"realm"), fs::path(Text(config, L"certificate")));
             Credentials fixture;
             fixture.username = L"launcher_fixture";
             fixture.password = L"a synthetic test credential";

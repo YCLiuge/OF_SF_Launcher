@@ -150,7 +150,8 @@ bool ModInstalled(ModState state) { return state == ModState::Enabled || state =
 void RefreshModControls(HWND window, const ClientForm& form) {
     const auto core = form.modStatus.core, redirect = form.modStatus.privateServer;
     const bool canEditCore = core != ModState::NeedsLoader && core != ModState::Conflict;
-    const bool canEditPrivate = ModInstalled(redirect) || (redirect == ModState::Available && !form.files.privateServer.empty());
+    const bool canEditPrivate = ModInstalled(redirect) ||
+                                (redirect == ModState::Available && (form.modStatus.bundledPrivateServer || !form.files.privateServer.empty()));
     EnableWindow(GetDlgItem(window, ID_OVERFIELD_MOD), canEditCore);
     EnableWindow(GetDlgItem(window, ID_PRIVATE_SERVER_MOD), canEditPrivate);
     EnableWindow(GetDlgItem(window, ID_MOD_FILES), canEditCore || redirect == ModState::Available || ModInstalled(redirect));
@@ -167,6 +168,7 @@ void RefreshModControls(HWND window, const ClientForm& form) {
         Put(window, ID_MOD_NOTE, note);
     } else if (core == ModState::NeedsLoader) Put(window, ID_MOD_NOTE, L"需要已配置 MelonLoader 的客户端");
     else if (core == ModState::Conflict || redirect == ModState::Conflict) Put(window, ID_MOD_NOTE, L"Mods 目录存在无法接管的同名文件");
+    else if (form.modStatus.bundledCore || form.modStatus.bundledPrivateServer) Put(window, ID_MOD_NOTE, L"可直接勾选便携包内的 Mod");
     else if (IsStockClient(form.client)) Put(window, ID_MOD_NOTE, L"首次安装会准备联机客户端");
     else if (!ModInstalled(core) && !ModInstalled(redirect)) Put(window, ID_MOD_NOTE, L"可选择本地 DLL 或勾选安装作者版");
     else Put(window, ID_MOD_NOTE, L"");
@@ -184,6 +186,8 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             SendDlgItemMessageW(window, ID_CLIENT_NAME, EM_LIMITTEXT, 256, 0);
             Put(window, ID_CLIENT_KIT, client->kit.native());
             Put(window, ID_CLIENT_CERT, client->ca.native());
+            SendDlgItemMessageW(window, ID_CLIENT_CERT, EM_SETCUEBANNER, FALSE,
+                                reinterpret_cast<LPARAM>(L"房主提供的 CA 证书"));
             Put(window, ID_CLIENT_RUNTIME, client->runtime.native());
             SetDlgItemInt(window, ID_CLIENT_DISPATCH, client->dispatchPort ? client->dispatchPort : 18881, FALSE);
             SetDlgItemInt(window, ID_CLIENT_GAME, client->gamePort ? client->gamePort : 11033, FALSE);
@@ -251,9 +255,10 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             return TRUE;
         case ID_PICK_KIT: case ID_PICK_CERT: case ID_PICK_RUNTIME: {
             const int choice = LOWORD(wparam);
-            const auto path = choice == ID_PICK_CERT ? Pick(window, L"区服证书", L"*.pem;*.crt;*.cer") :
+            const auto path = choice == ID_PICK_CERT ? Pick(window, L"选择区服 CA 证书", L"*.pem;*.crt;*.cer") :
                               Pick(window, choice == ID_PICK_KIT ? L"选择原版玩家兼容组件 OverField-Server" : L"选择便携运行时目录");
             if (!path.empty()) {
+                if (choice == ID_PICK_CERT) ValidateRealmCaFile(path);
                 Put(window, choice == ID_PICK_KIT ? ID_CLIENT_KIT : choice == ID_PICK_CERT ? ID_CLIENT_CERT : ID_CLIENT_RUNTIME,
                     path.native());
             }
@@ -283,6 +288,7 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
                     (!updated.runtime.empty() && !updated.runtime.is_absolute())) {
                     throw Error(L"证书和便携运行时必须使用绝对路径。");
                 }
+                if (updated.ca != form->client.ca) ValidateRealmCaFile(updated.ca);
                 if (!IsStockClient(form->client) || updated.channel != form->client.channel) updated.mode = L"ofsf";
                 ValidateOnlineLaunch(updated);
             }

@@ -258,12 +258,10 @@ void Home::Join(LoginPurpose purpose) {
         throw Error(L"请输入区服账号和密码。");
     }
     auto client = Selected();
-    auto realm = ParseRealm(endpoint, client ? client->ca : fs::path{});
     if (purpose == LoginPurpose::Launch) {
-        // A newly selected client may carry a different trust root for the same address.
         if (!SelectGame(client)) return;
         client = Selected();
-        realm.ca = client->ca;
+        if (!client) return;
         if (fields.password != Field(window_, ID_PASSWORD) || fields.username != Trim(Field(window_, ID_USERNAME))) {
             Status(L"请核对当前区服的账号和密码后再登录。");
             return;
@@ -276,6 +274,7 @@ void Home::Join(LoginPurpose purpose) {
             }
         }
     }
+    auto realm = ParseRealm(endpoint, client ? client->ca : fs::path{});
     const auto invite = Invite(realm);
     LoginState login{client ? *client : Instance{}, std::move(realm), std::move(fields)};
     login.purpose = purpose;

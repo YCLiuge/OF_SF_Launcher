@@ -69,7 +69,9 @@ def verify_home_forms(exe, temporary, invite):
         assert text(field(205)) == "尚未选择客户端"
         click(home, 223)
         wait(lambda: "区服地址" in text(field(219)), "空表单没有指向区服地址")
-        put(field(203), invite)
+        put(field(203), f"\ufeff「[{invite}]　(<{invite}>)」。")
+        user.SendMessageW(home, 0x111, (0x0200 << 16) | 203, field(203))
+        assert text(field(203)) == invite, "从聊天复制的邀请未在首页整理成标准地址"
         click(home, 223)
         wait(lambda: "账号和密码" in text(field(219)), "导入未提示账号")
         put(field(400), "save_fixture")

@@ -15,10 +15,23 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def verify(exe, source, root, legacy):
+def verify(exe, source, root, legacy=None, bundled=None):
     source_core = source / "mod.dll"
     source_private = source / "OverField.PrivateServer.dll"
     expected = digest(source_core), digest(source_private)
+    bundled_files = []
+    if bundled:
+        portable = root / "portable"
+        package = portable / "stock-client/overfield-mod"
+        package.mkdir(parents=True)
+        packaged_exe = portable / exe.name
+        shutil.copyfile(exe, packaged_exe)
+        exe = packaged_exe
+        for name in (source_core.name, source_private.name):
+            bundled_files.append(package / name)
+            shutil.copyfile(bundled / name, package / name)
+        bundled_digests = tuple(map(digest, bundled_files))
+
     client = root / "测试 客户端"
     (client / "MelonLoader/net6").mkdir(parents=True)
     shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/ping.exe", client / "launcher.exe")
@@ -44,6 +57,12 @@ def verify(exe, source, root, legacy):
     login = mods / "OFChannelLogin.dll"
     login.write_bytes(b"untouched OF launcher login")
     core, private = mods / source_core.name, mods / source_private.name
+    assert not core.exists() and not private.exists()
+    if bundled:
+        assert run("enable") == (enabled, available)
+        assert digest(core) == bundled_digests[0] and not private.exists()
+        assert run("enable-private") == (enabled, enabled)
+        assert digest(private) == bundled_digests[1]
     if legacy:
         assert run("enable", legacy) == (enabled, available)
         assert (client / "UserLibs/Chat.Client.dll").is_file() and digest(core) != expected[0]
@@ -75,6 +94,12 @@ def verify(exe, source, root, legacy):
     assert run("import", next_core, next_private) == (enabled, disabled)
     assert (digest(core), digest(parked)) == (digest(next_core), digest(next_private))
     assert run("enable-private") == (enabled, enabled)
+    assert digest(private) == digest(next_private)
+    if bundled:
+        assert run("disable") == (disabled, enabled)
+        assert not core.exists()
+        assert run("enable") == (enabled, enabled)
+        assert digest(core) == digest(next_core)
 
     game = subprocess.Popen([client / "launcher.exe", "-n", "15", "127.0.0.1"], stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -89,6 +114,9 @@ def verify(exe, source, root, legacy):
     core.write_bytes(b"a different Mod called mod.dll")
     assert run("status") == (conflict, enabled)
     run("import", source_core, error="冲突")
+    if bundled:
+        run("enable", error="冲突")
+        assert tuple(map(digest, bundled_files)) == bundled_digests
     assert core.read_bytes() == b"a different Mod called mod.dll"
     assert run("import", source_private) == (conflict, enabled)
     assert login.read_bytes() == b"untouched OF launcher login"
@@ -101,8 +129,10 @@ if __name__ == "__main__":
     cli.add_argument("exe", type=Path)
     cli.add_argument("source", type=Path)
     cli.add_argument("--legacy-zip", type=Path)
+    cli.add_argument("--bundled-dir", type=Path, help="test the DLLs from a packaged launcher")
     args = cli.parse_args()
+    exe, source = (path.resolve(strict=True) for path in (args.exe, args.source))
     with tempfile.TemporaryDirectory(prefix="of-mod-files-") as folder:
-        verify(args.exe.resolve(strict=True), args.source.resolve(strict=True), Path(folder),
-               args.legacy_zip.resolve(strict=True) if args.legacy_zip else None)
-    print("Mod files: install, update, disabled state, rollback, running game and conflict checks passed.")
+        verify(exe, source, Path(folder) / "standalone", legacy=args.legacy_zip.resolve(strict=True) if args.legacy_zip else None)
+        verify(exe, source, Path(folder) / "bundled", bundled=(args.bundled_dir or source).resolve(strict=True))
+    print("Mod files: offline and local install, update, disabled state, rollback, running game and conflict checks passed.")

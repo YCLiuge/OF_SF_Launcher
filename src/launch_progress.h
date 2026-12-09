@@ -30,7 +30,7 @@ constexpr StageDescription DescribeStage(LaunchStage stage, LaunchPath path = La
     case LaunchStage::PrepareBridge: return {total - preparation - 2, total, L"准备本机兼容网关"};
     case LaunchStage::RequestTicket: return {total - preparation - 1, total, L"申请游戏票据"};
     case LaunchStage::StartGame:     return {total - preparation, total, L"启动游戏进程"};
-    case LaunchStage::WaitForConfig: return {total, total, L"等待游戏读取联机配置"};
+    case LaunchStage::WaitForConfig: return {total, total, L"等待游戏请求联机配置"};
     case LaunchStage::GameStarted:   return {total, total, preparation ? L"游戏已请求联机配置" : L"游戏进程已启动", true};
     case LaunchStage::PrepareHost:   return {1, 2, L"准备本地服"};
     case LaunchStage::WaitForHost:   return {2, 2, L"等待本地服就绪"};

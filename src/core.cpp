@@ -557,6 +557,8 @@ ClientSetup ApplyClientDefaults(Instance& client, const fs::path& launcherFolder
             if (kit.empty()) kit = FindStockClientKit(client.kit);
             if (!kit.empty() || !ClientFile(client.exe))
                 UseInstalledSource(client, std::move(source), std::move(kit));
+            else if (client.sourceExe.empty())
+                client.sourceExe = std::move(source);
         }
     }
     const auto setup = PrepareClient(client, launcherFolder);

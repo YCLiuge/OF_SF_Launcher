@@ -9,6 +9,8 @@ enum class ModState { NeedsLoader, Available, Enabled, Disabled, Conflict };
 struct ModStatus {
     ModState core = ModState::NeedsLoader;
     ModState privateServer = ModState::NeedsLoader;
+    bool bundledCore = false;
+    bool bundledPrivateServer = false;
 };
 
 struct ModFiles {

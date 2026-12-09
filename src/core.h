@@ -89,7 +89,7 @@ std::vector<std::wstring> SplitArguments(const std::wstring& line);
 std::wstring JoinArguments(const std::vector<std::wstring>& arguments);
 Environment InheritedEnvironment(std::wstring_view excludePrefix);
 StartedProcess StartGame(const Instance& instance, const Environment* environment = nullptr);
-Instance PrepareClientPath(Instance client, const fs::path& state);
+Instance PrepareClientPath(Instance client, const fs::path& state, bool retail = false);
 bool SameVolume(const fs::path& left, const fs::path& right);
 StartedProcess StartProcess(const fs::path& executable, const fs::path& directory,
                             const std::vector<std::wstring>& arguments, const Environment* environment,

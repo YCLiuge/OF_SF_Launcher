@@ -104,7 +104,7 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
         click(owner, HELP)
         form = dialog("连接帮助")
         topics = user.GetDlgItem(form, TOPIC)
-        assert user.SendMessageW(topics, CB_GETCOUNT, 0, 0) == 3
+        assert user.SendMessageW(topics, CB_GETCOUNT, 0, 0) == 4
         assert user.SendMessageW(topics, CB_GETCURSEL, 0, 0) == expected
         heading = user.GetDlgItem(form, 321)
         assert text(heading)
@@ -112,10 +112,13 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
         old = text(heading)
         select(form, TOPIC, 0 if expected == 1 else 1)
         wait(lambda: text(heading) != old, "切换主题后帮助正文没有更新")
+        select(form, TOPIC, 3)
+        wait(lambda: "地址格式" in text(heading), "切换到排错主题后没有显示地址提示")
+        assert "Latest.log" in text(user.GetDlgItem(form, 326))
         user.PostMessageW(form, 0x10, 0, 0)
         closed("连接帮助")
 
-    picker_title = "选择游戏 EXE 或启动配置"
+    picker_title = "选择原版 launcher.exe 或联机分支入口"
     link_title = "关联玩家包的 player-settings.json 或 Client 下的 launcher.exe"
 
     def pick(path, title=picker_title):
@@ -123,6 +126,8 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
             path = " ".join(f'"{file.resolve(strict=True)}"' for file in path)
         else:
             path = str(path.resolve(strict=True))
+            if title.startswith("选择 Mod"):
+                path = f'"{path}"'
         picker = dialog(title)
         def ready_filename():
             field = filename_field(picker)

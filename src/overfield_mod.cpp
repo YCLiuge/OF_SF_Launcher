@@ -17,10 +17,21 @@ struct ModSlot {
 constexpr ModSlot coreMod{L"mod.dll", L"mod.Core"};
 constexpr ModSlot redirectMod{L"OverField.PrivateServer.dll", L"OverField.PrivateServer.PrivateServerMod"};
 constexpr auto chatLibrary = L"UserLibs/Chat.Client.dll";
+constexpr auto bundleFolder = L"stock-client/overfield-mod";
 
 bool File(const fs::path& path) {
     std::error_code error;
     return fs::is_regular_file(path, error);
+}
+
+fs::path BundledMod(const Instance& client, const wchar_t* filename) {
+    auto path = ExecutableFolder() / bundleFolder / filename;
+    if (File(path)) return path;
+    if (!client.kit.empty()) {
+        path = client.kit.parent_path() / bundleFolder / filename;
+        if (File(path)) return path;
+    }
+    return {};
 }
 
 bool PlainPath(const fs::path& path, bool directory) {
@@ -110,6 +121,14 @@ void CopyMod(const fs::path& from, const fs::path& to) {
 
 void CheckModFile(const fs::path& path, const ModSlot& slot) {
     if (!MatchesSlot(path, slot)) throw Error(L"所选文件不是此客户端支持的 " + std::wstring(slot.file) + L"。");
+}
+
+fs::path StageModFile(Staging& stage, const fs::path& source, const ModSlot& slot) {
+    if (source.empty()) return {};
+    const auto target = stage.Own(slot.file);
+    CopyMod(source, target);
+    CheckModFile(target, slot);
+    return target;
 }
 
 void FetchLegacyPackage(const Staging& stage, const fs::path& archive) {
@@ -225,9 +244,11 @@ ModStatus InspectOverFieldMod(const Instance& client, const fs::path& state) {
     if (IsStockClient(client)) {
         if (client.kit.empty()) return {};
         game = PreparedStockDirectory(client, state);
-        if (game.empty()) return {ModState::Available, ModState::Available};
     } else if (!LoaderAvailable(client)) return {};
-    return {InspectSlot(game, coreMod), InspectSlot(game, redirectMod)};
+    const auto core = game.empty() ? ModState::Available : InspectSlot(game, coreMod);
+    const auto redirect = game.empty() ? ModState::Available : InspectSlot(game, redirectMod);
+    return {core, redirect, core == ModState::Available && !BundledMod(client, coreMod.file).empty(),
+            redirect == ModState::Available && !BundledMod(client, redirectMod.file).empty()};
 }
 
 void ApplyOverFieldMod(const Instance& client, const ModChange& change) {
@@ -250,34 +271,36 @@ void ApplyOverFieldMod(const Instance& client, const ModChange& change) {
     }
     Staging stage{game};
     std::vector<Move> moves;
-    fs::path core, redirect;
+    fs::path core, chat;
 
-    const bool defaultCore = change.core.value_or(false) && change.files.core.empty() && state.core == ModState::Available;
+    const bool defaultCore = change.core.value_or(false) && !change.files.UpdatesCore() && state.core == ModState::Available;
+    const auto bundledCore = defaultCore ? BundledMod(client, coreMod.file) : fs::path{};
     const bool repairChat = change.core.value_or(false) && !change.files.UpdatesCore() && NeedsLegacyLibrary(game, state.core);
-    if (!change.files.archive.empty() || defaultCore || repairChat) {
-        const auto bundledCore = stage.Own(coreMod.file);
-        const auto bundledChat = stage.Own(L"Chat.Client.dll");
+    if (!change.files.archive.empty() || (defaultCore && bundledCore.empty()) || repairChat) {
+        const auto legacyCore = stage.Own(coreMod.file);
+        chat = stage.Own(L"Chat.Client.dll");
         stage.Own(L"package.zip");
         FetchLegacyPackage(stage, change.files.archive);
-        CheckModFile(bundledCore, coreMod);
-        if (!repairChat) core = bundledCore;
-        if (!File(game / chatLibrary)) {
-            if (!PlainPath(game / L"UserLibs", true) || !PlainPath(game / chatLibrary, false) || !File(bundledChat))
-                throw Error(L"无法安装旧版 Mod 的 Chat.Client.dll。");
-            fs::create_directories(game / L"UserLibs");
-            moves.push_back({bundledChat, game / chatLibrary, {}});
+        CheckModFile(legacyCore, coreMod);
+        if (!repairChat) core = legacyCore;
+    } else if (!bundledCore.empty() && !File(game / chatLibrary)) {
+        const auto library = bundledCore.parent_path() / L"Chat.Client.dll";
+        if (File(library)) {
+            chat = stage.Own(L"Chat.Client.dll");
+            CopyMod(library, chat);
         }
     }
-    if (!change.files.core.empty()) {
-        core = stage.Own(coreMod.file);
-        CopyMod(change.files.core, core);
-        CheckModFile(core, coreMod);
+    if (!chat.empty() && !File(game / chatLibrary)) {
+        if (!PlainPath(game / L"UserLibs", true) || !PlainPath(game / chatLibrary, false) || !File(chat))
+            throw Error(L"无法安装 Mod 的 Chat.Client.dll。");
+        fs::create_directories(game / L"UserLibs");
+        moves.push_back({chat, game / chatLibrary, {}});
     }
-    if (!change.files.privateServer.empty()) {
-        redirect = stage.Own(redirectMod.file);
-        CopyMod(change.files.privateServer, redirect);
-        CheckModFile(redirect, redirectMod);
-    }
+    if (core.empty()) core = StageModFile(stage, change.files.core.empty() ? bundledCore : change.files.core, coreMod);
+    auto privateSource = change.files.privateServer;
+    if (privateSource.empty() && change.privateServer.value_or(false) && state.privateServer == ModState::Available)
+        privateSource = BundledMod(client, redirectMod.file);
+    const auto redirect = StageModFile(stage, privateSource, redirectMod);
 
     PlanSlot(stage, moves, coreMod, state.core, change.core, core);
     PlanSlot(stage, moves, redirectMod, state.privateServer, change.privateServer, redirect);

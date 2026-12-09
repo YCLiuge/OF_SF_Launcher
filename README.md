@@ -1,4 +1,4 @@
-# OF Launcher 0.7.12.1
+# OF Launcher 0.7.12.2
 
 Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面内嵌游戏插画《绿荫小憩》。
 
@@ -6,13 +6,15 @@ Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面�
 
 把房主分享的完整 HTTPS 邀请粘贴到「区服地址或邀请」，包括 `#ofsf=` 和后面的证书指纹。也可直接粘贴聊天中复制的 `[链接](链接)` 或带外层引号的写法。填写邀请中的端口，只填域名或 IP 时默认使用 18443。
 
+房主另发了私有 CA 时，在「游戏设置 → 高级设置 → 区服 CA 证书」选择对应的 `.pem`、`.crt` 或 `.cer` 文件，再用原 HTTPS 地址连接。
+
 局域网区服开放明文 HTTP 登录时，可填写 `http://192.168.1.20:18881`。省略端口时使用 18881。通过启动器开启的本地服使用 HTTPS，请让房主复制完整邀请。
 
 填写该区服的账号和密码。点击「注册账号」后，输入的账号会在停顿或离开输入框时向当前区服查重。需要验证码的区服会先显示验证，再给出占用结果。勾选「记住密码」会把凭据保存在本机 Windows 凭据管理器中，并按区服及信任设置区分。
 
 首次启动优先识别游戏本体的 `launcher.exe`。启动器会查找附近的游戏、Windows 安装记录和常见的 TapTap 安装目录。只发现一份原版时自动选中，发现多份时可从下拉列表选择。也可点「选择…」手动选择原版入口、分支的 `of-launch.json` 或旧玩家包里的 `player-settings.json`。
 
-完整便携包支持直接选择 TapTap 或哔哩哔哩国服 PC 1.1.12 的原版 `launcher.exe`。点「登录并启动」后，首次启动会在游戏所在磁盘卷生成联机缓存，通过硬链接复用原版资源。进度条会显示客户端准备阶段。之后沿用缓存，换区服或调整自动端口时在启动进程中传入最新地址。
+完整便携包支持直接选择 TapTap 或哔哩哔哩国服 PC 1.1.12 的原版 `launcher.exe`。点「登录并启动」后，首次启动会在游戏所在磁盘卷生成联机缓存，通过硬链接复用原版资源。进度条会显示客户端准备阶段。之后沿用缓存，缓存路径过长时，启动器会为旧版游戏建立较短的入口。换区服或调整自动端口时在启动进程中传入最新地址。
 
 兼容网关在启动游戏前统一准备派发、更新配置和资源清单。活动缓存不完整时，可从游戏自带的完整清单继续启动。v0.7.12 便携包内置 TapTap 1.1.12 末版的隐藏角色资源视图，只有安装清单与该视图对应时才启用。其他原版或自定义资源包沿用自己的清单和游戏文件。
 
@@ -39,7 +41,7 @@ Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为
 
 安装后点「替换文件…」，选新版 DLL 并保存。每个插件保留自己的开关状态。也可以退出游戏后手动替换 `Mods` 里的同名文件，停用时使用相同的 `.oflauncher-disabled` 文件名。插件配置与其他 Mod 可以继续使用。「私服插件」支持识别启动器的区服启动标记，兼容网关仍负责登录和派发。
 
-首次只勾选「OverField Mod」会下载已适配的作者版，也可以导入旧版作者 `mod.zip`。`Chat.Client.dll` 随旧版 ZIP 安装，现有文件会沿用。 [OverField Mod 作者仓库](https://github.com/jianx14/OverField-Mod)
+便携包自带 OverField Mod 或私服插件时，首次勾选对应开关即可离线安装。启动器会沿用已安装或已停用的版本，自定义更新仍可通过「替换文件…」导入。旧包仍可下载已适配的作者版或导入旧版 `mod.zip`，旧版 ZIP 可补装 `Chat.Client.dll`。 [OverField Mod 作者仓库](https://github.com/jianx14/OverField-Mod)
 
 ## 导入个人存档
 
@@ -100,6 +102,8 @@ python -B tests\verify.py --runs 30
 完整便携包由 `tools/package_portable.py` 生成。输入为启动器 EXE、Rust 服务端发行 ZIP、EDB PostgreSQL 17 Windows x64 二进制 ZIP 和 Visual C++ x64 再发行目录 `Microsoft.VC143.CRT`。`--player-zip` 提供兼容网关，`--dotnet-zip` 指向 Microsoft 的 x64 .NET 6.0.36 运行时 ZIP。原版离线组件默认来自 `--player-zip`，也可用 `--stock-zip` 指定 OF_SF_Launcher 发行 ZIP。`--resource-view RECIPE_INDEX ORIGINAL_MANIFEST` 可重复指定，为不同原版添加由 Rust 配方生成的资源视图。打包机构建区服地址模块需要 .NET SDK。下面的命令使用解压在 `artifacts\Release-0.7.12` 的完整包。
 
 发布者可重复指定 `--interop-seed PREPARED_CLIENT`，为不同原版构建随包提供已生成的互操作组件。请使用由本次发行工具链刚完成联机准备的 `Client` 缓存目录。匹配的包体首次启动会直接安装这些组件，其余包体继续在本机生成。
+
+传入 `--overfield-mod DIRECTORY` 可随包携带目录中的 `mod.dll`、`OverField.PrivateServer.dll` 和可选的 `Chat.Client.dll`。目录里至少要有前两个 Mod 中的一份。玩家勾选相应 Mod 并保存后，启动器会从包内安装。
 
 ```powershell
 python -B tests\client_defaults.py artifacts\Release-test\OFLauncher.exe

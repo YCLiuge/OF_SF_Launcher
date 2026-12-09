@@ -64,6 +64,7 @@ struct Bridge {
 inline constexpr size_t MaxRealmInput = 2048;  // A chat link can contain the full invitation twice.
 inline constexpr DWORD MaxSavePreview = 8 * 1024 * 1024;
 Realm ParseRealm(std::wstring address, const fs::path& certificate = {});
+void ValidateRealmCaFile(const fs::path& certificate);
 std::wstring ProbeRealm(const Realm& realm);
 AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool registration,
                        const ProgressSink& progress = {});

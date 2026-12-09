@@ -34,13 +34,17 @@ def invite_fixture(exe, temporary):
     link = f"{origin}#ofsf={pin}"
     markdown = f"[{link}]({link})"
     report = temporary / "invite.json"
+    split = link[:21] + "\u200b\u2060" + link[21:]
     for value in (link, markdown, f'"{markdown}"', f" “{markdown}” ", f"<{link}>",
-                  f"[加入区服](<{link}>)", f"`{link}`"):
+                  f"[加入区服](<{link}>)", f"`{link}`", f"\ufeff\u200b{split}\u00a0",
+                  f"「『{markdown}』」。", f"[{link}]　 (<{split}>)", f"[<{link}>] ({link})"):
         result, _ = run(exe, report, "--test-parse-realm", value)
         assert result["ok"] and (result["origin"], result["pin"]) == (origin, pin), result
     for value in (f"[{link}](https://localhost:41578#ofsf={pin})", f"[{link}]({origin})",
                   f"[{link}]({link[:-1]}0)", f"[邀请]({link.replace('https:', 'http:')})",
                   f"[邀请]({link[:-1]})", markdown[:-1], f"[{link}](file:///invite)",
+                  f"[{link}] (https://localhost:41578#ofsf={pin})", f"[另一台.example]({link})",
+                  "https://localhost:65536", "https://localhost:+18443", "https://localhost:abc",
                   "http://103.45.137.51:18881", "http://player.example:18881", "http://0.0.0.0:18881",
                   f"http://192.168.1.20:18881#ofsf={pin}", "http://127.0.0.1:18881/local/v1/region"):
         result, _ = run(exe, report, "--test-parse-realm", value)
@@ -54,6 +58,40 @@ def invite_fixture(exe, temporary):
                             ("[局域网](http://172.16.0.2:18882)", "http://172.16.0.2:18882")):
         result, _ = run(exe, report, "--test-parse-realm", value)
         assert result["ok"] and result["origin"] == expected and not result["pin"], result
+
+
+def client_path_fixture(exe, temporary):
+    report = temporary / "client-path.json"
+    profile = str(uuid.UUID(int=42))
+    short = temporary / "stock" / profile / "Client"
+    deep = temporary / ("portable-" + "x" * 52) / ".of-launcher-clients" / profile / "Client"
+    hash_file = (Path("launcher_Data/yoo/DefaultPackage/ManifestFiles") /
+                 "PackageManifest_DefaultPackage_2026-10-21-14-05-50.hash")
+    payload = b"a" * 32
+    for client in (short, deep):
+        (client / "MelonLoader").mkdir(parents=True)
+        (client / "launcher.exe").touch()
+        (client / "version.dll").touch()
+        (client.parent / ".stock-ready").write_text("1\n", encoding="ascii")
+        manifest = Path("\\\\?\\" + str(client / hash_file))
+        manifest.parent.mkdir(parents=True)
+        manifest.write_bytes(payload)
+
+    path, _ = run(exe, report, "--test-client-path", short / "launcher.exe", temporary, "stock")
+    assert path["ok"] and Path(path["entry"]) == short / "launcher.exe", path
+    assert Path(path["workingDirectory"]) == short, path
+
+    original = deep / "launcher.exe"
+    assert str(original).isascii() and len(str(deep / hash_file)) >= 260, original
+    custom, _ = run(exe, report, "--test-client-path", original, temporary)
+    assert custom["ok"] and Path(custom["entry"]) == original, custom
+    path, _ = run(exe, report, "--test-client-path", original, temporary, "stock")
+    assert path["ok"], path
+    alias = Path(path["entry"])
+    assert alias != original and alias.samefile(original), path
+    assert Path(path["workingDirectory"]) == alias.parent, path
+    manifest = alias.parent / hash_file
+    assert len(str(manifest)) < 260 and manifest.read_bytes() == payload, manifest
 
 
 def launch_fixture(exe, temporary, runs):
@@ -179,12 +217,19 @@ def certificate(openssl, temporary, label):
 def network_fixture(exe, temporary, openssl):
     alpha, pin, root = certificate(openssl, temporary, "alpha")
     beta, _, wrong_root = certificate(openssl, temporary, "beta")
+    bundle = temporary / "ca-bundle.pem"
+    bundle.write_bytes(b"\xef\xbb\xbf\n " + wrong_root.read_bytes() + b"\n" + root.read_bytes())
+    der = temporary / "root.cer"
+    der.write_bytes(ssl.PEM_cert_to_DER_cert(root.read_text(encoding="ascii")))
     from launch_ui import verify_launch_ui
     verify_launch_ui(exe, temporary, alpha, root)
     report = temporary / "network.json"
     for contexts, tests in (
         ([alpha], [("--test-probe", pin, "-", True), ("--test-account", pin, "-", True),
                    ("--test-probe", "0" * 64, "-", False), ("--test-probe", None, root, True),
+                   ("--test-account", None, bundle, True), ("--test-account", None, der, True),
+                   ("--test-account", pin, root, True), ("--test-account", pin, wrong_root, False),
+                   ("--test-account", "0" * 64, root, False),
                    ("--test-account", None, wrong_root, False), ("--test-probe", None, "-", False)]),
         ([alpha, beta], [("--test-account", pin, "-", False)]),
     ):
@@ -333,7 +378,7 @@ def gateway_fixture(kit, temporary, script=None):
 
 
 def online_fixture(exe, kit, temporary, openssl):
-    context, pin, _ = certificate(openssl, temporary, "end-to-end")
+    context, pin, root = certificate(openssl, temporary, "end-to-end")
     launcher = temporary / "launcher"
     launcher.mkdir()
     binary = launcher / "Launcher.exe"
@@ -375,6 +420,10 @@ def online_fixture(exe, kit, temporary, openssl):
             for compatibility_host in (False, True):
                 if compatibility_host:
                     receipt.unlink()
+                    # The CA-only login must hand over the verified peer to the packaged gateway.
+                    settings["realm"] = f"https://localhost:{server.server_port}"
+                    settings["certificate"] = str(root)
+                    config.write_text(json.dumps(settings), encoding="utf-8")
                     # The fixture links this Windows DLL itself. Use the normal system copy beside it.
                     shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/version.dll", fixture / "version.dll")
                     (fixture / "MelonLoader").mkdir()
@@ -566,6 +615,7 @@ def main():
     temporary.mkdir()
     try:
         invite_fixture(exe, temporary)
+        client_path_fixture(exe, temporary)
         launches = launch_fixture(exe, temporary, args.runs)
         ui = []
         ui_initialization = []
