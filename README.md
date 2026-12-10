@@ -1,6 +1,8 @@
-# OF Launcher 0.7.13
+# OF Launcher 0.7.14
 
 Windows x64 原生启动器。双击 `OFLauncher.exe` 即可打开。主界面内嵌游戏插画《绿荫小憩》。
+
+第一次安装可以把教程里的整段提示复制给有电脑操作能力的 AI，也可以按 Windows 手动步骤安装。[让 AI 帮你安装 OF Launcher](docs/AI-INSTALL-WINDOWS.md)
 
 ## 连接服务器
 
