@@ -64,6 +64,8 @@
     <ClCompile Include="src\connection_help.cpp" />
     <ClCompile Include="src\host.cpp" />
     <ClCompile Include="src\online.cpp" />
+    <ClCompile Include="src\mod_content.cpp" />
+    <ClCompile Include="src\mod_broker.cpp" />
     <ClCompile Include="src\overfield_mod.cpp" />
     <ClCompile Include="src\gateway_ports.cpp" />
     <ClCompile Include="src\pictures.cpp" />
@@ -83,6 +85,8 @@
     <ClInclude Include="src\host.h" />
     <ClInclude Include="src\realm_session.h" />
     <ClInclude Include="src\online.h" />
+    <ClInclude Include="src\mod_content.h" />
+    <ClInclude Include="src\mod_broker.h" />
     <ClInclude Include="src\overfield_mod.h" />
     <ClInclude Include="src\resource.h" />
     <ClInclude Include="src\pictures.h" />

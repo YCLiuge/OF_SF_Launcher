@@ -1,11 +1,13 @@
 """Exercise stock launch confirmation and cleanup with an isolated Rust realm."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -23,6 +25,10 @@ BUILD = "2026-10-21-14-05-50"
 BILIBILI = "2026-10-21-14-06-13"
 NICKNAME = "Launch Fixture"
 HTTP = build_opener(ProxyHandler({}))
+BUNDLE = "1d9b2a1a87973b5ce1b5470fe2a657df"
+BUNDLE_DATA = b"complete fixture bundle"
+MANIFEST = (b"fixture.bundle" + bytes(4) + b"\x20\x00" + BUNDLE.encode("ascii") + b"\x08\x00"
+            + b"00000000" + struct.pack("<Q", len(BUNDLE_DATA)))
 
 
 def write(path, value):
@@ -88,10 +94,22 @@ def prepare_fixture(root, kit, protocol, cache_root):
         path.write_bytes(b"Fixture component")
     shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/version.dll", client / "version.dll")
     shutil.copyfile(source / "version", client / "version")
-    manifest = client / "launcher_Data/StreamingAssets/yoo/DefaultPackage"
+    manifest = source / "launcher_Data/yoo/DefaultPackage/ManifestFiles"
     manifest.mkdir(parents=True)
-    for name, text in ((".version", "fixture"), ("_fixture.bytes", "fixture manifest"), ("_fixture.hash", "fixture hash")):
-        (manifest / ("PackageManifest_DefaultPackage" + name)).write_text(text, encoding="ascii")
+    digest = hashlib.md5(MANIFEST).hexdigest().encode("ascii")
+    for name, content in ((".version", b"fixture"), ("_fixture.bytes", MANIFEST), ("_fixture.hash", digest)):
+        (manifest / ("PackageManifest_DefaultPackage" + name)).write_bytes(content)
+    cache = client / "launcher_Data/yoo/DefaultPackage/ManifestFiles"
+    cache.mkdir(parents=True)
+    for file in manifest.iterdir():
+        shutil.copyfile(file, cache / file.name)
+    (cache / "PackageManifest_DefaultPackage_fixture.bytes").write_bytes(b"incomplete previous download")
+    bundle = manifest.parent / "CacheFiles" / BUNDLE[:2] / BUNDLE / "__data"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_bytes(BUNDLE_DATA)
+    interrupted = cache.parent / "CacheFiles" / BUNDLE[:2] / BUNDLE / "__data"
+    interrupted.parent.mkdir(parents=True)
+    interrupted.write_bytes(b"partial")
     return entry, client
 
 
@@ -104,6 +122,13 @@ def game(mode, protocol, certificate, receipt):
     if mode in ("partial", "both"):
         config = post(origin + "/dispatch/client_hot_update", {})
         assert config["status"]
+        build, patch = config["currentVersion"].split("_")
+        resources = f"{config['hotOssUrl']}/{build}/"
+        for leaf, content in (("PackageManifest_DefaultPackage.version", patch.encode("ascii")),
+                              (f"PackageManifest_DefaultPackage_{patch}.bytes", MANIFEST),
+                              (BUNDLE + ".bundle", BUNDLE_DATA)):
+            with HTTP.open(resources + leaf, timeout=10) as resource:
+                assert resource.read() == content
         routes.append("client_hot_update")
     if mode == "both":
         region = post(origin + "/dispatch/region_info", {})

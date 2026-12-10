@@ -2,8 +2,10 @@
 
 #include "core.h"
 #include "launch_progress.h"
+#include <memory>
 
 namespace of {
+class ModBroker;
 struct Realm {
     std::wstring host;
     unsigned port;
@@ -59,6 +61,7 @@ struct Bridge {
     fs::path state;
     fs::path lease;
     winrt::handle game;
+    std::shared_ptr<ModBroker> modControl;
 };
 
 inline constexpr size_t MaxRealmInput = 2048;  // A chat link can contain the full invitation twice.
@@ -66,6 +69,9 @@ inline constexpr DWORD MaxSavePreview = 8 * 1024 * 1024;
 Realm ParseRealm(std::wstring address, const fs::path& certificate = {});
 void ValidateRealmCaFile(const fs::path& certificate);
 std::wstring ProbeRealm(const Realm& realm);
+std::wstring SyncRealmModContent(const Realm& realm, const Instance& instance, const fs::path& state);
+Instance PrepareOnlineStock(const Realm& realm, const Instance& client, const fs::path& state,
+                            const ProgressSink& progress, std::wstring& notice);
 AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool registration,
                        const ProgressSink& progress = {});
 JsonObject SaveRequest(const Realm& realm, const wchar_t* path, const JsonObject& body = nullptr);
@@ -80,4 +86,7 @@ void ValidateOnlineLaunch(const Instance& instance);
 LaunchPath ClientLaunchPath(const Instance& instance);
 DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
                    const fs::path& state, Bridge& bridge, const ProgressSink& progress = {});
+#ifdef OF_LAUNCHER_TEST_HOOKS
+void TestModRoleControl(const Realm& realm, const Instance& child, const JsonObject& config);
+#endif
 }

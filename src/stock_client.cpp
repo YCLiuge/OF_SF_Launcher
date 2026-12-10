@@ -1,6 +1,7 @@
 #include "stock_client.h"
 #include "host.h"
 #include "online.h"
+#include "mod_content.h"
 
 #include <array>
 #include <bcrypt.h>
@@ -157,7 +158,7 @@ struct TemporaryDirectory {
 };
 
 void StageFiles(const fs::path& source, const fs::path& cache, const fs::path& loader, const std::wstring& id,
-                const std::wstring& channel) {
+                const std::wstring& channel, const ManagedModRelease* release) {
     TemporaryDirectory stage(cache.parent_path());
     const auto client = stage.path / L"Client";
     fs::create_directory(client);
@@ -195,6 +196,7 @@ void StageFiles(const fs::path& source, const fs::path& cache, const fs::path& l
         }
     }
     fs::copy(loader, client, fs::copy_options::recursive);
+    if (release) StageManagedMod(*release, client);
     JsonObject owner;
     SetText(owner, L"instance", id);
     SetText(owner, L"source", source.native());
@@ -446,7 +448,13 @@ fs::path PreparedStockDirectory(const Instance& stock, const fs::path& state) {
     return client;
 }
 
-Instance PrepareStockClient(const Instance& stock, const fs::path& state, const ProgressSink& progress) {
+Instance PrepareStockClient(const Instance& source, const fs::path& state, const ProgressSink& progress,
+                            const ManagedModRelease* release) {
+    auto stock = source;
+    if (release) {
+        stock.id = release->instanceId;
+        stock.managedModEnvironment = release->environment;
+    }
     ReportStage(progress, LaunchStage::PrepareClient);
     const auto root = CacheRoot(stock.exe, state);
     std::error_code error;
@@ -466,10 +474,11 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
     if (fs::exists(home)) {
         if (!CacheBelongsTo(home, stock))
             throw Error(L"联机缓存的来源、渠道或游戏版本与当前游戏不匹配，请重新添加原版游戏。");
+        if (release) CheckManagedMod(*release, home / L"Client");
         RestoreStockBuild(home / L"Client", stock.exe.parent_path());
     } else {
         CheckStockLoader(loader);
-        StageFiles(stock.exe, home, loader, stock.id, stock.channel);
+        StageFiles(stock.exe, home, loader, stock.id, stock.channel, release);
     }
     const auto client = home / L"Client";
     RepairStockComponents(client, loader);
@@ -486,6 +495,8 @@ Instance PrepareStockClient(const Instance& stock, const fs::path& state, const 
     player.dispatchPort = stock.dispatchPort;
     player.gamePort = stock.gamePort;
     auto linked = stock;
+    // The release key names only the cache. Keep the saved instance identity for launching and relay state.
+    linked.id = source.id;
     LinkPlayerClient(linked, player);
     if (linked.channel == L"bilibili") EnsureBilibiliProxy(linked);
     const auto ready = home / L".stock-ready";

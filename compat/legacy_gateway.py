@@ -7,12 +7,14 @@ import hashlib
 import io
 import ipaddress
 import json
+import msvcrt
 import os
 from pathlib import Path
 import re
 import runpy
 import signal
 import socket
+import struct
 import sys
 import threading
 import time
@@ -38,21 +40,35 @@ VERSION_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,96}")
 class InstalledAssets:
     """Expose requested resources as installed, without interpreting their contents."""
 
-    def __init__(self, root, build, patch, prefix, package):
+    def __init__(self, root, build, patch, prefix, package, source=None, bundle_record=None):
         self.root = root.resolve()
         self.default_build = build
         self.default_patch = patch
         self.prefix = prefix
-        self.active = root / "launcher_Data" / "yoo" / package
-        self.packaged = root / "launcher_Data" / "StreamingAssets" / "yoo" / package
+        self.active, self.packaged = self.package_paths(self.root, package)
+        self.source = source.resolve() if source else None
+        if self.source == self.root or (self.source and self.label(self.source / "version") != self.build):
+            self.source = None
+        self.source_packages = self.package_paths(self.source, package) if self.source else None
+        self.bundle_record = bundle_record
 
-    def open_first(self, paths):
+    @staticmethod
+    def package_paths(root, package):
+        data = root / "launcher_Data"
+        return data / "yoo" / package, data / "StreamingAssets" / "yoo" / package
+
+    def open_first(self, paths, size=None):
         for path in paths:
             try:
                 resolved = path.resolve(strict=True)
-                if resolved.is_relative_to(self.root):
-                    return resolved.open("rb")
-            except (FileNotFoundError, NotADirectoryError):
+                if not resolved.is_relative_to(self.root) and not (
+                        self.source and resolved.is_relative_to(self.source)):
+                    continue
+                if resolved.is_file():
+                    length = resolved.stat().st_size
+                    if length and (size is None or size == length):
+                        return resolved.open("rb")
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
                 continue
         raise FileNotFoundError("Requested resource is absent")
 
@@ -73,17 +89,21 @@ class InstalledAssets:
     def manifest(self):
         active = self.active / "ManifestFiles"
         name = self.prefix + ".version"
-        for folder, version in ((active, self.label(active / name)),
-                                (self.packaged, self.label(self.packaged / name)),
-                                (self.packaged, self.build),
-                                (active, self.default_patch)):
+        candidates = [(active, self.label(active / name))]
+        if self.source_packages:
+            source_active, source_packaged = self.source_packages
+            source_active /= "ManifestFiles"
+            candidates.append((source_active, self.label(source_active / name)))
+        candidates.extend(((self.packaged, self.label(self.packaged / name)),
+                           (self.packaged, self.build), (active, self.default_patch)))
+        if self.source_packages:
+            candidates.extend(((source_packaged, self.label(source_packaged / name)),
+                               (source_packaged, self.build), (source_active, self.default_patch)))
+        for folder, version in dict.fromkeys(candidates):
             if not version:
                 continue
             try:
-                for suffix in (".bytes", ".hash"):
-                    with self.open_first((folder / f"{self.prefix}_{version}{suffix}",)) as stream:
-                        if not stream.read(1):
-                            raise FileNotFoundError("Empty manifest")
+                validate_pair(lambda leaf: self.open_first((folder / leaf,)), self.prefix, version)
             except OSError:
                 continue
             return version, folder
@@ -93,6 +113,18 @@ class InstalledAssets:
     def plaza_version(self):
         return self.manifest[0]
 
+    @cached_property
+    def bundle_lengths(self):
+        if not self.source_packages or not isinstance(self.bundle_record, re.Pattern):
+            return {}
+        version, folder = self.manifest
+        try:
+            with self.open_first((folder / f"{self.prefix}_{version}.bytes",)) as stream:
+                return {match[1].decode("ascii"): struct.unpack("<Q", match[2])[0]
+                        for match in self.bundle_record.finditer(stream.read())}
+        except (OSError, ValueError, TypeError, IndexError, struct.error):
+            return {}
+
     def open(self, name):
         if name == self.prefix + ".version":
             return io.BytesIO(self.plaza_version.encode("ascii"))
@@ -100,15 +132,42 @@ class InstalledAssets:
             version, folder = self.manifest
             if name in (f"{self.prefix}_{version}.bytes", f"{self.prefix}_{version}.hash"):
                 return self.open_first((folder / name,))
-            return self.open_first((self.active / "ManifestFiles" / name, self.packaged / name,
-                                    self.root / ".of-plaza-stock" / name))
+            paths = [self.active / "ManifestFiles" / name, self.packaged / name,
+                     self.root / ".of-plaza-stock" / name]
+            if self.source_packages:
+                active, packaged = self.source_packages
+                paths.extend((active / "ManifestFiles" / name, packaged / name))
+            return self.open_first(paths)
         if re.fullmatch(r"[A-Za-z0-9_.-]{1,96}\.bundle", name):
             stem = name.removesuffix(".bundle")
             paths = [self.packaged / name, self.root / ".of-plaza-stock" / name]
             if re.fullmatch(r"[a-fA-F0-9]{32}", stem):
                 paths.insert(0, self.active / "CacheFiles" / stem[:2] / stem / "__data")
+                if self.source_packages:
+                    active, packaged = self.source_packages
+                    paths.extend((active / "CacheFiles" / stem[:2] / stem / "__data", packaged / name))
+                    expected = self.bundle_lengths.get(stem.lower())
+                    if expected:
+                        try:
+                            return self.open_first(paths, expected)
+                        except FileNotFoundError:
+                            pass
             return self.open_first(paths)
         raise FileNotFoundError("Unsupported resource name")
+
+
+def validate_pair(open_file, prefix, version):
+    with open_file(f"{prefix}_{version}.hash") as stream:
+        expected = stream.read(128).strip()
+    with open_file(f"{prefix}_{version}.bytes") as stream:
+        if not expected or not stream.read(1):
+            raise OSError("Empty resource manifest or checksum")
+        # Compare the two files only when the checksum uses YooAsset's MD5 format.
+        # A community branch can use its own manifest and opaque checksum format.
+        if re.fullmatch(rb"[a-fA-F0-9]{32}", expected):
+            stream.seek(0)
+            if hashlib.file_digest(stream, "md5").hexdigest().encode("ascii") != expected.lower():
+                raise OSError("Resource manifest checksum mismatch")
 
 
 class ResourceOverlay:
@@ -190,10 +249,10 @@ def check_configuration(dispatch, respond, prefix):
     with assets.open(prefix + ".version") as stream:
         if stream.read(97).strip() != label.encode("ascii"):
             return None
-    for suffix in (".hash", ".bytes"):
-        with assets.open(f"{prefix}_{label}{suffix}") as stream:
-            if not stream.read(1):
-                return None
+    if isinstance(assets, ResourceOverlay):
+        # The installed candidate pair has already been checked while selecting its label.
+        validate_pair(assets.open, prefix, label)
+    update = {**update, "ofLauncherBuild": assets.build, "ofLauncherPatch": label}
     return {UPDATE: (update_status, update), REGION: (region_status, region)}
 
 
@@ -205,8 +264,10 @@ def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None):
         def __init__(self, dispatch_url, game_host, game_port, **_):
             super().__init__(dispatch_url, game_host, game_port)
             game = Path(os.environ["OF_LAUNCHER_ASSET_DIR"])
+            source = os.environ.get("OF_LAUNCHER_SOURCE_ASSET_DIR")
             self.installed = InstalledAssets(game, game_dispatch.BUILD, game_dispatch.PATCH, prefix,
-                                             game_dispatch.PACKAGE)
+                                             game_dispatch.PACKAGE, Path(source) if source else None,
+                                             getattr(game_dispatch, "HASH", None))
             self.config_lock = threading.Lock()
             self.config = None
             self.waiting_for = {REGION, UPDATE} if bootstrap else set()
@@ -220,6 +281,8 @@ def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None):
                 try:
                     ready = check_configuration(self, respond, prefix)
                     if ready is not None:
+                        # Populate the read-only index before Unity starts parallel bundle requests.
+                        self.installed.bundle_lengths
                         return ready
                 except (OSError, ValueError):
                     pass
@@ -308,6 +371,65 @@ def configure_lan_realm(host):
     remote_password.RemotePassword = LanAccounts
 
 
+def configure_mod_resume(parent):
+    pipe = os.environ.get("OF_LAUNCHER_MOD_RESUME_PIPE", "")
+    if not re.fullmatch(r"\\\\\.\\pipe\\ofsf-mod-resume-[0-9a-fA-F-]{36}", pipe):
+        return
+    expected = int(os.environ.get("OF_LAUNCHER_MOD_CONTROL_PID", "0"))
+    created = int(os.environ.get("OF_LAUNCHER_MOD_CONTROL_CREATED", "0"))
+    if expected != parent or not created or not os.environ.get("OF_PLAYER_REALM_TLS"):
+        return
+    import remote_password
+
+    account = getattr(remote_password, "RemotePassword", None)
+    exchange = getattr(account, "_exchange", None)
+    if exchange is None:
+        return
+    kernel.GetNamedPipeServerProcessId.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel.GetNamedPipeServerProcessId.restype = wintypes.BOOL
+    changed = threading.Event()
+    lock = threading.Lock()
+    latest = None
+
+    def handoff():
+        nonlocal latest
+        while True:
+            changed.wait()
+            with lock:
+                value, latest = latest, None
+                changed.clear()
+            try:
+                with open(pipe, "r+b", buffering=0) as stream:
+                    owner = wintypes.DWORD()
+                    handle = msvcrt.get_osfhandle(stream.fileno())
+                    if not kernel.GetNamedPipeServerProcessId(handle, ctypes.byref(owner)) or owner.value != expected:
+                        continue
+                    identity = game_handle(owner.value, created)
+                    if not identity:
+                        continue
+                    try:
+                        if kernel.WaitForSingleObject(identity, 0) != 0:
+                            stream.write(b"\x00\x00\x00\x2f" + value.encode("ascii"))
+                            stream.read(1)
+                    finally:
+                        kernel.CloseHandle(identity)
+            except OSError:
+                pass
+
+    def exchange_with_resume(self, slot, credential):
+        nonlocal latest
+        reply = exchange(self, slot, credential)
+        value = getattr(reply, "resume_token", None)
+        if isinstance(value, str) and re.fullmatch(r"ofr_[A-Za-z0-9_-]{43}", value):
+            with lock:
+                latest = value
+                changed.set()
+        return reply
+
+    threading.Thread(target=handoff, name="ofsf-mod-resume", daemon=True).start()
+    account._exchange = exchange_with_resume
+
+
 def main():
     root, state, parent, lease, *overlay_args = sys.argv[1:]
     root, state, lease = Path(root), Path(state), Path(lease)
@@ -322,6 +444,7 @@ def main():
                     str(root / "vendor" / "common")]
     if lan_host := os.environ.get("OF_LAUNCHER_LAN_HOST"):
         configure_lan_realm(lan_host)
+    configure_mod_resume(int(parent))
     import native_account_seats
     import game_dispatch
 

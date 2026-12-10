@@ -19,6 +19,7 @@ public:
     Reply Send(const wchar_t* path, const JsonObject& body) const;
     bool IsFramed() const { return !direct; }
     JsonObject region;
+    std::vector<BYTE> verifiedPeer;
 private:
     const Realm& realm;
     std::unique_ptr<Http> direct;

@@ -21,6 +21,7 @@ struct ModFiles {
 struct ModChange {
     std::optional<bool> core, privateServer;
     ModFiles files;
+    bool syncRealmContent = false;
 };
 
 ModFiles SelectModFiles(const std::vector<fs::path>& paths);

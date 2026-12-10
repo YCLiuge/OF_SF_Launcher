@@ -140,6 +140,16 @@ void Home::EditGame() {
         return;
     }
     const auto state = directory_;
+    if (mod->syncRealmContent) {
+        auto endpoint = Trim(Field(window_, ID_ENDPOINT));
+        if (endpoint.empty()) endpoint = client.realm;
+        if (endpoint.empty()) throw Error(L"请先在首页填写区服地址或邀请。");
+        const auto realm = ParseRealm(endpoint, client.ca);
+        Submit(L"正在同步区服 Mod 文件…", [client = std::move(client), realm, state] {
+            return Result{SyncRealmModContent(realm, client, state)};
+        });
+        return;
+    }
     const auto status = IsStockClient(client) ? L"正在准备联机客户端和 Mod…" : L"正在应用 Mod 设置…";
     Submit(status, [client = std::move(client), change = std::move(*mod), state]() mutable {
         const auto runtime = IsStockClient(client) ? PrepareStockClient(client, state, {}) : client;
@@ -199,7 +209,9 @@ void Home::Login(LoginState login) {
             return output;
         }
         std::optional<Instance> prepared;
-        if (game && path == LaunchPath::Stock) prepared = PrepareStockClient(login.client, home, progress);
+        std::wstring modNotice;
+        if (game && path == LaunchPath::Stock)
+            prepared = PrepareOnlineStock(login.realm, login.client, home, progress, modNotice);
         auto auth = Authenticate(login.realm, login.fields, false, progress);
         if (auth.code == L"captcha_required" || auth.code == L"captcha_invalid") {
             challenge();
@@ -232,6 +244,7 @@ void Home::Login(LoginState login) {
         case LoginPurpose::Launch:
             output.message = L"PID " + std::to_wstring(LaunchOnline(prepared ? *prepared : login.client,
                                                                     login.realm, auth, home, *game, progress));
+            if (!modNotice.empty()) output.message += L"。" + modNotice;
             break;
         }
         return output;

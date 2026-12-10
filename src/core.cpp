@@ -214,6 +214,7 @@ Settings LoadSettings(const fs::path& path) {
         instance.channel = Text(row, L"channel");
         instance.sourceExe = Text(row, L"sourceExe");
         instance.hideGuides = row.GetNamedBoolean(L"hideGuides", false);
+        instance.managedMod = row.GetNamedBoolean(L"managedMod", false);
         Validate(instance);
         if (!ids.insert(instance.id).second) {
             throw Error(L"配置包含重复的实例编号。");
@@ -246,6 +247,7 @@ void SaveSettings(const fs::path& path, const Settings& settings) {
         SetText(row, L"channel", instance.channel);
         if (!instance.sourceExe.empty()) SetText(row, L"sourceExe", instance.sourceExe.native());
         if (instance.hideGuides) row.SetNamedValue(L"hideGuides", JsonValue::CreateBooleanValue(true));
+        if (instance.managedMod) row.SetNamedValue(L"managedMod", JsonValue::CreateBooleanValue(true));
         row.SetNamedValue(L"dispatchPort", JsonValue::CreateNumberValue(instance.dispatchPort));
         row.SetNamedValue(L"gamePort", JsonValue::CreateNumberValue(instance.gamePort));
         if (instance.portMode != PortMode::Unspecified)

@@ -125,7 +125,9 @@ void ClientLayout(HWND window, const ClientForm& form) {
     show(ID_PRIVATE_SERVER_MOD, form.mod != nullptr);
     show(ID_MOD_NOTE, form.mod != nullptr);
     show(ID_MOD_FILES, form.mod && form.modStatus.core != ModState::NeedsLoader);
-    const int modOffset = form.mod ? 43 : 0;
+    show(ID_SYNC_MOD_CONTENT, form.mod != nullptr);
+    show(ID_ENABLE_MANAGED_MOD, form.mod && IsStockClient(form.client));
+    const int modOffset = form.mod ? 68 : 0;
     show(ID_HIDE_GUIDES, form.canHideGuides);
     Place(window, ID_HIDE_GUIDES, 68 + modOffset);
     const int offset = modOffset + (form.canHideGuides ? 24 : 0);
@@ -202,6 +204,7 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             SendDlgItemMessageW(window, ID_CLIENT_CHANNEL, CB_SETCURSEL,
                                 client->channel == L"bilibili" ? 2 : !client->kit.empty() || client->channel == L"taptap" ? 1 : 0, 0);
             CheckDlgButton(window, ID_HIDE_GUIDES, client->hideGuides ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(window, ID_ENABLE_MANAGED_MOD, client->managedMod ? BST_CHECKED : BST_UNCHECKED);
             if (form->mod) {
                 CheckDlgButton(window, ID_OVERFIELD_MOD, form->modStatus.core == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
                 CheckDlgButton(window, ID_PRIVATE_SERVER_MOD, form->modStatus.privateServer == ModState::Enabled ? BST_CHECKED : BST_UNCHECKED);
@@ -228,6 +231,12 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
         case ID_CLIENT_MORE:
             form->expanded = !form->expanded;
             ClientLayout(window, *form);
+            return TRUE;
+        case ID_SYNC_MOD_CONTENT:
+            if (form->mod) {
+                *form->mod = ModChange{{}, {}, {}, true};
+                EndDialog(window, IDOK);
+            }
             return TRUE;
         case ID_MOD_FILES: {
             const auto paths = PickModPaths(window);
@@ -275,6 +284,8 @@ INT_PTR CALLBACK ClientDialog(HWND window, UINT message, WPARAM wparam, LPARAM l
             updated.name = Trim(Field(window, ID_CLIENT_NAME));
             if (updated.name.empty() || updated.name.size() > 256) throw Error(L"请输入 1 到 256 个字符的客户端名称。");
             if (form->canHideGuides) updated.hideGuides = IsDlgButtonChecked(window, ID_HIDE_GUIDES) == BST_CHECKED;
+            if (form->mod && IsStockClient(updated))
+                updated.managedMod = IsDlgButtonChecked(window, ID_ENABLE_MANAGED_MOD) == BST_CHECKED;
             if (form->changed) {
                 const auto channel = SendDlgItemMessageW(window, ID_CLIENT_CHANNEL, CB_GETCURSEL, 0, 0);
                 updated.channel = channel == 1 ? L"taptap" : channel == 2 ? L"bilibili" : L"";

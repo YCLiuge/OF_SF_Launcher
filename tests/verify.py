@@ -370,6 +370,8 @@ def fixture_resources(fixture):
     active.mkdir(parents=True)
     (active / "PackageManifest_DefaultPackage.version").write_text("interrupted", encoding="ascii")
     (active / "PackageManifest_DefaultPackage_interrupted.bytes").write_bytes(b"partial cache")
+    (active / "PackageManifest_DefaultPackage_interrupted.hash").write_bytes(
+        hashlib.md5(b"complete original manifest").hexdigest().encode("ascii"))
     changed = b"different bytes installed by the community author"
     (installed / "PackageManifest_DefaultPackage_custom.bytes").write_bytes(changed)
     (installed / "PackageManifest_DefaultPackage_custom.hash").write_bytes(b"custom-hash")

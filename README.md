@@ -73,7 +73,15 @@ Windows 保留或占用玩家包端口时，启动器会在登录的第 3 步为
 
 主窗口右下角显示当前版本。打开启动器后会在后台检查更新，找到新版时显示「有更新」。点击可下载新版并重启，点击普通版本号可手动检查。更新范围为 `OFLauncher.exe`；游戏、Mod、存档及服务端组件各自独立。
 
-0.7.13 请使用完整便携 ZIP 升级。跳过界面新手引导和卡池显示修复由新版 `stock-client` 组件提供。
+0.7.14 请使用完整便携 ZIP 升级。启动器会检查本机派发的版本和资源清单地址。原版联机缓存的清单中断或损坏时，会尝试从同构建号的原版安装读取完整清单及所需资源。
+
+在「游戏设置」点「同步区服 Mod 文件…」可下载该区服发布的签名文件。启动器验证区服目录、发布签名和文件摘要，并保存到启动器数据目录的 `mod-content`。下载中断后可以再次同步，已核对的文件会复用。
+
+选用原版客户端时，可勾选「启用受管 Mod」。下次联机时启动器核对区服发布，为兼容宿主创建按发布代隔离的运行目录。此前已确认的完整发布代可在下载暂时失败时继续使用。无法取得可用受管发布时，启动器会显示原因并启动普通客户端。自装 Mod 仍可通过游戏设置中的原有入口管理。
+
+区服启用受管角色功能后，进游戏按 `Alt+9`，从菜单选择绑定或取消绑定。绑定由启动器通过同一区服的登录会话提交，游戏内 Mod 只接收本次角色使用的短期能力票。已签名的发布可以附带 `Resources/` 下的媒体及数据，由该发布的 Mod 使用。
+
+区服目录可通过 `modContent.sameOrigin` 复用玩家当前所选的 HTTPS 线路。选配实时地址可用 `modContent.sessionSameOrigin` 和 `modContent.module` 指向同一线路的 `/mod/v1/session`，同源时受管宿主使用已验证的区服证书信任。
 
 从 0.7.12.1 开始，C++ 版默认从 `YCLiuge/OF_SF_Launcher` 的 `launcher-cpp-stable` 标签读取支持四段版本号的 `of-launcher-win-x64-v2.json`。从 0.7.12 或更早版本升级到四段版本时，请使用完整发行包。分支可通过本机环境变量 `OF_LAUNCHER_UPDATE_FEED` 指定自己的 HTTPS 清单或本地清单绝对路径。
 
@@ -123,3 +131,5 @@ python -B tests\updater.py artifacts\Release-0.7.12\OFLauncher.exe
 ```
 
 `--openssl` 检查 TLS 和证书指纹。`--gateway-kit` 指向已有玩家兼容包。联测时 `--host-kit` 指向 Rust 主服，`--pg-bin` 指向含 initdb 和 pg_ctl 的 PostgreSQL bin 目录，`--protocol-kit` 指向含协议测试客户端的原服开发目录。套件在临时目录创建独立数据库，验证开服、原生游戏报文、账号和存档流程。
+
+安装 Python 的 `cryptography` 后，可用 `tests/mod_content_sync.py --exe <测试构建> --openssl <OpenSSL.exe>` 对环回发布端验证签名、摘要、失败重试和发布顺序。

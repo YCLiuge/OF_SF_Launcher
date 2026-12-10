@@ -38,6 +38,8 @@ struct Instance {
     std::wstring channel;
     fs::path sourceExe;
     bool hideGuides = false;
+    bool managedMod = false;
+    std::map<std::wstring, std::wstring> managedModEnvironment;
 };
 
 struct Settings {

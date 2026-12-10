@@ -125,6 +125,38 @@ int Run(const std::vector<std::wstring>& options) {
             SetText(result, L"pin", realm.pin);
         } else if (options[0] == L"--test-probe" && options.size() == 4) {
             SetText(result, L"region", ProbeRealm(ParseRealm(options[1], options[2] == L"-" ? fs::path() : fs::path(options[2]))));
+        } else if (options[0] == L"--test-sync-mod-content" && options.size() == 6) {
+            Instance instance;
+            instance.id = options[3];
+            const auto realm = ParseRealm(options[1], options[2] == L"-" ? fs::path() : fs::path(options[2]));
+            SetText(result, L"release", SyncRealmModContent(realm, instance, fs::absolute(options[4])));
+        } else if (options[0] == L"--test-prepare-managed-stock" && options.size() == 3) {
+            const auto input = fs::absolute(options[1]);
+            const auto config = ReadObject(input);
+            auto client = AddExe(Text(config, L"entry"));
+            client.id = L"00000000-0000-0000-0000-000000000001";
+            client.kit = Text(config, L"kit");
+            client.managedMod = true;
+            ApplyClientDefaults(client, client.kit);
+            if (!IsStockClient(client) || client.kit.empty()) throw Error(L"原版客户端或联机组件未找到。");
+            const auto realm = ParseRealm(Text(config, L"realm"), fs::path(Text(config, L"certificate")));
+            std::wstring notice;
+            const auto prepared = PrepareOnlineStock(realm, client, input.parent_path(), {}, notice);
+            SetText(result, L"managedStatus", notice);
+            SetText(result, L"entry", prepared.exe.native());
+            SetText(result, L"digest", prepared.managedModEnvironment.contains(L"OFSF_MANAGED_MANIFEST_SHA256") ?
+                    prepared.managedModEnvironment.at(L"OFSF_MANAGED_MANIFEST_SHA256") : L"");
+            for (const auto& [field, key] : {std::pair{L"sessionUrl", L"OFSF_MANAGED_WSS"},
+                                            std::pair{L"sessionPin", L"OFSF_MANAGED_WSS_CERT_SHA256"}}) {
+                const auto item = prepared.managedModEnvironment.find(key);
+                if (item != prepared.managedModEnvironment.end()) SetText(result, field, item->second);
+            }
+        } else if (options[0] == L"--test-mod-control" && options.size() == 3) {
+            const auto config = ReadObject(fs::absolute(options[1]));
+            const auto realm = ParseRealm(Text(config, L"realm"), fs::path(Text(config, L"certificate")));
+            auto child = AddExe(Text(config, L"entry"));
+            for (const auto& argument : config.GetNamedArray(L"arguments")) child.arguments.emplace_back(argument.GetString());
+            TestModRoleControl(realm, child, config);
         } else if (options[0] == L"--test-challenge" && options.size() == 3) {
             const auto challenge = RequestChallenge(ParseRealm(options[1]), L"launcher_guest_fixture", L"register");
             result.SetNamedValue(L"imageBytes", JsonValue::CreateNumberValue(static_cast<double>(challenge.image.size())));
@@ -243,6 +275,7 @@ int Run(const std::vector<std::wstring>& options) {
             auto target = AddExe(Text(config, L"entry"));
             target.id = L"00000000-0000-0000-0000-000000000001";
             target.hideGuides = config.GetNamedBoolean(L"hideGuides", false);
+            target.managedMod = config.GetNamedBoolean(L"managedMod", false);
             const bool stock = config.GetNamedBoolean(L"stock", false);
             target.mode = stock ? L"exe" : L"ofsf";
             target.kit = Text(config, L"kit");
@@ -266,13 +299,19 @@ int Run(const std::vector<std::wstring>& options) {
             const auto state = fs::absolute(options[1]).parent_path();
             if (stock) {
                 if (!IsStockClient(target) || target.kit.empty()) throw Error(L"原版客户端或联机组件未找到。");
-                target = PrepareStockClient(target, state, progress);
+                std::wstring notice;
+                target = PrepareOnlineStock(realm, target, state, progress, notice);
+                if (!notice.empty()) SetText(result, L"managedStatus", notice);
+                result.SetNamedValue(L"managedMod", JsonValue::CreateBooleanValue(!target.managedModEnvironment.empty()));
             }
             auto login = Authenticate(realm, fixture, false, progress);
             if (!login.code.empty()) throw Error(login.code);
             Bridge bridge;
             const auto pid = LaunchOnline(target, realm, login, state, bridge, progress);
             SetText(result, L"entry", target.exe.native());
+            if (config.GetNamedBoolean(L"waitGame", false) &&
+                WaitForSingleObject(bridge.game.get(), 30000) != WAIT_OBJECT_0)
+                throw Error(L"测试游戏未正常退出。");
             if (config.GetNamedBoolean(L"waitGatewayExit", false) &&
                 (!bridge.process || WaitForSingleObject(bridge.process.get(), 8000) != WAIT_OBJECT_0)) {
                 throw Error(L"游戏退出后网关未关闭。");
