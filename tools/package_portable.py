@@ -18,8 +18,10 @@ import zlib
 
 if __package__:
     from .make_update import file_version
+    from .plaza_stage import compile_stages
 else:
     from make_update import file_version
+    from plaza_stage import compile_stages
 
 PG_TOOLS = ("initdb", "postgres", "pg_ctl", "psql", "pg_dump", "pg_restore")
 NOTICES = ("server_license.txt", "commandlinetools_3rd_party_licenses.txt")
@@ -148,7 +150,7 @@ def player_runtime(source):
     return payload
 
 
-def resource_views(sources):
+def resource_views(sources, scene_json=None):
     """Encode compiled Rust recipe data as fixed, standalone resource overlays."""
     root = "stock-client/resources/"
     prefix = "PackageManifest_DefaultPackage"
@@ -156,12 +158,13 @@ def resource_views(sources):
     payload, views, seen = {}, [], set()
     for index_path, original in sources:
         index = json.loads(index_path.read_bytes())
-        build, patch = index["build"], index["patch"]
+        build = index["build"]
+        patch = original.stem.removeprefix(prefix + "_")
         if (index["format"] != 1 or not all(re.fullmatch(stamp_pattern, s) for s in (build, patch))
                 or original.name != f"{prefix}_{patch}.bytes" or (build, patch) in seen):
             raise ValueError("Expected a distinct retail recipe and its original manifest")
         seen.add((build, patch))
-        view = index["views"]["auto"]
+        view = index["views"]["auto" if patch == index["patch"] else patch]
         recipe = view["recipe"]
 
         def load(digest):
@@ -182,7 +185,8 @@ def resource_views(sources):
         normal = recipe["normal"]
         config = load(normal["bundle"])
         asset_name = hashlib.md5(config).hexdigest()
-        unity_crc = zlib.crc32(load(normal["node"]))
+        node = load(normal["node"])
+        unity_crc = zlib.crc32(node)
         # A YooAsset bundle record contains the Unity CRC, content name,
         # file CRC in little-endian hex, and file length.
         entry = (struct.pack("<IH", unity_crc, 32) + asset_name.encode("ascii") + b"\x08\x00"
@@ -201,6 +205,10 @@ def resource_views(sources):
                       "source_sha256": sha256(original), "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
                       "manifest_size": {patch: original.stat().st_size, version: len(manifest)}})
         target = {f"{root}{version}/{name}": data for name, data in files.items()}
+        if scene_json:
+            stages = compile_stages(recipe, config, node, manifest, json.loads(scene_json)["scene_theme"]["datas"])
+            views[-1]["stage_sha256"] = hashlib.sha256(stages).hexdigest()
+            target[f"{root}{version}/stages.bin"] = stages
         if payload.keys() & target.keys():
             raise ValueError("Conflicting resource view versions")
         payload.update(target)
@@ -407,7 +415,7 @@ def assemble(args):
                 if payload.keys() & seed.keys():
                     raise ValueError("Conflicting prepared interop versions")
                 payload.update(seed)
-        payload.update(resource_views(args.resource_view))
+        payload.update(resource_views(args.resource_view, payload.get("OverField-Server/resources/data/Scene.json")))
     if args.overfield_mod:
         payload.update(overfield_mod_payload(args.overfield_mod))
 

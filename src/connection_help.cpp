@@ -28,7 +28,12 @@ constexpr Topic topics[]{
     {L"遇到问题", {{
         {L"提示地址格式有误", L"回到聊天里重新复制房主那条完整邀请。把首页旧地址全选并替换，只粘贴一条链接。遇到仍无法识别的内容，请房主直接发一份纯文本邀请。"},
         {L"提示证书有误或连接超时", L"证书提示出现时，请房主重发邀请或核对 CA 文件。连接超时时，确认地址含正确端口，并请房主确认服务是否已启动。如果是本地服，请核对是否在同一局域网。"},
-        {L"游戏卡在读取联机配置", L"退出游戏后，用启动器重新启动一次。若仍卡住，把首页最后一条状态和游戏目录里 MelonLoader 文件夹中的 Latest.log 发给维护者。发送日志前请隐去账号和密码。"}
+        {L"游戏卡在读取联机配置", L"点首页底部的「启动日志」，查看最后一个阶段。若停在等待联机配置，请退出游戏，确认原版能单独打开，再用完整便携包重新选择本体。"}
+    }}},
+    {L"启动日志与排障", {{
+        {L"先保留发生问题的那次记录", L"点击首页底部「启动日志」，启动中也可以查看。下次「登录并启动」会替换记录。需要协助时先用「复制日志」或「另存为…」，无需发送账号、邀请或原始游戏日志。"},
+        {L"游戏卡在「检查资源数据」", L"查看「网关资源检查」。提示缺失或损坏时，退出游戏后用原平台修复，或重新解压完整玩家包。「本次已恢复」表示网关已找到可用资源，原版文件保持不变。"},
+        {L"已交接给游戏，仍无法进服", L"交接只代表游戏已接手后续流程。若提示角色在线，请先退出旧客户端，再用启动器登录。若仍失败，请把脱敏日志、游戏内最后一条提示和复现步骤告知维护者。"}
     }}}
 };
 
@@ -47,6 +52,8 @@ void ReadTopic(HWND window) {
 INT_PTR CALLBACK HelpDialog(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     if (auto drawn = theme::ModalMessage(window, message, wp, lp)) return drawn;
     if (message == WM_INITDIALOG) {
+        if (!GetDlgItem(GetWindow(window, GW_OWNER), ID_LAUNCH_LOG))
+            ShowWindow(GetDlgItem(window, ID_LAUNCH_LOG), SW_HIDE);
         LOGFONTW font{};
         if (GetObjectW(reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0)), sizeof(font), &font)) {
             font.lfWeight = FW_SEMIBOLD;
@@ -66,7 +73,10 @@ INT_PTR CALLBACK HelpDialog(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     }
     if (message == WM_COMMAND) {
         if (LOWORD(wp) == ID_HELP_TOPIC && HIWORD(wp) == CBN_SELCHANGE) { ReadTopic(window); return TRUE; }
-        if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL) { EndDialog(window, LOWORD(wp)); return TRUE; }
+        if (LOWORD(wp) == IDOK || LOWORD(wp) == IDCANCEL || LOWORD(wp) == ID_LAUNCH_LOG) {
+            EndDialog(window, LOWORD(wp));
+            return TRUE;
+        }
     }
     if (message == WM_NCDESTROY)
         DeleteObject(reinterpret_cast<HFONT>(GetWindowLongPtrW(window, DWLP_USER)));
@@ -75,7 +85,9 @@ INT_PTR CALLBACK HelpDialog(HWND window, UINT message, WPARAM wp, LPARAM lp) {
 }
 
 void ShowConnectionHelp(HWND owner, HelpTopic topic) {
-    if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_CONNECTION_HELP), owner, HelpDialog,
-                        static_cast<LPARAM>(topic)) == -1) throw Error(L"无法打开连接帮助。");
+    const auto action = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_CONNECTION_HELP),
+                                        owner, HelpDialog, static_cast<LPARAM>(topic));
+    if (action == -1) throw Error(L"无法打开连接帮助。");
+    if (action == ID_LAUNCH_LOG) PostMessageW(owner, WM_COMMAND, ID_LAUNCH_LOG, 0);
 }
 }

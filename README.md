@@ -1,8 +1,8 @@
 # OF Launcher（Windows C++ 版）
 
-面向 Windows 10/11 x64 的《开放空间》联机启动器。当前发行版为 **0.7.15**，支持 TapTap 和哔哩哔哩国服 PC 1.1.12。使用区服账号联机，也可用完整便携包在本机开服。
+面向 Windows 10/11 x64 的《开放空间》联机启动器。当前发行版为 **0.7.16**，支持 TapTap 和哔哩哔哩国服 PC 1.1.12。使用区服账号联机，也可用完整便携包在本机开服。
 
-**[下载 0.7.15 完整便携包][zip]** · [发行页][release] · [SHA-256 校验文件][sha] · **[让 AI 帮你安装](docs/AI-INSTALL-WINDOWS.md)**
+**[下载 0.7.16 完整便携包][zip]** · [发行页][release] · [SHA-256 校验文件][sha] · **[让 AI 帮你安装](docs/AI-INSTALL-WINDOWS.md)**
 
 **同频道看不见队友**　请完整解压新版 ZIP 到新目录。启动器会复用完整的还原资源。随包资源缺失或被截断时，会尝试加载原版清单，并在登录和重连时向主服报告实际可用的角色。自定义清单仍可使用。
 
@@ -13,7 +13,7 @@
 1. 准备能正常打开的游戏本体和房主发来的完整区服邀请。下载完整便携 ZIP 和同名校验文件。在下载目录运行以下 PowerShell 命令，将结果与校验文件核对。
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath '.\OFLauncher-0.7.15-Windows-x64.zip'
+   Get-FileHash -Algorithm SHA256 -LiteralPath '.\OFLauncher-0.7.16-Windows-x64.zip'
    ```
 
 2. 将 ZIP 完整解压到一个路径较短的新文件夹，运行解压目录里的 **`OFLauncher.exe`**。在启动器里确认或手动选择游戏本体的 **`launcher.exe`**。发现多份安装时，从列表选择自己使用的渠道。
@@ -24,16 +24,30 @@ HTTPS 省略端口时默认 `18443`。房主明确开放局域网 HTTP 时，可
 
 已有兼容玩家包可用「关联玩家包…」选择 `player-settings.json` 或包内 `Client\launcher.exe`。原生联机分支可选择 `of-launch.json`。单独下载的 `OFLauncher.exe` 可配合已有玩家包使用，首次用原版本体请下载完整 ZIP。
 
+## 查看启动日志
+
+从 0.7.16 起，点击首页底部的「启动日志」即可查看最近一次启动。启动过程中也能打开，窗口会自动更新。下次点击「登录并启动」会替换记录。需要保留时，先点「复制日志」或「另存为…」。
+
+| 最后看到的阶段或提示 | 可以做什么 |
+| --- | --- |
+| 连接区服、验证账号 | 核对区服邀请、账号和验证码。证书有变更时先向房主确认。 |
+| 准备客户端或网关 | 检查所选游戏目录是否完整，退出重复打开的游戏和启动器。 |
+| 等待游戏请求联机配置 | 确认原版游戏能正常打开，再用完整便携包重新选择原版客户端。 |
+| 游戏内卡在「检查资源数据」 | 先看「启动日志」里的资源检查结果。即使启动时显示已修复，游戏运行中首次发现其他资源缺失或损坏时，日志也会更新。请退出游戏，使用原平台修复功能或重新解压完整玩家包。 |
+| 已交接给游戏 | 后续进服由游戏处理。若仍卡住，可向维护者补充游戏内最后一条提示和复现步骤。 |
+
+日志只记录时间、启动器版本、接入方式、阶段、结果及资源统计等固定信息。查看、复制和保存使用同一份脱敏内容，不包含账号、密码、票据、区服地址或本机路径。不要附上原始游戏日志、完整邀请或含个人信息的截图。更多步骤可在「连接帮助」中选择「启动日志与排障」。
+
 ## 玩家常用功能
 
-- **更新启动器**。右下角版本号可检查更新，「有更新」可下载并重启，只替换启动器 EXE。升级到 0.7.15 请用完整便携 ZIP，以更新随包组件。[0.7.15 发行说明][release]
+- **更新启动器**。右下角版本号可检查更新，「有更新」可下载并重启，只替换启动器 EXE。升级到 0.7.16 请用完整便携 ZIP，以更新随包组件。[0.7.16 发行说明][release]
 - **安装或替换 Mod**。退出游戏后，在「游戏设置」用「导入文件…」或「替换文件…」选择 `mod.dll`、`OverField.PrivateServer.dll` 并保存。便携包自带插件时可勾选安装。原版实例的 Mod 安装在独立联机客户端里。[OverField Mod 作者仓库](https://github.com/jianx14/OverField-Mod)
 - **使用区服受管 Mod**。选择原版客户端，在「游戏设置」勾选「启用受管 Mod」并点「保存」。用启动器重新「登录并启动」，即可自动同步和验签。「同步区服 Mod 文件…」只预下载文件。从第三代起，角色进入公共频道后自动连接，点右侧「表情」或按左 Alt+8 打开面板。左 Alt+9 打开控制台，输入 `ofsf status` 查看状态。
 - **导入个人存档**。在登录页填写区服与账号，点「导入存档」，选择备份 ZIP、`snapshot.json` 或导出目录。预览并确认角色后再导入。成功导入后可按区服规则撤销，导入上限由目标区服入口决定。
 
-## 第五代受管 Mod
+## 第六代受管 Mod
 
-已勾选「启用受管 Mod」的玩家，退出游戏后用启动器重新登录即可更新。安卓请同签覆盖安装 **0.1.25 完整包**。同步表情只更新 15 张图片。
+**更新**　PC 勾选「启用受管 Mod」并重启游戏。安卓共看功能随完整分包更新，单独同步表情只会更新 15 张图片。
 
 | 入口 | PC | 安卓 Mod 模式 |
 |---|---|---|
@@ -45,8 +59,9 @@ HTTPS 省略端口时默认 `18443`。房主明确开放局域网 HTTP 时，可
 
 1. 两人用不同角色进入同一区服、同一频道，走到同一处空地。双方点「加入共看」。
 2. 一人面向空地，点「在身前创建屏幕」。看到青色边框就能调整大小。房主可放大、缩小或输入 0.1 至 100 米，复位恢复 4 米。
-3. 房主输入游客可看的 BV 号，点「选视频」再点「播放」。平板等缓存完成后关闭菜单，正对屏幕观看。双方各自下载视频。
-4. 重播时先暂停，再定位到 0 秒并播放。结束时点「收起屏幕」。换频道后需重新加入。
+3. 房主填 BV 号和分 P，或输入游客可看的直播间号。每台设备单独从 B 站获取媒体，安卓点播等缓存完成后关闭菜单再看。
+4. 房主可拖动进度、切集或重播，自动续播默认关闭。每位观众自行调画质、音量和亮度。无声时先看共看音量，再查系统音量和输出设备。
+5. 看完后房主点「收起屏幕」。换频道需重新加入。
 
 PC 也可在左 Alt+6 中按需启用家园编辑、性能优化等模块。授权管理员在「公告与版本分发 → 受管 Mod」更新文件。发布权限允许向玩家下发 PC 代码。
 
@@ -86,7 +101,7 @@ python -B tools\repack_portable.py `
   --base .\OFLauncher-0.7.14-Windows-x64.zip `
   --base-sha256 e0c05a5c34ff60e55996d1e54a04cdbc3607041c3389c43f51e5abf355e004fb `
   --launcher artifacts\Release\OFLauncher.exe `
-  --output-dir artifacts\release-0.7.15\portable
+  --output-dir artifacts\release-0.7.16\portable
 ```
 
 若还要更新本地房主用的主服，追加 `--game-server` 指向已验证的 `of-game-server.exe`，并用 `--server-sha256` 传入该文件的 SHA-256。工具会一并更新 `host/SHA256SUMS` 和 `host/RUNTIME-SOURCES.txt`。
@@ -107,8 +122,8 @@ python tools\make_update.py artifacts\Release\OFLauncher.exe --output artifacts\
 
 C++ 自更新从 `launcher-cpp-stable` 读取 `of-launcher-win-x64-v2.json`，支持四段版本号。0.7.12 及更早版本升级到四段版本时请用完整包。分支可用 `OF_LAUNCHER_UPDATE_FEED` 指定自己的 HTTPS 清单或本地清单绝对路径。已签名的 EXE 要求更新通过 Windows 信任验证且沿用相同签名密钥，换密钥时请用完整包。
 
-[zip]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.15/OFLauncher-0.7.15-Windows-x64.zip
-[release]: https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.15
-[sha]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.15/OFLauncher-0.7.15-Windows-x64.zip.sha256
+[zip]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.16/OFLauncher-0.7.16-Windows-x64.zip
+[release]: https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.16
+[sha]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.16/OFLauncher-0.7.16-Windows-x64.zip.sha256
 [architecture]: https://github.com/YCLiuge/OF_SF/blob/rust_rebuild/docs/architecture.md
 [r36]: https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/v1.1.12-r36

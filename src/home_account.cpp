@@ -180,6 +180,7 @@ void Home::SaveGame(Instance client) {
 void Home::Login(LoginState login) {
     const auto action = login.mode == LoginMode::Profile || !login.captcha.empty() ? AskForLogin(window_, login) : IDOK;
     if (action != IDOK && action != ID_CAPTCHA_REFRESH) {
+        launchLog_.Finish({}, false, true);
         if (progressVisible_) PaintProgress(PBST_PAUSED, L"已取消启动。");
         else Status(L"已取消登录。");
         return;
@@ -187,6 +188,7 @@ void Home::Login(LoginState login) {
     auto game = login.purpose == LoginPurpose::Launch ? &games_[login.client.exe.native()] : nullptr;
     const auto home = directory_;
     const auto path = ClientLaunchPath(login.client);
+    if (game) launchLog_.Client(*game, path, login.client.managedMod);
     const auto first = path == LaunchPath::Stock ? LaunchStage::PrepareClient : LaunchStage::Connect;
     const auto progress = game ? BeginProgress(first, path) : ProgressSink{};
     Submit(action == IDOK ? L"正在连接区服…" : L"正在获取验证码…",
@@ -282,6 +284,7 @@ void Home::Join(LoginPurpose purpose) {
         for (const auto& entry : {client->exe, client->sourceExe}) {
             const auto old = games_.find(entry.native());
             if (old != games_.end() && old->second.game && WaitForSingleObject(old->second.game.get(), 0) == WAIT_TIMEOUT) {
+                launchLog_.Finish(L"客户端已在运行");
                 Status(L"此客户端已在运行。");
                 return;
             }

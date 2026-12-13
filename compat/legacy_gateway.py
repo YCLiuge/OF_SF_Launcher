@@ -2,8 +2,10 @@
 
 import ctypes
 from ctypes import wintypes
+from contextlib import nullcontext
 from functools import cached_property
 import hashlib
+import http.client
 import io
 import ipaddress
 import json
@@ -37,6 +39,38 @@ REGION = "/dispatch/region_info"
 VERSION_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,96}")
 
 
+class ResourceStatus:
+    """Per-session counts only. No paths, asset names, network addresses or credentials."""
+
+    def __init__(self, output=None):
+        self.output = output
+        self.lock = threading.Lock()
+        self.counts = dict(checked=0, missing=0, corrupt=0, repaired=0)
+        self.live = False
+        self.last_published = None
+
+    def note(self, status, *, publish=True):
+        with self.lock:
+            if status in self.counts:
+                self.counts[status] = min(1_000_000, self.counts[status] + 1)
+            if not publish or not self.output:
+                return
+            if status == "ready" and self.counts["repaired"]:
+                status = "repaired"
+            # Preflight also counts failures. Only batch repeats of a status
+            # the launcher has already received, never a change of status.
+            if self.live and status == self.last_published and status in self.counts:
+                if self.counts[status] % 32 or self.counts[status] == 1_000_000:
+                    return
+            try:
+                pending = self.output.with_suffix(".tmp")
+                pending.write_bytes(json.dumps(dict(self.counts, status=status)).encode("utf-8"))
+                pending.replace(self.output)
+                self.last_published = status
+            except OSError:
+                pass
+
+
 class InstalledAssets:
     """Expose requested resources as installed, without interpreting their contents."""
 
@@ -52,6 +86,8 @@ class InstalledAssets:
         self.source_packages = self.package_paths(self.source, package) if self.source else None
         self.bundle_record = bundle_record
         self.bundle_lengths = {}
+        self.stock_overlay = False
+        self.report = ResourceStatus()
 
     @staticmethod
     def package_paths(root, package):
@@ -120,6 +156,7 @@ class InstalledAssets:
         return self.manifest[0]
 
     def prepare(self):
+        self.stock_overlay = False
         self.bundle_lengths = self.read_lengths(self) if self.source_packages else {}
 
     def read_lengths(self, assets):
@@ -159,7 +196,19 @@ class InstalledAssets:
                         return self.open_first(paths, expected)
                     except FileNotFoundError:
                         pass
-            return self.open_first(paths)
+            try:
+                stream = self.open_first(paths)
+            except FileNotFoundError:
+                if self.report.live:
+                    self.report.note("missing")
+                raise
+            if self.report.live and self.stock_overlay and self.bundle_lengths.get(stem.lower()):
+                # This particular request matched a known retail manifest,
+                # but no copy had its advertised size. Do not serve a short 200.
+                stream.close()
+                self.report.note("corrupt")
+                raise OSError("No complete copy of requested resource")
+            return stream
         raise FileNotFoundError("Unsupported resource name")
 
 
@@ -189,13 +238,74 @@ class ResourceOverlay:
         self.baseline = view["patch"]
         self.folder = folder
         self.files = files
+        self.dynamic = {}
+        self.manifest_hash = view.get("manifest_sha256")
+
+    def stage(self, maintenance, meta, payload):
+        # Only the canonical ID crosses the wire. All file names, byte ranges
+        # and signatures come from the local, edition-specific release.
+        try:
+            try:
+                from launcher_transport import request_budget
+            except ImportError:
+                budget = nullcontext()
+            else:
+                budget = request_budget(6, connect_timeout=3)
+            with budget:
+                settings = maintenance._resource_settings(include_plaza=True)
+            stage = settings.get("plaza_stage")
+            if type(stage) is not int or str(stage) not in meta["stages"]:
+                return
+            version = meta["stages"][str(stage)]
+            if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}", version):
+                return
+            expected, record, slot = meta["variants"][version]
+            entry = bytes.fromhex(record)
+            name = entry[6:38].decode("ascii") + ".bundle"
+            prefix = self.installed.prefix + "_"
+            with self.open(prefix + self.plaza_version + ".bytes") as stream:
+                if stream.seek(0, 2) > 64 << 20:
+                    return
+                stream.seek(0)
+                manifest = bytearray(stream.read())
+            manifest[meta["record"]:meta["record"]+56] = entry
+            manifest[meta["stamp"]:meta["stamp"]+19] = version.encode("ascii")
+            if hashlib.sha256(manifest).hexdigest() != expected or meta["base"] not in self.files:
+                return
+            with self.open(meta["base"]) as stream:
+                if stream.seek(0, 2) > 64 << 20:
+                    return
+                stream.seek(0)
+                base = stream.read()
+            header, at, end = meta["span"]
+            block = bytearray(payload[header:])
+            if slot:
+                a, b = slot
+                block[a:a+19] = b"2020-01-01 00:00:00"
+                block[b:b+19] = b"2099-12-31 23:59:59"
+            bundle = b"".join((payload[:header], base[header:at], block, base[end:]))
+            if hashlib.md5(bundle).hexdigest() + ".bundle" != name:
+                return
+            self.dynamic = {prefix + version + ".bytes": bytes(manifest),
+                            prefix + version + ".hash": hashlib.md5(manifest).hexdigest().encode(),
+                            name: bundle}
+            self.files = frozenset(k for k in self.files if k.endswith(".bundle") and k != meta["base"]) | self.dynamic.keys()
+            self.plaza_version = version
+            self.manifest_hash = expected
+        except (OSError, http.client.HTTPException, AttributeError, ValueError, KeyError, TypeError, RecursionError):
+            return  # Older gateway, unsupported server, or incomplete local stage extension.
 
     def prepare(self):
+        report = self.installed.report
         if self.installed.plaza_version == self.plaza_version:
             # The cached pair has already matched the exact release manifest.
             self.files = frozenset(name for name in self.files if name.endswith(".bundle"))
         else:
             validate_pair(self.open, self.installed.prefix, self.plaza_version)
+            with self.open(f"{self.installed.prefix}_{self.plaza_version}.bytes") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != self.manifest_hash:
+                    report.note("corrupt", publish=False)
+                    raise OSError("Changed packaged overlay manifest")
         # Only probe the handful of overlay files. Ordinary game bundles and
         # community replacements are never enumerated or hashed here.
         lengths = self.installed.read_lengths(self)
@@ -204,31 +314,42 @@ class ResourceOverlay:
             bundled = (name.removesuffix(".bundle") for name in self.files if name.endswith(".bundle"))
             lengths = {key: lengths[key] for key in bundled if key in lengths}
         self.installed.bundle_lengths = lengths
+        self.installed.stock_overlay = bool(self.installed.source_packages)
         for name in self.files:
             if not name.endswith(".bundle"):
                 continue
             expected = lengths.get(name.removesuffix(".bundle"))
-            try:
-                with self.open(name) as stream:
-                    size = stream.seek(0, 2)
-                    if size and (not expected or size == expected):
-                        continue
-            except OSError:
-                pass
-            with self.installed.open(name) as stream:
-                if expected and stream.seek(0, 2) != expected:
-                    raise OSError("Incomplete cached overlay bundle")
-            self.files = self.files - {name}
+            # Hash only the handful of shipped overlay assets. A same-length
+            # damaged copy otherwise passes HEAD but fails Unity's CRC forever.
+            for reader in (self.open, self.installed.open):
+                try:
+                    with reader(name) as stream:
+                        size = stream.seek(0, 2)
+                        stream.seek(0)
+                        if (size and (not expected or size == expected) and
+                                hashlib.file_digest(stream, "md5").hexdigest() + ".bundle" == name):
+                            report.note("checked", publish=False)
+                            if reader == self.installed.open:
+                                self.files = self.files - {name}
+                                report.note("repaired", publish=False)
+                            break
+                    report.note("corrupt", publish=False)
+                except OSError:
+                    report.note("missing", publish=False)
+            else:
+                raise OSError("Missing or damaged overlay bundle")
 
     def open(self, name):
         if name == self.installed.prefix + ".version":
             return io.BytesIO(self.plaza_version.encode("ascii"))
-        if name in self.files:
+        if name in self.dynamic:
+            return io.BytesIO(self.dynamic[name])
+        if self.folder and name in self.files:
             return (self.folder / name).open("rb")
         return self.installed.open(name)
 
 
-def select_overlay(installed, folder):
+def select_overlay(installed, folder, maintenance=None):
     if folder is None:
         return None
     try:
@@ -241,7 +362,7 @@ def select_overlay(installed, folder):
             return None
         active = installed.plaza_version
         for view in index["views"]:
-            if view["build"] != installed.build or active not in (view["patch"], view["version"]):
+            if view["build"] != installed.build:
                 continue
             version = view["version"]
             if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}", version) or not VERSION_LABEL.fullmatch(view["patch"]):
@@ -250,19 +371,69 @@ def select_overlay(installed, folder):
             files = frozenset(view["files"])
             if not all(Path(name).name == name for name in files):
                 continue
-            expected = view["source_sha256"] if active == view["patch"] else view["manifest_sha256"]
+            meta = {}
+            if view.get("stage_sha256"):
+                try:
+                    with (directory / "stages.bin").open("rb") as stream:
+                        stages = stream.read((1 << 20) + 1)
+                    if hashlib.sha256(stages).hexdigest() == view["stage_sha256"]:
+                        end = 4 + int.from_bytes(stages[:4], "little")
+                        meta = json.loads(stages[4:end])
+                except (OSError, ValueError):
+                    pass
+            if active == view["patch"]:
+                expected = view["source_sha256"]
+            elif active == version:
+                expected = view["manifest_sha256"]
+            elif active in meta.get("variants", {}):
+                expected = meta["variants"][active][0]
+            else:
+                continue
             # Match only this manifest to its compiled overlay. A player's
             # modified manifest and all ordinary bundles remain pass-through.
             with installed.open(f"{installed.prefix}_{active}.bytes") as stream:
-                if stream.seek(0, 2) != view["manifest_size"][active]:
+                if stream.seek(0, 2) != view["manifest_size"].get(active, view["manifest_size"][version]):
                     continue
                 stream.seek(0)
                 if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                     continue
-            return ResourceOverlay(installed, directory, view, files)
+            overlay = ResourceOverlay(installed, directory, view, files)
+            if meta and maintenance:
+                overlay.stage(maintenance, meta, stages[end:])
+            return overlay
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
     return None
+
+
+def cached_5072(installed, folder):
+    # Executable-only updates and moved kits can lack the old resource index.
+    # Recognize the exact published manifest, never a custom one sharing its label.
+    version = "5072-07-23-21-41-38"
+    try:
+        if installed.build != "2026-10-21-14-05-50" or installed.plaza_version != version:
+            return None
+        with installed.open(f"{installed.prefix}_{version}.bytes") as stream:
+            if stream.seek(0, 2) != 6599111:
+                return None
+            stream.seek(0)
+            if hashlib.file_digest(stream, "sha256").hexdigest() != (
+                    "241b49e6c7a92499c3b468a1be35f7c36dd11c47bc54592840d2de674ba2472d"):
+                return None
+    except OSError:
+        return None
+    # Difference between the verified 5072 and original 2026-11-25 manifests.
+    additions = (
+        "1f63efa60110fbd232d3e42ef2b608a3", "263ee16aa4e472724316626ab31e96fd",
+        "499b7026b2482c862d00a5ab641d802e", "5f1f59dcffd3fa5a371c2edc4306c359",
+        "63667c6bdac64b9e3f12f199ac8a29f6", "7f31f5c6bdea7075b2e3a654195ed038",
+        "9f3ab7cb4d97f6282f46a6e9bb3b5060", "a534efa983213734bdff9985bd15d892",
+        "b38bc631cddd002a0621e2c1d8063cf0", "b467b8cba05c9efd18dcbca6ab64bd1f",
+        "ef88c4751300f65db30426c499937b88",
+    )
+    view = {"version": version, "patch": "2026-11-25-19-54-41"}
+    return ResourceOverlay(installed, folder / version if folder else None, view,
+                           frozenset(name + ".bundle" for name in additions))
 
 
 def disable_missing_roster(version):
@@ -317,7 +488,7 @@ def check_configuration(dispatch, respond, prefix):
     return {UPDATE: (update_status, update), REGION: (region_status, region)}
 
 
-def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None):
+def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None, status_file=None):
     base = game_dispatch.GameDispatch
     prefix = game_dispatch.PREFIX
 
@@ -329,14 +500,19 @@ def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None):
             self.installed = InstalledAssets(game, game_dispatch.BUILD, game_dispatch.PATCH, prefix,
                                              game_dispatch.PACKAGE, Path(source) if source else None,
                                              getattr(game_dispatch, "HASH", None))
+            self.installed.report = ResourceStatus(status_file)
             self.config_lock = threading.Lock()
             self.config = None
             self.waiting_for = {REGION, UPDATE} if bootstrap else set()
 
         def prepare_configuration(self):
+            report = self.installed.report
+            report.note("checking")
             original = super()
             respond = getattr(original, "_feature_base_response", original.response)
-            overlay = select_overlay(self.installed, overlays)
+            overlay = select_overlay(self.installed, overlays, getattr(self, "maintenance", None))
+            if overlay is None:
+                overlay = cached_5072(self.installed, overlays)
             missing = None
             for assets in (overlay, self.installed) if overlay else (self.installed,):
                 self.assets = assets
@@ -345,20 +521,27 @@ def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None):
                     if ready is not None:
                         if missing:
                             disable_missing_roster(missing)
+                            report.note("repaired", publish=False)
+                        report.live = True
+                        report.note("ready")
                         return ready
                 except IncompleteOverlay:
                     missing = overlay.plaza_version
                 except (OSError, ValueError):
                     continue
-                if missing and self.installed.plaza_version == missing:
+                if missing and self.installed.plaza_version != overlay.baseline:
                     # Unity can retain a previously issued manifest after pruning
                     # its bundles. Retrying that same manifest would still claim
                     # support for models the game cannot load.
                     try:
+                        previous = self.installed.plaza_version
                         self.installed.manifest = self.installed.find_manifest(
-                            exclude=missing, baseline=overlay.baseline)
+                            exclude=previous, baseline=overlay.baseline)
+                        if previous != missing:
+                            disable_missing_roster(previous)
                     except OSError:
                         break
+            report.note("error")
             failure = (503, {"status": False, "error": "client_manifest_unavailable"})
             return {UPDATE: failure, REGION: failure}
 
@@ -546,7 +729,7 @@ def main():
                      kernel.OpenEventW(0x0002, False, name + "-received"))
         if not all(bootstrap):
             raise RuntimeError("Could not open the launcher startup events.")
-    game_dispatch.GameDispatch = launcher_dispatch(game_dispatch, overlays, bootstrap)
+    game_dispatch.GameDispatch = launcher_dispatch(game_dispatch, overlays, bootstrap, lease.with_name("resource-check.json"))
     threading.Thread(target=stop_after_session, args=(parent_handle, lease), daemon=True).start()
     sys.argv = [str(root / "of.py"), "--state", str(state), "start"]
     runpy.run_path(sys.argv[0], run_name="__main__")

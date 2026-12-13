@@ -89,6 +89,7 @@ def exercise(exe, kit, scratch, upgrade_kit=None):
         details = (f"{action} ({folder.name}), launcher exit {proc.returncode}, {elapsed:.2f}s, "
                    f"host lock present: {(folder / 'rust-host.lock').exists()}")
         assert receipt.is_file(), f"Missing result for {details}"
+        assert not list(folder.glob("*.ps1")), f"Leaked temporary host script for {details}"
         data = json.loads(receipt.read_text(encoding="utf8"))
         assert proc.returncode == (0 if data["ok"] else 1), details
         if not data["ok"]:
@@ -100,7 +101,7 @@ def exercise(exe, kit, scratch, upgrade_kit=None):
     stopped = call("stop", legacy)
     assert stopped["ok"], stopped.get("error")
     refused = call("start", legacy)
-    assert not refused["ok"] and "OFSF_DATABASE_URL" in refused["error"]
+    assert not refused["ok"] and "外部数据库" in refused["error"] and "OFSF_DATABASE_URL" in refused["error"]
     assert not (legacy / "private-postgres").exists()
     try:
         started = call("start")
@@ -108,6 +109,8 @@ def exercise(exe, kit, scratch, upgrade_kit=None):
         record_file = world / "rust-host.json"
         record = json.loads(record_file.read_text(encoding="utf8"))
         assert record["privateDatabase"] and record["privateOperator"] and record["databaseMode"] == "private"
+        live = call("status")
+        assert live["active"] and live["running"] and live["invite"] == started["invite"]
         check_panel(world, record)
         game_account(record, "register")
         pid_file = world / "private-postgres/data/postmaster.pid"
@@ -117,6 +120,7 @@ def exercise(exe, kit, scratch, upgrade_kit=None):
         assert json.loads(record_file.read_text(encoding="utf8"))["pid"] == record["pid"]
         assert not call("stop")["active"]
         assert not pid_file.exists()
+        assert not call("status")["active"]
         if upgrade_kit:
             kit = upgrade_kit
         with socket.socket() as blocker:

@@ -105,7 +105,7 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
         click(owner, HELP)
         form = dialog("连接帮助")
         topics = user.GetDlgItem(form, TOPIC)
-        assert user.SendMessageW(topics, CB_GETCOUNT, 0, 0) == 4
+        assert user.SendMessageW(topics, CB_GETCOUNT, 0, 0) == 5
         assert user.SendMessageW(topics, CB_GETCURSEL, 0, 0) == expected
         heading = user.GetDlgItem(form, 321)
         assert text(heading)
@@ -115,7 +115,11 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
         wait(lambda: text(heading) != old, "切换主题后帮助正文没有更新")
         select(form, TOPIC, 3)
         wait(lambda: "地址格式" in text(heading), "切换到排错主题后没有显示地址提示")
-        assert "Latest.log" in text(user.GetDlgItem(form, 326))
+        assert "启动日志" in text(user.GetDlgItem(form, 326))
+        select(form, TOPIC, 4)
+        wait(lambda: "检查资源数据" in text(user.GetDlgItem(form, 323)), "缺少资源检查排障说明")
+        assert "复制日志" in text(user.GetDlgItem(form, 322))
+        assert "交接" in text(user.GetDlgItem(form, 325))
         user.PostMessageW(form, 0x10, 0, 0)
         closed("连接帮助")
 

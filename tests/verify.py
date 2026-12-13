@@ -435,6 +435,8 @@ def gateway_fixture(kit, temporary, script=None):
 
 def online_fixture(exe, kit, temporary, openssl):
     context, pin, root = certificate(openssl, temporary, "end-to-end")
+    from launch_ui import verify_gateway_log_ui
+    verify_gateway_log_ui(exe, temporary, context, pin, kit)
     launcher = temporary / "launcher"
     launcher.mkdir()
     binary = launcher / "Launcher.exe"

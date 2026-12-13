@@ -11,7 +11,8 @@
 namespace of {
 namespace { constexpr UINT stageChanged = WM_APP + 12; }
 Home::Home(fs::path directory, Settings settings, bool writable, bool fixture)
-    : directory_(std::move(directory)), settings_(std::move(settings)), fixture_(fixture), writable_(writable) {
+    : directory_(std::move(directory)), settings_(std::move(settings)), fixture_(fixture), writable_(writable),
+      launchLog_(directory_) {
     if (!ready_) throw Error(L"无法创建启动器事件。");
 }
 
@@ -60,6 +61,7 @@ INT_PTR Home::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
                 if (smallFont_) SendDlgItemMessageW(window_, ID_VERSION, WM_SETFONT, reinterpret_cast<WPARAM>(smallFont_), FALSE);
             }
             RefreshVersion();
+            SetTimer(window_, ID_LAUNCH_LOG, 1000, nullptr);
             ShowWindow(GetDlgItem(window_, ID_LAUNCH_PROGRESS), SW_HIDE);
             FillClients();
             if (const auto entry = Selected()) Put(window_, ID_ENDPOINT, entry->realm);
@@ -84,6 +86,10 @@ INT_PTR Home::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             if (progressVisible_ && work_.joinable() && !closing_) PaintProgress(PBST_NORMAL);
             return TRUE;
         }
+        if (message == WM_TIMER && wparam == ID_LAUNCH_LOG) {
+            launchLog_.Refresh();
+            return TRUE;
+        }
         if (message == WM_HELP && !work_.joinable() && !hostPage_) {
             ShowConnectionHelp(window_, HelpTopic::Invite);
             return TRUE;
@@ -102,6 +108,8 @@ INT_PTR Home::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             return TRUE;
         }
         if (message == WM_DESTROY) {
+            KillTimer(window_, ID_LAUNCH_LOG);
+            launchLog_.Refresh();
             if (checking_) checking_->cancel.request_stop();
             DeleteObject(cover_);
             DeleteObject(smallFont_);
@@ -116,7 +124,9 @@ INT_PTR Home::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
             return TRUE;
         }
     } catch (...) {
-        Status(ExceptionMessage());
+        const auto messageText = ExceptionMessage();
+        if (!work_.joinable()) launchLog_.Finish(messageText);
+        Status(messageText);
         return TRUE;
     }
     return FALSE;
@@ -128,10 +138,12 @@ ProgressSink Home::BeginProgress(LaunchStage first, LaunchPath path) {
     progressVisible_ = true;
     launchPath_ = path;
     stage_.store(first);
+    launchLog_.Stage(first);
     ShowWindow(GetDlgItem(window_, ID_LAUNCH_PROGRESS), SW_SHOWNA);
     PaintProgress(PBST_NORMAL);
     return [this](LaunchStage stage) {
         stage_.store(stage);
+        launchLog_.Stage(stage);
         PostMessageW(window_, stageChanged, 0, 0);
     };
 }
@@ -161,7 +173,7 @@ void Home::Update() const {
     const bool busy = work_.joinable();
     const auto show = [&](int id, bool visible) { ShowWindow(GetDlgItem(window_, id), visible ? SW_SHOWNA : SW_HIDE); };
     const auto enable = [&](int id, bool enabled) { EnableWindow(GetDlgItem(window_, id), enabled); };
-    for (int id : {ID_HELP_LINK, ID_ENDPOINT_LABEL, ID_ENDPOINT, ID_CLIENT_LABEL, ID_CLIENTS, ID_CONFIGURE, ID_USER_LABEL, ID_USERNAME,
+    for (int id : {ID_HELP_LINK, ID_LAUNCH_LOG, ID_ENDPOINT_LABEL, ID_ENDPOINT, ID_CLIENT_LABEL, ID_CLIENTS, ID_CONFIGURE, ID_USER_LABEL, ID_USERNAME,
                    ID_PASS_LABEL, ID_PASSWORD, ID_REGISTER, ID_REMEMBER, ID_SAVE_IMPORT}) show(id, !host);
     for (int id : {ID_HELP_LINK, ID_TAB_CONNECT, ID_TAB_HOST, ID_CLIENTS, ID_ENDPOINT, ID_USERNAME, ID_PASSWORD,
                    ID_REGISTER, ID_REMEMBER, ID_SAVE_IMPORT, ID_VERSION}) enable(id, !busy);
@@ -192,6 +204,8 @@ void Home::Submit(const wchar_t* message, std::function<Result()> job) {
 }
 
 void Home::Command(int id) {
+    // A modeless log leaves the worker completion and gateway timers running.
+    if (id == ID_LAUNCH_LOG) { launchLog_.Show(window_); return; }
     if (work_.joinable()) return;
     if (id == ID_HELP_LINK) { ShowConnectionHelp(window_, HelpTopic::Invite); return; }
     HideProgress();
@@ -226,7 +240,12 @@ void Home::Command(int id) {
     }
     case IDOK:
         if (!hostPage_ && Selected() && NeedsPlayerLink(*Selected())) LinkPlayer();
-        else if (!hostPage_) Join(LoginPurpose::Launch);
+        else if (!hostPage_) {
+            launchLog_.Begin();
+            Join(LoginPurpose::Launch);
+            if (!work_.joinable()) launchLog_.Finish({}, false, true);
+            else launchLog_.Refresh();
+        }
         else if (host_.running) {
             ChangePage(false);
             Put(window_, ID_ENDPOINT, host_.invite);
@@ -243,6 +262,7 @@ void Home::Command(int id) {
 void Home::Finish() {
     work_.join();
     auto result = std::move(result_);
+    launchLog_.Finish(result.message, result.login.has_value());
     if (closing_ || result.restart) { DestroyWindow(window_); return; }
     if (result.discovered) { ShowDiscovered(std::move(*result.discovered)); return; }
     if (result.client) SaveGame(std::move(*result.client));
@@ -276,7 +296,7 @@ int Home::Run(bool includeInstalled) {
         MSG message{};
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) return 0;
-            if (!IsDialogMessageW(window_, &message)) {
+            if (!launchLog_.Dispatch(message) && !IsDialogMessageW(window_, &message)) {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }

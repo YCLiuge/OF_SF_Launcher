@@ -3,6 +3,7 @@
 No server or database is started. Optional process diagnostics require psutil.
 """
 import argparse
+import ctypes
 from importlib.util import find_spec
 import json
 import os
@@ -10,8 +11,20 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from uuid import UUID
 
 from home_ui import text, user, wait, window_for
+
+
+def write_locked(path):
+    """Probe OPEN_EXISTING without modifying the file. The CRT drops the Win32 error."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    handle = kernel.CreateFileW(str(path), 0x40000000, 7, None, 3, 0, None)  # GENERIC_WRITE
+    if handle == ctypes.c_void_p(-1).value:
+        return ctypes.get_last_error() == 32  # ERROR_SHARING_VIOLATION
+    kernel.CloseHandle(ctypes.c_void_p(handle))
+    return False
 
 
 def observe_helper(pid, world):
@@ -23,12 +36,21 @@ def observe_helper(pid, world):
                  "Status helper was not observed")
     compat = Path(__file__).resolve().parents[1] / "compat"
     script = b"\n".join((compat / f"{name}.ps1").read_bytes()
-                        for name in ("private_database", "local_server")).decode("utf8")
+                        for name in ("private_database", "local_server"))
     args = child.cmdline()
     # Only compare known arguments. Never log the environment or script text.
-    flags = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
-    info = dict(flags_match=args[1:-1] == flags, script_match=args[-1] == script,
-                cwd_matches_world=world.samefile(child.cwd()))
+    flags = ["-NoLogo", "-NoProfile", "-NonInteractive"]
+    info = dict(cwd_matches_world=world.samefile(child.cwd()), file_mode=args[-2] == "-File")
+    if info["file_mode"]:
+        path = Path(args[-1])
+        assert path.parent == world and path.suffix == ".ps1" and UUID(path.stem)
+        info.update(flags_match=args[1:-1] == flags + ["-File"],
+                    script_match=path.read_bytes() == b"\xef\xbb\xbf" + script)
+        info["write_locked"] = write_locked(path)
+    else:
+        # Retain support for diagnosing the 0.7.14/0.7.15 inline helper.
+        info.update(flags_match=args[1:-1] == flags + ["-Command"],
+                    script_match=args[-1] == script.decode("utf8"))
     try:
         result = child.wait(timeout=5)
     except psutil.TimeoutExpired:
@@ -44,7 +66,7 @@ def observe_helper(pid, world):
     return info
 
 
-def check(exe, kit, scratch, diagnostics, exe_cwd):
+def check(exe, kit, scratch, diagnostics, exe_cwd, require_file=False):
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         state = Path(tmp).resolve()
         world = state / "local-server"
@@ -76,6 +98,11 @@ def check(exe, kit, scratch, diagnostics, exe_cwd):
             user.PostMessageW(home, 0x10, 0, 0)
             assert proc.wait(timeout=10) == 0
             assert info["lock"] and not info["message"], "Host status failed"
+            if require_file:
+                assert all(info.get(key) for key in ("file_mode", "flags_match", "script_match",
+                                                      "write_locked", "cwd_matches_world")), info
+                assert info["exit_code"] == "0x00000000" and info["elapsed"] < 15, info
+                assert {f.name for f in world.iterdir()} == {"rust-host.json", "rust-host.lock"}
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -88,9 +115,15 @@ if __name__ == "__main__":
     parser.add_argument("--kit", type=Path, required=True)
     parser.add_argument("--scratch", type=Path)
     parser.add_argument("--diagnostics", action="store_true")
+    parser.add_argument("--require-file", action="store_true",
+                        help="assert short -File invocation, locked embedded text, cleanup and status deadline")
+    parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--exe-cwd", action="store_true")
     args = parser.parse_args()
-    if args.diagnostics and find_spec("psutil") is None:
-        parser.error("--diagnostics requires psutil")
-    check(args.exe.resolve(strict=True), args.kit.resolve(strict=True), args.scratch,
-          args.diagnostics, args.exe_cwd)
+    if args.repeat < 1:
+        parser.error("--repeat must be positive")
+    if (args.diagnostics or args.require_file) and find_spec("psutil") is None:
+        parser.error("process diagnostics require psutil")
+    for _ in range(args.repeat):
+        check(args.exe.resolve(strict=True), args.kit.resolve(strict=True), args.scratch,
+              args.diagnostics or args.require_file, args.exe_cwd, args.require_file)

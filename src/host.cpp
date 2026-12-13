@@ -20,6 +20,43 @@ std::wstring PowerShellString(std::wstring_view value) {
 
 struct ServerFiles { fs::path executable, resources; };
 
+// Windows PowerShell can exit with 0xffffffff before running the ~19K-character
+// inline command. Keep the command line short, and let -File enforce system policy.
+// Only embedded text goes into this request's file. Settings stay in the environment.
+struct HostScript {
+    fs::path path;
+    winrt::file_handle reader;
+
+    void Prepare(const fs::path& target) {
+        // Windows PowerShell 5.1 needs a BOM to preserve Chinese diagnostics.
+        const auto source = std::string("\xef\xbb\xbf") + winrt::to_string(
+            EmbeddedText(IDR_PRIVATE_DATABASE) + L"\n" + EmbeddedText(IDR_LOCAL_SERVER));
+        winrt::file_handle writer(CreateFileW(target.c_str(), GENERIC_WRITE, 0, nullptr,
+                                             CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr));
+        if (!writer) throw Error(L"无法在区服目录创建开服脚本。" + ErrorText(GetLastError()));
+        path = target;
+        DWORD written = 0;
+        if (!WriteFile(writer.get(), source.data(), static_cast<DWORD>(source.size()), &written, nullptr) ||
+            written != source.size()) throw Error(L"无法完整写入本地开服脚本。");
+        writer.close();
+
+        // Verify the reopened file and deny writes and renames until the helper exits.
+        reader.attach(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        LARGE_INTEGER size{};
+        std::string bytes(source.size(), '\0');
+        DWORD read = 0;
+        if (!reader || !GetFileSizeEx(reader.get(), &size) || size.QuadPart != static_cast<LONGLONG>(source.size()) ||
+            !ReadFile(reader.get(), bytes.data(), written, &read, nullptr) || read != written || bytes != source)
+            throw Error(L"无法核验本地开服脚本，已取消操作。请检查目录权限和系统安全提示。");
+    }
+
+    ~HostScript() {
+        reader.close();
+        if (!path.empty()) DeleteFileW(path.c_str());
+    }
+};
+
 ServerFiles ResolveServer(const fs::path& folder) {
     if (!folder.is_absolute()) return {};
     std::error_code ec;
@@ -114,9 +151,11 @@ HostStatus RunHost(const fs::path& kit, const fs::path& world, HostAction action
     environment[L"OF_LAUNCH_PORT"] = std::to_wstring(port);
     environment[L"OF_LAUNCH_ADDRESS"] = address;
     environment[L"OF_LAUNCH_PG_BIN"] = PostgresBin(kit).native();
-    const auto command = EmbeddedText(IDR_PRIVATE_DATABASE) + L"\n" + EmbeddedText(IDR_LOCAL_SERVER);
-    auto process = StartProcess(SystemPowerShell(), world, PowerShellCommand(command), &environment, CREATE_NO_WINDOW);
-    constexpr DWORD timeout = 215000;
+    HostScript script;
+    script.Prepare(world / (requestId + L".ps1"));
+    auto process = StartProcess(SystemPowerShell(), world,
+        {L"-NoLogo", L"-NoProfile", L"-NonInteractive", L"-File", script.path.native()}, &environment, CREATE_NO_WINDOW);
+    const DWORD timeout = action == HostAction::Status ? 15000 : 215000;
     DWORD remaining = timeout;
     if (spawned) {
         const auto began = GetTickCount64();
@@ -133,8 +172,11 @@ HostStatus RunHost(const fs::path& kit, const fs::path& world, HostAction action
         throw Error(L"本地开服操作超时，已结束本次开服进程。请刷新状态后重试。");
     }
     DWORD exit = 0;
-    if (!GetExitCodeProcess(process.handle.get(), &exit) || exit) {
-        throw Error(L"本地开服组件退出。请检查所选服务端包和存档目录权限。");
+    if (!GetExitCodeProcess(process.handle.get(), &exit)) throw Error(L"读取开服助手退出码失败。" + ErrorText(GetLastError()));
+    if (exit) {
+        wchar_t code[12]{};
+        swprintf_s(code, L"0x%08lX", exit);
+        throw Error(std::wstring(L"本地开服助手退出（") + code + L"）。请检查 PowerShell 脚本执行策略、系统安全提示和存档目录权限。");
     }
     auto data = ReadObject(response, 64 * 1024);
     std::error_code removeError;

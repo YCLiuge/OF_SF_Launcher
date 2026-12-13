@@ -62,6 +62,7 @@
     <ClCompile Include="src\client_paths.cpp" />
     <ClCompile Include="src\stock_client.cpp" />
     <ClCompile Include="src\connection_help.cpp" />
+    <ClCompile Include="src\launch_log.cpp" />
     <ClCompile Include="src\host.cpp" />
     <ClCompile Include="src\online.cpp" />
     <ClCompile Include="src\mod_content.cpp" />
@@ -80,6 +81,7 @@
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\qa.cpp" Condition="'$(LauncherTestHooks)' == 'true'" />
     <ClInclude Include="src\account_wire.h" />
+    <ClInclude Include="src\launch_log.h" />
     <ClInclude Include="src\core.h" />
     <ClInclude Include="src\forms.h" />
     <ClInclude Include="src\host.h" />

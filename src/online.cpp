@@ -754,6 +754,30 @@ static std::wstring BridgeTag() {
     return Hex(nonce.data(), nonce.size());
 }
 
+// Keep the growing embedded script off the 32,767-character Windows command
+// line. The isolated interpreter verifies the exact bytes it will execute.
+struct GatewayScript {
+    fs::path path;
+    winrt::file_handle reader;
+    std::wstring digest;
+
+    void Prepare(const fs::path& run) {
+        const auto data = winrt::to_string(EmbeddedText(IDR_LEGACY_GATEWAY));
+        digest = Sha256(reinterpret_cast<const BYTE*>(data.data()), static_cast<DWORD>(data.size()));
+        const auto file = run / L"gateway.py";
+        WriteAtomically(file, data);
+        path = file;
+        reader.attach(CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                  FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!reader) throw Error(L"无法打开本次启动的兼容网关脚本。" + ErrorText(GetLastError()));
+    }
+
+    ~GatewayScript() {
+        reader.close();
+        if (!path.empty()) DeleteFileW(path.c_str());
+    }
+};
+
 void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& auth,
                  const fs::path& state, const fs::path& relayState, Bridge& bridge, const Http& loopback,
                  const fs::path& assetEntry, const StockBootstrap* bootstrap, ModBroker* modControl) {
@@ -807,8 +831,15 @@ void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& 
     if (!fs::is_regular_file(overlays / L"index.json", error))
         overlays = instance.kit.parent_path() / L"stock-client/resources";
     fs::create_directories(relayState.parent_path());
+    GatewayScript script;
+    script.Prepare(run);
+    constexpr auto loadScript =
+        L"import hashlib,sys\n"
+        L"with open(sys.argv.pop(1),'rb') as f: source=f.read(1048576)\n"
+        L"if hashlib.sha256(source).hexdigest()!=sys.argv.pop(1): sys.exit(78)\n"
+        L"exec(compile(source,'legacy_gateway.py','exec'))";
     auto started = StartProcess(python, instance.kit,
-        {L"-I", L"-B", L"-c", EmbeddedText(IDR_LEGACY_GATEWAY), instance.kit.native(), relayState.native(),
+        {L"-I", L"-B", L"-c", loadScript, script.path.native(), script.digest, instance.kit.native(), relayState.native(),
          std::to_wstring(GetCurrentProcessId()), lease.native(), overlays.native()}, &environment, CREATE_NO_WINDOW);
     if (modControl) modControl->SetBridge(started.handle.get());
     try {

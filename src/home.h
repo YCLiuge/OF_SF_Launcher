@@ -3,6 +3,7 @@
 #include "forms.h"
 #include "host.h"
 #include "launch_progress.h"
+#include "launch_log.h"
 #include "updater.h"
 
 #include <atomic>
@@ -88,6 +89,7 @@ private:
     std::wstring credentialScope_;
     std::vector<Instance> discovered_;
     std::map<std::wstring, Bridge, CaseInsensitive> games_;
+    LaunchLog launchLog_;
 
     bool progressVisible_ = false;
     LaunchPath launchPath_ = LaunchPath::Native;

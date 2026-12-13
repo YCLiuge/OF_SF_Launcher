@@ -400,7 +400,7 @@ void DrawAction(const DRAWITEMSTRUCT& item, bool hostPage) {
     const auto id = item.CtlID;
     const bool primary = id == IDOK || (GetWindowLongPtrW(window, GWL_STYLE) & BS_TYPEMASK) == BS_DEFPUSHBUTTON;
     const bool version = id == ID_VERSION;
-    const bool link = id == ID_REGISTER || id == ID_HOST_SETTINGS || id == ID_HELP_LINK ||
+    const bool link = id == ID_REGISTER || id == ID_HOST_SETTINGS || id == ID_HELP_LINK || id == ID_LAUNCH_LOG ||
                       id == ID_CLIENT_MORE || id == ID_MOD_FILES || version;
     const bool updateNotice = version && Caption(window).find(L"有更新") != std::wstring::npos;
     const bool tab = id == ID_TAB_CONNECT || id == ID_TAB_HOST;
@@ -446,7 +446,7 @@ void DrawAction(const DRAWITEMSTRUCT& item, bool hostPage) {
     auto foreground = disabled ? palette.muted : primary ? palette.onAccent :
                       link || selected ? palette.accent : palette.ink;
     if (version && !updateNotice) foreground = palette.muted;
-    Label(window, dc, area, foreground, id == ID_CLIENT_MORE ? DT_LEFT : link ? DT_RIGHT : DT_CENTER);
+    Label(window, dc, area, foreground, id == ID_CLIENT_MORE || id == ID_LAUNCH_LOG ? DT_LEFT : link ? DT_RIGHT : DT_CENTER);
     if (link && (hot || focus)) {
         area.top = area.bottom - Pixels(window, 2);
         Fill(dc, area, foreground);

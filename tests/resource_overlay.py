@@ -52,6 +52,35 @@ def forwarded_version(label, client_version, reconnect):
     return sent.resource_version
 
 
+def status_transitions(status_type, output):
+    status = status_type(output)
+    status.note("checking")
+    for kind in ("missing", "corrupt", "repaired"):
+        status.note(kind, publish=False)
+    status.live = True
+    status.note("ready")
+
+    def check(kind, missing, corrupt):
+        assert json.loads(output.read_bytes()) == dict(
+            status=kind, checked=0, missing=missing, corrupt=corrupt, repaired=1)
+
+    check("repaired", 1, 1)
+    status.note("missing")
+    check("missing", 2, 1)
+    for _ in range(29):
+        status.note("missing")
+    check("missing", 2, 1)
+    status.note("missing")
+    check("missing", 32, 1)
+    with patch.object(Path, "replace", side_effect=PermissionError):
+        status.note("corrupt")
+    check("missing", 32, 1)
+    status.note("corrupt")
+    check("corrupt", 32, 3)
+    status.note("missing")
+    check("missing", 33, 3)
+
+
 def verify(root, wire=False):
     gateway = runpy.run_path(str(Path(__file__).resolve().parents[1] / "compat/legacy_gateway.py"))
     client, source, views = root / "client", root / "source", root / "resources"
@@ -59,6 +88,7 @@ def verify(root, wire=False):
     patch_id, version = "2026-11-25-19-54-41", "5072-07-23-21-41-38"
     folder = views / version
     folder.mkdir(parents=True)
+    status_transitions(gateway["ResourceStatus"], root / "resource-check.json")
     for game in (client, source):
         (game / package / "ManifestFiles").mkdir(parents=True)
         (game / "version").write_text(Kit.BUILD, encoding="ascii")
@@ -129,8 +159,23 @@ def verify(root, wire=False):
     packaged.write_bytes(ordinary)
     with dispatch(version, original=None).open(packaged.name) as stream:
         assert stream.read() == mod
+    # Stock bridges prefer a same-length original over a truncated private cache.
+    # Only the requested file is checked. Community kits stay pass-through.
+    with dispatch(version).open(packaged.name) as stream:
+        assert stream.read() == ordinary
+    packaged.write_bytes(b"short")
+    damaged = dispatch(version)
+    try:
+        damaged.open(packaged.name).close()
+    except OSError:
+        assert damaged.installed.report.counts["corrupt"] == 1
+    else:
+        raise AssertionError("serving an incomplete managed resource as a successful download")
+    packaged.write_bytes(ordinary)
 
     bundle.write_bytes(config[:5])
+    dispatch(patch_id, missing=True)
+    bundle.write_bytes(bytes([config[0] ^ 1]) + config[1:])
     dispatch(patch_id, missing=True)
     # Unity has retained the overlay manifest but has evicted the model configuration.
     activate(client, version, manifest)
