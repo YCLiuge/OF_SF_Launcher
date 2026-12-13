@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import time
 import uuid
 import urllib.error
 import urllib.request
@@ -67,7 +68,7 @@ def game_account(record, operation):
         assert response.status in (200, 201) and (operation != "register" or data["created"])
 
 
-def exercise(exe, kit, scratch):
+def exercise(exe, kit, scratch, upgrade_kit=None):
     directory = Path(scratch)
     world, legacy = directory / "区服 test", directory / "legacy"
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("OFSF_", "OF_", "PG"))}
@@ -82,14 +83,22 @@ def exercise(exe, kit, scratch):
                                           port=port, listen="127.0.0.1")), encoding="utf8")
         if receipt.exists():
             receipt.unlink()
+        began = time.monotonic()
         proc = subprocess.run([exe, "--test-host", config, receipt], env=env, timeout=220)
+        elapsed = time.monotonic() - began
+        details = (f"{action} ({folder.name}), launcher exit {proc.returncode}, {elapsed:.2f}s, "
+                   f"host lock present: {(folder / 'rust-host.lock').exists()}")
+        assert receipt.is_file(), f"Missing result for {details}"
         data = json.loads(receipt.read_text(encoding="utf8"))
-        assert proc.returncode == (0 if data["ok"] else 1)
+        assert proc.returncode == (0 if data["ok"] else 1), details
+        if not data["ok"]:
+            data["error"] = f"{details}: {data.get('error', 'unknown host error')}"
         return data
 
     legacy.mkdir()
     (legacy / "rust-host.json").write_text(json.dumps({"port": port, "listen": "127.0.0.1"}), encoding="utf8")
-    assert call("stop", legacy)["ok"]
+    stopped = call("stop", legacy)
+    assert stopped["ok"], stopped.get("error")
     refused = call("start", legacy)
     assert not refused["ok"] and "OFSF_DATABASE_URL" in refused["error"]
     assert not (legacy / "private-postgres").exists()
@@ -108,6 +117,8 @@ def exercise(exe, kit, scratch):
         assert json.loads(record_file.read_text(encoding="utf8"))["pid"] == record["pid"]
         assert not call("stop")["active"]
         assert not pid_file.exists()
+        if upgrade_kit:
+            kit = upgrade_kit
         with socket.socket() as blocker:
             blocker.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             blocker.bind(("127.0.0.1", port))
@@ -117,6 +128,8 @@ def exercise(exe, kit, scratch):
         assert not pid_file.exists(), "Failed Rust spawn left a private database running"
         assert call("start")["invite"] == started["invite"]
         record = json.loads(record_file.read_text(encoding="utf8"))
+        if upgrade_kit:
+            assert Path(record["binary"]).samefile(kit / "of-game-server.exe")
         game_account(record, "login")
         check_panel(world, record)
     finally:
@@ -131,13 +144,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--kit", type=Path, required=True)
+    parser.add_argument("--upgrade-kit", type=Path, help="restart the same isolated world with a new host kit")
     options = parser.parse_args()
     artifacts = Path(__file__).resolve().parents[1] / "artifacts"
     artifacts.mkdir(exist_ok=True)
     scratch = artifacts / ("of-private-host-" + uuid.uuid4().hex)
     scratch.mkdir()
     try:
-        exercise(options.exe.resolve(strict=True), options.kit.resolve(strict=True), scratch)
+        upgrade = options.upgrade_kit.resolve(strict=True) if options.upgrade_kit else None
+        exercise(options.exe.resolve(strict=True), options.kit.resolve(strict=True), scratch, upgrade)
     finally:
         if not (scratch / "区服 test/private-postgres/data/postmaster.pid").exists():
             shutil.rmtree(scratch)

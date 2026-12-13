@@ -51,6 +51,7 @@ class InstalledAssets:
             self.source = None
         self.source_packages = self.package_paths(self.source, package) if self.source else None
         self.bundle_record = bundle_record
+        self.bundle_lengths = {}
 
     @staticmethod
     def package_paths(root, package):
@@ -87,6 +88,9 @@ class InstalledAssets:
 
     @cached_property
     def manifest(self):
+        return self.find_manifest()
+
+    def find_manifest(self, *, exclude=None, baseline=None):
         active = self.active / "ManifestFiles"
         name = self.prefix + ".version"
         candidates = [(active, self.label(active / name))]
@@ -94,13 +98,15 @@ class InstalledAssets:
             source_active, source_packaged = self.source_packages
             source_active /= "ManifestFiles"
             candidates.append((source_active, self.label(source_active / name)))
+        if baseline:
+            candidates.extend(((active, baseline), (self.root / ".of-plaza-stock", baseline)))
         candidates.extend(((self.packaged, self.label(self.packaged / name)),
                            (self.packaged, self.build), (active, self.default_patch)))
         if self.source_packages:
             candidates.extend(((source_packaged, self.label(source_packaged / name)),
                                (source_packaged, self.build), (source_active, self.default_patch)))
         for folder, version in dict.fromkeys(candidates):
-            if not version:
+            if not version or version == exclude:
                 continue
             try:
                 validate_pair(lambda leaf: self.open_first((folder / leaf,)), self.prefix, version)
@@ -113,13 +119,14 @@ class InstalledAssets:
     def plaza_version(self):
         return self.manifest[0]
 
-    @cached_property
-    def bundle_lengths(self):
-        if not self.source_packages or not isinstance(self.bundle_record, re.Pattern):
+    def prepare(self):
+        self.bundle_lengths = self.read_lengths(self) if self.source_packages else {}
+
+    def read_lengths(self, assets):
+        if not isinstance(self.bundle_record, re.Pattern):
             return {}
-        version, folder = self.manifest
         try:
-            with self.open_first((folder / f"{self.prefix}_{version}.bytes",)) as stream:
+            with assets.open(f"{self.prefix}_{assets.plaza_version}.bytes") as stream:
                 return {match[1].decode("ascii"): struct.unpack("<Q", match[2])[0]
                         for match in self.bundle_record.finditer(stream.read())}
         except (OSError, ValueError, TypeError, IndexError, struct.error):
@@ -146,12 +153,12 @@ class InstalledAssets:
                 if self.source_packages:
                     active, packaged = self.source_packages
                     paths.extend((active / "CacheFiles" / stem[:2] / stem / "__data", packaged / name))
-                    expected = self.bundle_lengths.get(stem.lower())
-                    if expected:
-                        try:
-                            return self.open_first(paths, expected)
-                        except FileNotFoundError:
-                            pass
+                expected = self.bundle_lengths.get(stem.lower())
+                if expected:
+                    try:
+                        return self.open_first(paths, expected)
+                    except FileNotFoundError:
+                        pass
             return self.open_first(paths)
         raise FileNotFoundError("Unsupported resource name")
 
@@ -170,13 +177,48 @@ def validate_pair(open_file, prefix, version):
                 raise OSError("Resource manifest checksum mismatch")
 
 
+class IncompleteOverlay(OSError):
+    pass
+
+
 class ResourceOverlay:
-    def __init__(self, installed, folder, version, files):
+    def __init__(self, installed, folder, view, files):
         self.installed = installed
         self.build = installed.build
-        self.plaza_version = version
+        self.plaza_version = view["version"]
+        self.baseline = view["patch"]
         self.folder = folder
         self.files = files
+
+    def prepare(self):
+        if self.installed.plaza_version == self.plaza_version:
+            # The cached pair has already matched the exact release manifest.
+            self.files = frozenset(name for name in self.files if name.endswith(".bundle"))
+        else:
+            validate_pair(self.open, self.installed.prefix, self.plaza_version)
+        # Only probe the handful of overlay files. Ordinary game bundles and
+        # community replacements are never enumerated or hashed here.
+        lengths = self.installed.read_lengths(self)
+        if not self.installed.source_packages:
+            # Standalone kits can override ordinary stock bundles in CacheFiles.
+            bundled = (name.removesuffix(".bundle") for name in self.files if name.endswith(".bundle"))
+            lengths = {key: lengths[key] for key in bundled if key in lengths}
+        self.installed.bundle_lengths = lengths
+        for name in self.files:
+            if not name.endswith(".bundle"):
+                continue
+            expected = lengths.get(name.removesuffix(".bundle"))
+            try:
+                with self.open(name) as stream:
+                    size = stream.seek(0, 2)
+                    if size and (not expected or size == expected):
+                        continue
+            except OSError:
+                pass
+            with self.installed.open(name) as stream:
+                if expected and stream.seek(0, 2) != expected:
+                    raise OSError("Incomplete cached overlay bundle")
+            self.files = self.files - {name}
 
     def open(self, name):
         if name == self.installed.prefix + ".version":
@@ -202,11 +244,11 @@ def select_overlay(installed, folder):
             if view["build"] != installed.build or active not in (view["patch"], view["version"]):
                 continue
             version = view["version"]
-            if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}", version):
+            if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}", version) or not VERSION_LABEL.fullmatch(view["patch"]):
                 continue
             directory = folder / version
             files = frozenset(view["files"])
-            if not all(Path(name).name == name and (directory / name).is_file() for name in files):
+            if not all(Path(name).name == name for name in files):
                 continue
             expected = view["source_sha256"] if active == view["patch"] else view["manifest_sha256"]
             # Match only this manifest to its compiled overlay. A player's
@@ -217,10 +259,23 @@ def select_overlay(installed, folder):
                 stream.seek(0)
                 if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                     continue
-            return ResourceOverlay(installed, directory, version, files)
+            return ResourceOverlay(installed, directory, view, files)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         pass
     return None
+
+
+def disable_missing_roster(version):
+    # A game can report the previous cached label even after taking the
+    # fallback manifest. The kit consults this capability on login and resume.
+    # Each launcher gateway serves one game, so only its failed view is masked.
+    try:
+        import hidden_characters
+    except ImportError:
+        return
+    supported = getattr(hidden_characters, "supports_roster", None)
+    if callable(supported):
+        hidden_characters.supports_roster = lambda label: label != version and supported(label)
 
 
 def check_configuration(dispatch, respond, prefix):
@@ -249,9 +304,15 @@ def check_configuration(dispatch, respond, prefix):
     with assets.open(prefix + ".version") as stream:
         if stream.read(97).strip() != label.encode("ascii"):
             return None
+    # Only a failed probe of a recognized overlay means its models are
+    # unavailable. An unsupported kit or a failed dispatch is inconclusive.
     if isinstance(assets, ResourceOverlay):
-        # The installed candidate pair has already been checked while selecting its label.
-        validate_pair(assets.open, prefix, label)
+        try:
+            assets.prepare()
+        except OSError as error:
+            raise IncompleteOverlay from error
+    elif isinstance(assets, InstalledAssets):
+        assets.prepare()
     update = {**update, "ofLauncherBuild": assets.build, "ofLauncherPatch": label}
     return {UPDATE: (update_status, update), REGION: (region_status, region)}
 
@@ -276,16 +337,28 @@ def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None):
             original = super()
             respond = getattr(original, "_feature_base_response", original.response)
             overlay = select_overlay(self.installed, overlays)
+            missing = None
             for assets in (overlay, self.installed) if overlay else (self.installed,):
                 self.assets = assets
                 try:
                     ready = check_configuration(self, respond, prefix)
                     if ready is not None:
-                        # Populate the read-only index before Unity starts parallel bundle requests.
-                        self.installed.bundle_lengths
+                        if missing:
+                            disable_missing_roster(missing)
                         return ready
+                except IncompleteOverlay:
+                    missing = overlay.plaza_version
                 except (OSError, ValueError):
-                    pass
+                    continue
+                if missing and self.installed.plaza_version == missing:
+                    # Unity can retain a previously issued manifest after pruning
+                    # its bundles. Retrying that same manifest would still claim
+                    # support for models the game cannot load.
+                    try:
+                        self.installed.manifest = self.installed.find_manifest(
+                            exclude=missing, baseline=overlay.baseline)
+                    except OSError:
+                        break
             failure = (503, {"status": False, "error": "client_manifest_unavailable"})
             return {UPDATE: failure, REGION: failure}
 

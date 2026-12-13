@@ -1,0 +1,162 @@
+"""Exercise the launcher's read-only selection of restored-character resources."""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import struct
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+
+
+class Kit:
+    BUILD = "2026-10-21-14-05-50"
+    PATCH = "2026-11-07-22-39-35"
+    PACKAGE = "DefaultPackage"
+    PREFIX = "PackageManifest_DefaultPackage"
+    HASH = re.compile(rb"\.bundle.{4}\x20\x00([a-f0-9]{32})\x08\x00[a-f0-9]{8}(.{8})", re.S)
+
+    class GameDispatch:
+        def __init__(self, origin, host, port):
+            self.origin = origin
+
+        def response(self, route):
+            if self.reject_view and hasattr(self.assets, "installed"):
+                return 503, {}
+            return 200, {"status": True, "is_server_open": True, "hotOssUrl": self.origin + "/Resources",
+                         "currentVersion": self.assets.build + "_" + self.assets.plaza_version}
+
+
+def forwarded_version(label, client_version, reconnect):
+    """Replay one real kit login in memory, stopping before the realm response."""
+    from remote_realm import RemotePlayer, MsgId, pb, encode, receive
+    request = pb.PlayerLoginReq(resource_version=label, client_version=client_version, is_reconnect=reconnect)
+    game = io.BytesIO(encode(MsgId.PlayerLoginReq, request.SerializeToString(), 2))
+    client = SimpleNamespace(settimeout=lambda timeout: None, recv_into=game.readinto)
+    frames = []
+    realm = SimpleNamespace(sendall=frames.append, recv_into=io.BytesIO().readinto)
+    host = SimpleNamespace(stages=SimpleNamespace(message=lambda msg: None))
+    try:
+        RemotePlayer(None, realm, "fixture", 1).play(client, host)
+    except EOFError:
+        pass
+    assert len(frames) == 1
+    head, body = receive(SimpleNamespace(recv_into=io.BytesIO(frames[0]).readinto))
+    sent = pb.PlayerLoginReq.FromString(body)
+    assert head.msg_id == MsgId.PlayerLoginReq and head.packet_id == 2 and sent.is_reconnect == reconnect
+    return sent.resource_version
+
+
+def verify(root, wire=False):
+    gateway = runpy.run_path(str(Path(__file__).resolve().parents[1] / "compat/legacy_gateway.py"))
+    client, source, views = root / "client", root / "source", root / "resources"
+    package = Path("launcher_Data/yoo") / Kit.PACKAGE
+    patch_id, version = "2026-11-25-19-54-41", "5072-07-23-21-41-38"
+    folder = views / version
+    folder.mkdir(parents=True)
+    for game in (client, source):
+        (game / package / "ManifestFiles").mkdir(parents=True)
+        (game / "version").write_text(Kit.BUILD, encoding="ascii")
+
+    def write_pair(directory, label, data):
+        (directory / f"{Kit.PREFIX}_{label}.bytes").write_bytes(data)
+        (directory / f"{Kit.PREFIX}_{label}.hash").write_bytes(hashlib.md5(data).hexdigest().encode())
+
+    def activate(game, label, data):
+        directory = game / package / "ManifestFiles"
+        write_pair(directory, label, data)
+        (directory / (Kit.PREFIX + ".version")).write_text(label, encoding="ascii")
+
+    def dispatch(expected, original=source, *, missing=False, reject_view=False):
+        env = {"OF_LAUNCHER_ASSET_DIR": str(client), "OF_LAUNCHER_SOURCE_ASSET_DIR": str(original or "")}
+        with patch.dict(os.environ, env):
+            bridge = gateway["launcher_dispatch"](Kit, views)("http://127.0.0.1:1", "127.0.0.1", 2)
+        bridge.reject_view = reject_view
+        if wire:
+            from hidden_characters import supports_roster
+        else:
+            supports_roster = lambda label: label.startswith("50")
+        # Each game process has its own gateway, including on subsequent launches.
+        roster = SimpleNamespace(supports_roster=supports_roster)
+        with patch.dict(sys.modules, hidden_characters=roster):
+            for route in (gateway["REGION"], gateway["UPDATE"]):
+                status, reply = bridge.response(route)
+                assert status == 200 and reply["currentVersion"] == Kit.BUILD + "_" + expected, reply
+            if wire:
+                for reconnect in (False, True):
+                    sent = forwarded_version(version, Kit.BUILD, reconnect)
+                    assert sent == ("" if missing else version), sent
+                    assert forwarded_version(patch_id, Kit.BUILD, reconnect) == patch_id
+            assert roster.supports_roster(version) == (not missing)
+            assert roster.supports_roster("5073-01-01-00-00-00")
+        with bridge.assets.open(Kit.PREFIX + ".version") as stream:
+            assert stream.read() == expected.encode()
+        return bridge.assets
+
+    base, config = b"stock manifest", b"restored character configuration"
+    digest = hashlib.md5(config).hexdigest()
+    ordinary, mod = b"ordinary", b"player replacement"
+    other = hashlib.md5(ordinary).hexdigest()
+    manifest = (b"characters.bundle" + bytes(4) + b"\x20\x00" + digest.encode() +
+                b"\x08\x0012345678" + struct.pack("<Q", len(config)) +
+                b"stock.bundle" + bytes(4) + b"\x20\x00" + other.encode() +
+                b"\x08\x0012345678" + struct.pack("<Q", len(ordinary)))
+    bundle = folder / (digest + ".bundle")
+    bundle.write_bytes(config)
+    write_pair(folder, version, manifest)
+    index = {"build": Kit.BUILD, "patch": patch_id, "version": version,
+             "files": sorted(path.name for path in folder.iterdir()),
+             "source_sha256": hashlib.sha256(base).hexdigest(),
+             "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+             "manifest_size": {patch_id: len(base), version: len(manifest)}}
+    (views / "index.json").write_text(json.dumps({"format": 1, "views": [index]}), encoding="utf-8")
+    activate(client, patch_id, base)
+    activate(source, patch_id, base)
+    with dispatch(version).open(bundle.name) as stream:
+        assert stream.read() == config
+    dispatch(patch_id, reject_view=True)  # Dispatch failed before probing any resources.
+    # An independent player kit can override ordinary content in its local cache.
+    cached_mod = client / package / "CacheFiles" / other[:2] / other / "__data"
+    cached_mod.parent.mkdir(parents=True)
+    cached_mod.write_bytes(mod)
+    packaged = client / "launcher_Data/StreamingAssets/yoo" / Kit.PACKAGE / (other + ".bundle")
+    packaged.parent.mkdir(parents=True)
+    packaged.write_bytes(ordinary)
+    with dispatch(version, original=None).open(packaged.name) as stream:
+        assert stream.read() == mod
+
+    bundle.write_bytes(config[:5])
+    dispatch(patch_id, missing=True)
+    # Unity has retained the overlay manifest but has evicted the model configuration.
+    activate(client, version, manifest)
+    dispatch(patch_id, missing=True)
+    bundle.unlink()
+    dispatch(patch_id, original=None, missing=True)
+    # A complete cached copy can serve an otherwise missing release file.
+    cached = client / package / "CacheFiles" / digest[:2] / digest / "__data"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(config)
+    with dispatch(version).open(bundle.name) as stream:
+        assert stream.read() == config
+
+    # Modified manifests retain their own version, even with the same label and size.
+    custom = b"X" + manifest[1:]
+    activate(client, version, custom)
+    cached.unlink()
+    with dispatch(version).open(f"{Kit.PREFIX}_{version}.bytes") as stream:
+        assert stream.read() == custom
+
+    # A standalone kit without a view index cannot tell which bundles were added.
+    activate(client, version, manifest)
+    (views / "index.json").unlink()
+    dispatch(version)
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as work:
+        verify(Path(work), wire="--wire" in sys.argv)

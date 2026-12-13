@@ -262,11 +262,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("exe", "kit", "host-kit", "protocol-kit"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--host-launcher", type=Path, help="use a separate test launcher to control the host")
     parser.add_argument("--build", default=BUILD, help="stock client build stamp")
     parser.add_argument("--cross-volume", action="store_true", help="place launch state and the game cache on different local volumes")
     args = parser.parse_args()
     BUILD = args.build
     paths = [path.resolve(strict=True) for path in (args.exe, args.kit, args.host_kit, args.protocol_kit)]
+    control = args.host_launcher.resolve(strict=True) if args.host_launcher else None
     artifacts = Path(__file__).resolve().parents[1] / "artifacts"
     artifacts.mkdir(exist_ok=True)
     scratch = artifacts / ("stock-launch-" + uuid4().hex)
@@ -281,9 +283,9 @@ if __name__ == "__main__":
                 portable.mkdir()
                 launcher = portable / paths[0].name
                 shutil.copyfile(paths[0], launcher)
-                exercise(launcher, *paths[1:], scratch, state=state, host_launcher=paths[0])
+                exercise(launcher, *paths[1:], scratch, state=state, host_launcher=control or paths[0])
         else:
-            exercise(*paths, scratch)
+            exercise(*paths, scratch, host_launcher=control)
     finally:
         if not (scratch / "world/private-postgres/data/postmaster.pid").exists():
             shutil.rmtree(scratch)

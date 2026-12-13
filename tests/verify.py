@@ -671,6 +671,8 @@ def main():
     temporary = parent / ("verify-" + uuid.uuid4().hex)
     temporary.mkdir()
     try:
+        from resource_overlay import verify as verify_overlay
+        verify_overlay(temporary / "overlay")
         invite_fixture(exe, temporary)
         client_path_fixture(exe, temporary, args.cross_volume)
         launches = launch_fixture(exe, temporary, args.runs)
@@ -683,6 +685,9 @@ def main():
         if args.openssl:
             network_fixture(exe, temporary, args.openssl.resolve(strict=True))
         if gateway_kit:
+            if (gateway_kit / "app/hidden_characters.py").is_file():
+                subprocess.run([gateway_kit / "runtime-win64/python.exe", "-I", "-B",
+                                Path(__file__).with_name("resource_overlay.py"), "--wire"], check=True, timeout=15)
             gateway_fixture(gateway_kit, temporary)
             if args.openssl:
                 online_fixture(exe, gateway_kit, temporary, args.openssl.resolve(strict=True))
