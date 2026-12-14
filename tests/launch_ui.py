@@ -126,6 +126,15 @@ def verify_launch_ui(exe, temporary, context, certificate, capture=None):
             view, report = log_window()
             restored = check_log("本次已恢复")
             assert "已交接给游戏" in restored and "随包资源 11" in restored
+            user.PostMessageW(home, 0x10, 0, 0)
+            assert proc.wait(timeout=5) == 0
+            saved.update(status="fallback", repaired=0)
+            journal.write_text(json.dumps(saved), encoding="utf-8")
+            proc = start()
+            home = wait(lambda: window_for(proc.pid, "开放空间 · OF Launcher"), "重开启动器失败")
+            view, report = log_window()
+            fallback = check_log("已切回原版清单")
+            assert "还原角色" in fallback and "本次已恢复" not in fallback
             put(field(203), "")
             user.PostMessageW(home, 0x111, 1, field(1))
             invalid = check_log("启动失败")
@@ -187,7 +196,7 @@ def verify_gateway_log_ui(exe, temporary, context, pin, kit):
                            (pin, entry["id"], entry["name"], "private-", "ofh_", "localhost", "receipt.json"))
                 if success:
                     assert "检查失败" not in visible
-                    assert "清单检查通过" in visible or "本次已恢复" in visible
+                    assert "使用本机清单" in visible and "未加载随包还原资源" in visible
                     wait(receipt.exists, "未启动合成客户端")
                 else:
                     assert "检查失败" in visible and not receipt.exists()

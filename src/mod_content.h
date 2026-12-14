@@ -31,6 +31,13 @@ std::wstring CacheModContent(const Realm& realm, const Instance& instance, const
 ManagedModRelease LoadManagedMod(const Realm& realm, const Instance& instance, const fs::path& state,
                                   const JsonObject& subscription, const JsonObject& directory,
                                   std::wstring_view sessionPin);
-void StageManagedMod(const ManagedModRelease& release, const fs::path& client);
-void CheckManagedMod(const ManagedModRelease& release, const fs::path& client);
+// Pin each cache directory against renames while publishing verified files.
+class CacheDirectories {
+    std::map<fs::path, winrt::file_handle> folders;
+public:
+    void Hold(const fs::path& path, bool create = false);
+    void CheckFile(const fs::path& base, const fs::path& relative);
+};
+void RequireReplaceable(const fs::path& path);
+void InstallManagedMod(const ManagedModRelease& release, const fs::path& client);
 }

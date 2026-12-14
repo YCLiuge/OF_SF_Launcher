@@ -11,8 +11,10 @@
 
 namespace of {
 namespace {
-constexpr const wchar_t* resourceCodes[]{L"", L"checking", L"ready", L"missing", L"corrupt", L"error", L"repaired"};
-constexpr const wchar_t* resourceLabels[]{L"", L"检查中", L"清单检查通过", L"缺少文件", L"文件损坏", L"检查失败", L"本次已恢复"};
+constexpr const wchar_t* resourceCodes[]{L"", L"checking", L"ready", L"missing", L"corrupt", L"error", L"repaired", L"fallback", L"installed"};
+constexpr const wchar_t* resourceLabels[]{L"", L"检查中", L"清单检查通过", L"缺少文件", L"文件损坏", L"检查失败", L"本次已恢复",
+                                            L"还原资源不完整，已切回原版清单", L"使用本机清单，未加载随包还原资源"};
+static_assert(std::size(resourceCodes) == std::size(resourceLabels));
 constexpr const wchar_t* counters[]{L"checked", L"missing", L"corrupt", L"repaired"};
 constexpr const wchar_t* countLabels[]{L"已检查随包资源", L"缺失", L"损坏", L"已恢复"};
 constexpr size_t maxSteps = 48;
@@ -80,13 +82,20 @@ void LaunchLog::Begin() {
     active_ = dirty_ = true;
 }
 
-void LaunchLog::Client(Bridge& bridge, LaunchPath path, bool managed) {
+void LaunchLog::Client(Bridge& bridge, LaunchPath path) {
     std::lock_guard lock(mutex_);
     bridge_ = &bridge;
     previous_ = bridge.lease;
     record_.client = static_cast<unsigned>(path) + 1;
-    record_.managed = managed;
     record_.result = Result::Starting;
+    dirty_ = true;
+}
+
+void LaunchLog::Mod(Mode mode, ManagedFailure reason) {
+    std::lock_guard lock(mutex_);
+    if (!active_) return;
+    record_.mode = mode;
+    record_.modFailure = reason;
     dirty_ = true;
 }
 
@@ -160,7 +169,9 @@ std::string LaunchLog::Encode(const Record& r) {
     put(L"result", static_cast<unsigned>(r.result));
     put(L"issue", static_cast<unsigned>(r.issue));
     put(L"client", r.client);
-    put(L"managed", r.managed ? 1 : 0);
+    put(L"managed", r.mode == Mode::Managed || r.mode == Mode::Cached ? 1 : 0);
+    put(L"modMode", static_cast<unsigned>(r.mode));
+    put(L"modFailure", static_cast<unsigned>(r.modFailure));
     put(L"exit", r.exit);
     JsonArray steps;
     for (const auto& step : r.steps) {
@@ -181,7 +192,12 @@ LaunchLog::Record LaunchLog::Decode(const JsonObject& data) {
     if (r.result == Result::Starting || r.result == Result::Prompt) r.result = Result::Interrupted;
     r.issue = static_cast<Issue>(Number(data.GetNamedNumber(L"issue"), static_cast<unsigned>(Issue::AccountBlocked)));
     r.client = Number(data.GetNamedNumber(L"client"), 3);
-    r.managed = Number(data.GetNamedNumber(L"managed"), 1) == 1;
+    // Old journals only recorded a preference. They cannot prove what actually ran.
+    const auto legacy = Number(data.GetNamedNumber(L"managed"), 1) ? Mode::Legacy : Mode::Unset;
+    r.mode = static_cast<Mode>(Number(data.GetNamedNumber(L"modMode", static_cast<unsigned>(legacy)),
+                                     static_cast<unsigned>(Mode::Legacy)));
+    r.modFailure = static_cast<ManagedFailure>(Number(data.GetNamedNumber(L"modFailure", 0),
+                                                     static_cast<unsigned>(ManagedFailure::Client)));
     r.exit = Number(data.GetNamedNumber(L"exit"), 2);
     r.resources = ReadResources(data);
     const auto steps = data.GetNamedArray(L"steps");
@@ -197,6 +213,8 @@ std::wstring LaunchLog::Describe(const Record& r) {
     constexpr const wchar_t* outcomes[]{L"", L"正在启动", L"等待验证码或角色资料", L"已取消", L"启动失败",
                                         L"已交接给游戏", L"上次启动记录中断"};
     constexpr const wchar_t* clients[]{L"尚未启动客户端", L"直连分支", L"兼容网关", L"原版客户端"};
+    constexpr const wchar_t* modes[]{L"", L" · 普通模式", L" · 受管 Mod", L" · 受管 Mod（已验证缓存）",
+                                     L" · 受管 Mod 未启用", L" · 曾选择受管 Mod，实际模式未记录"};
     constexpr const wchar_t* tips[]{
         L"请按最后一个阶段查看「连接帮助」中的排查步骤。",
         L"请完整复制房主的区服邀请，保留地址、端口和验证信息。",
@@ -221,8 +239,13 @@ std::wstring LaunchLog::Describe(const Record& r) {
     std::wcsftime(time, std::size(time), L"%Y-%m-%d %H:%M:%S", &tm);
     std::wostringstream out;
     out << L"OF Launcher " << r.version << L"    " << time << L"\r\n"
-        << clients[r.client] << (r.managed ? L" · 受管 Mod" : L"") << L"    "
-        << outcomes[static_cast<unsigned>(r.result)] << L"\r\n";
+        << clients[r.client] << modes[static_cast<unsigned>(r.mode)] << L"    "
+        << (r.mode == Mode::Choice && r.result == Result::Prompt ? L"等待选择启动方式" :
+            outcomes[static_cast<unsigned>(r.result)]) << L"\r\n";
+    if (r.modFailure != ManagedFailure::None) {
+        out << ManagedFailureText(r.modFailure) << L"\r\n";
+        if (r.mode == Mode::Ordinary) out << L"已确认仅本次使用普通模式，受管设置保持不变。\r\n";
+    }
     if (r.exit) out << (r.exit == 2 ? L"游戏进程异常退出" : L"游戏进程已退出") << L"\r\n";
     if (r.result == Result::Failed) out << tips[static_cast<unsigned>(r.issue)] << L"\r\n";
     const auto& checks = r.resources;
@@ -233,6 +256,10 @@ std::wstring LaunchLog::Describe(const Record& r) {
                 if (checks.counts[i]) out << countLabels[i] << L" " << checks.counts[i] << L"    ";
             out << L"\r\n";
         }
+        if (checks.status == 7)
+            out << L"部分还原角色本次可能不显示。请将完整便携包解压到新目录，再选择原游戏本体。\r\n";
+        if (checks.status == 8)
+            out << L"请核对游戏渠道和资源版本。自定义资源清单会按原样使用。\r\n";
         if (checks.status >= 3 && checks.status <= 5)
             out << L"请退出游戏，使用原平台修复资源，或重新解压完整玩家包。\r\n";
     }

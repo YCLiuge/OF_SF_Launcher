@@ -27,6 +27,7 @@ struct LoginState {
     LoginPurpose purpose = LoginPurpose::Launch;
     std::vector<BYTE> captcha;
     std::wstring feedback;
+    ManagedFailure managedFailure = ManagedFailure::None;
 };
 
 INT_PTR AskForLogin(HWND owner, LoginState& state);

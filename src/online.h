@@ -70,8 +70,14 @@ Realm ParseRealm(std::wstring address, const fs::path& certificate = {});
 void ValidateRealmCaFile(const fs::path& certificate);
 std::wstring ProbeRealm(const Realm& realm);
 std::wstring SyncRealmModContent(const Realm& realm, const Instance& instance, const fs::path& state);
+enum class ManagedFailure { None, Subscription, Release, Client };
+const wchar_t* ManagedFailureText(ManagedFailure failure);
+struct ManagedPreparationError : Error {
+    explicit ManagedPreparationError(ManagedFailure cause) : Error(ManagedFailureText(cause)), failure(cause) {}
+    ManagedFailure failure;
+};
 Instance PrepareOnlineStock(const Realm& realm, const Instance& client, const fs::path& state,
-                            const ProgressSink& progress, std::wstring& notice);
+                            const ProgressSink& progress, std::wstring& notice, bool* reusedCache = nullptr);
 AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool registration,
                        const ProgressSink& progress = {});
 JsonObject SaveRequest(const Realm& realm, const wchar_t* path, const JsonObject& body = nullptr);

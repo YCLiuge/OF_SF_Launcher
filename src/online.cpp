@@ -498,28 +498,44 @@ std::wstring SyncRealmModContent(const Realm& realm, const Instance& instance, c
     return SyncModSubscription(realm, instance, state, ModSubscription(realm, directory));
 }
 
-Instance PrepareOnlineStock(const Realm& realm, const Instance& client, const fs::path& state,
-                            const ProgressSink& progress, std::wstring& notice) {
-    if (client.managedMod) {
-        try {
-            ReportStage(progress, LaunchStage::PrepareClient);
-            const RealmAccount account(realm);
-            const auto subscription = ModSubscription(realm, account.region);
-            bool cached = false;
-            try { SyncModSubscription(realm, client, state, subscription); }
-            catch (...) { cached = true; }
-            auto sessionPin = realm.pin;
-            if (sessionPin.empty() && !account.verifiedPeer.empty())
-                sessionPin = Sha256(account.verifiedPeer.data(), static_cast<DWORD>(account.verifiedPeer.size()));
-            const auto release = LoadManagedMod(realm, client, state, subscription, account.region, sessionPin);
-            auto prepared = PrepareStockClient(client, state, progress, &release);
-            notice = cached ? L"已选择上次完整缓存的受管 Mod 发布。" : L"已选择受管 Mod 发布。";
-            return prepared;
-        } catch (...) {
-            notice = L"受管 Mod 无法启用，本次启动普通客户端。" + ExceptionMessage();
-        }
+const wchar_t* ManagedFailureText(ManagedFailure failure) {
+    switch (failure) {
+    case ManagedFailure::Subscription: return L"无法读取区服的受管 Mod 目录。请检查连接，或向房主确认是否提供 Mod。";
+    case ManagedFailure::Release: return L"受管 Mod 同步或校验失败，未找到可用的已验证版本。";
+    case ManagedFailure::Client: return L"受管 Mod 客户端准备失败。请检查可用空间、写入权限和客户端文件。";
+    default: return L"";
     }
-    return PrepareStockClient(client, state, progress);
+}
+
+Instance PrepareOnlineStock(const Realm& realm, const Instance& client, const fs::path& state,
+                            const ProgressSink& progress, std::wstring& notice, bool* reusedCache) {
+    notice.clear();
+    if (reusedCache) *reusedCache = false;
+    if (!client.managedMod) return PrepareStockClient(client, state, progress);
+    auto failure = ManagedFailure::Subscription;
+    try {
+        ReportStage(progress, LaunchStage::PrepareClient);
+        const RealmAccount account(realm);
+        const auto subscription = ModSubscription(realm, account.region);
+        failure = ManagedFailure::Release;
+        bool cached = false;
+        try { SyncModSubscription(realm, client, state, subscription); }
+        catch (...) { cached = true; }
+        auto sessionPin = realm.pin;
+        if (sessionPin.empty() && !account.verifiedPeer.empty())
+            sessionPin = Sha256(account.verifiedPeer.data(), static_cast<DWORD>(account.verifiedPeer.size()));
+        const auto release = LoadManagedMod(realm, client, state, subscription, account.region, sessionPin);
+        failure = ManagedFailure::Client;
+        auto prepared = PrepareStockClient(client, state, progress, &release);
+        if (!prepared.managedModEnvironment.contains(L"OFSF_MANAGED_MANIFEST_SHA256"))
+            throw Error(L"缺少已验证的受管 Mod 清单。");
+        notice = cached ? L"已选择上次完整缓存的受管 Mod 发布。" : L"已选择受管 Mod 发布。";
+        if (reusedCache) *reusedCache = cached;
+        return prepared;
+    } catch (...) {
+        // An ordinary launch requires a separate, explicit choice on the UI thread.
+        throw ManagedPreparationError(failure);
+    }
 }
 
 bool IsToken(std::wstring_view token, std::wstring_view prefix, size_t suffix) {

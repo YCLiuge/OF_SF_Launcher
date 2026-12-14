@@ -11,6 +11,7 @@
 namespace of {
 namespace {
 constexpr auto routeModule = L"Mods/OFRetailRoute.dll";
+constexpr auto loginModule = L"Mods/OFChannelLogin.dll";
 constexpr auto generatorFolder = L"MelonLoader/Dependencies/Il2CppAssemblyGenerator";
 constexpr auto assembliesFolder = L"MelonLoader/Il2CppAssemblies";
 constexpr auto metadataFile = L"launcher_Data/il2cpp_data/Metadata/global-metadata.dat";
@@ -18,7 +19,7 @@ constexpr auto interopRuntime = L"MelonLoader/net6/Il2CppInterop.Runtime.dll";
 constexpr const wchar_t* managedLoaderFiles[]{
     L"version.dll", L"MelonLoader/net6/MelonLoader.dll", L"MelonLoader/net6/0Harmony.dll",
     interopRuntime, L"MelonLoader/net6/MelonLoader.runtimeconfig.json",
-    L"UserData/Loader.cfg", L"Mods/OFChannelLogin.dll"
+    L"UserData/Loader.cfg"
 };
 
 fs::path StockFiles(const fs::path& kit) { return kit.parent_path() / L"stock-client"; }
@@ -35,7 +36,7 @@ void RequireComponent(const fs::path& file) {
 }
 
 void CheckStockLoader(const fs::path& root) {
-    for (const auto* name : {L"version.dll", L"MelonLoader/net6/MelonLoader.dll", routeModule, L"Mods/OFChannelLogin.dll"})
+    for (const auto* name : {L"version.dll", L"MelonLoader/net6/MelonLoader.dll", routeModule, loginModule})
         RequireComponent(root / name);
 }
 
@@ -86,10 +87,6 @@ void RestoreStockTree(const fs::path& target, const fs::path& source) {
     if (error) throw Error(L"无法恢复联机组件。");
 }
 
-void RepairStockComponents(const fs::path& client, const fs::path& loader) {
-    for (const auto* name : managedLoaderFiles) RestoreStockFile(client / name, loader / name);
-}
-
 bool HasStockAssemblies(const fs::path& folder) {
     return HasStockFile(folder / L"Assembly-CSharp.dll") && HasStockFile(folder / L"Il2Cppmscorlib.dll") &&
            HasStockFile(folder / L"UnityEngine.CoreModule.dll");
@@ -106,7 +103,7 @@ bool HasStockInterop(const fs::path& client) {
     return HasStockInteropData(client) && HasStockFile(client / generatorFolder / L"Config.cfg");
 }
 
-void RefreshRouteModule(const fs::path& source, const fs::path& installed) {
+void RefreshStockModule(const fs::path& source, const fs::path& installed) {
     RequireComponent(source);
     const auto size = fs::file_size(source);
     if (!size || size > 128 * 1024) throw Error(L"发行包内的区服组件大小无效。");
@@ -119,7 +116,28 @@ void RefreshRouteModule(const fs::path& source, const fs::path& installed) {
         std::ifstream cached(installed, std::ios::binary);
         if (cached.read(current.data(), current.size()) && current == latest) return;
     }
+    RequireReplaceable(installed);
     WriteAtomically(installed, latest);
+}
+
+void RepairStockComponents(const fs::path& client, const fs::path& loader) {
+    CacheDirectories dirs;
+    for (const auto* name : managedLoaderFiles) {
+        dirs.CheckFile(client, name);
+        RestoreStockFile(client / name, loader / name);
+    }
+    // Only the two launcher-owned bridge DLLs track package updates. Leave
+    // user mods, configuration and generated interop assemblies intact.
+    const auto bundled = ExecutableFolder() / L"stock-client/loader";
+    for (const auto* name : {loginModule, routeModule}) {
+        const auto& source = HasStockFile(bundled / name) ? bundled : loader;
+        dirs.CheckFile(client, name);
+        dirs.Hold(source.parent_path());
+        dirs.Hold(source);
+        dirs.Hold(source / L"Mods");
+        dirs.CheckFile(source, name);
+        RefreshStockModule(source / name, client / name);
+    }
 }
 
 fs::path CacheRoot(const fs::path& game, const fs::path& state) {
@@ -131,6 +149,7 @@ fs::path CacheRoot(const fs::path& game, const fs::path& state) {
 
 bool CacheBelongsTo(const fs::path& home, const Instance& stock) {
     try {
+        if (SameClientEntry(stock.exe, home / L"Client/launcher.exe")) return false;
         const auto owner = ReadObject(home / L"client-config.json", 16 * 1024);
         if (Text(owner, L"instance") != stock.id || !SameClientEntry(Text(owner, L"source"), stock.exe))
             return false;
@@ -196,7 +215,7 @@ void StageFiles(const fs::path& source, const fs::path& cache, const fs::path& l
         }
     }
     fs::copy(loader, client, fs::copy_options::recursive);
-    if (release) StageManagedMod(*release, client);
+    if (release) InstallManagedMod(*release, client);
     JsonObject owner;
     SetText(owner, L"instance", id);
     SetText(owner, L"source", source.native());
@@ -428,15 +447,21 @@ void CheckStockRuntime(const Instance& client) {
 }
 
 void RepairStockRuntime(const Instance& client) {
-    if (client.kit.empty()) return;
+    if (client.kit.empty() || client.sourceExe.empty()) return;
     const auto loader = StockFiles(client.kit) / L"loader";
     std::error_code error;
     if (!fs::is_directory(loader, error)) return;
     const auto directory = client.exe.parent_path();
+    const auto home = directory.parent_path();
+    CacheDirectories dirs;
+    dirs.Hold(home.parent_path());
+    dirs.Hold(home);
+    dirs.Hold(directory);
+    auto source = client;
+    source.exe = client.sourceExe;
+    source.id = home.filename().wstring();
+    if (!CacheBelongsTo(home, source)) throw Error(L"联机缓存来源与当前游戏不匹配。");
     RepairStockComponents(directory, loader);
-    auto route = ExecutableFolder() / L"stock-client/loader" / routeModule;
-    if (!fs::is_regular_file(route, error)) route = loader / routeModule;
-    RefreshRouteModule(route, directory / routeModule);
 }
 
 fs::path PreparedStockDirectory(const Instance& stock, const fs::path& state) {
@@ -460,6 +485,8 @@ Instance PrepareStockClient(const Instance& source, const fs::path& state, const
     std::error_code error;
     fs::create_directories(root, error);
     if (error) throw Error(L"无法创建联机缓存。请把启动器放到游戏同一磁盘中的可写目录。");
+    CacheDirectories dirs;
+    dirs.Hold(root);
     const auto lockPath = root / (stock.id + L".lock");
     winrt::file_handle lock(CreateFileW(lockPath.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -469,22 +496,23 @@ Instance PrepareStockClient(const Instance& source, const fs::path& state, const
     }
 
     const auto home = root / stock.id;
+    const auto client = home / L"Client";
     const auto files = StockFiles(stock.kit);
     const auto loader = files / L"loader";
     if (fs::exists(home)) {
+        dirs.Hold(home);
+        dirs.Hold(client);
         if (!CacheBelongsTo(home, stock))
             throw Error(L"联机缓存的来源、渠道或游戏版本与当前游戏不匹配，请重新添加原版游戏。");
-        if (release) CheckManagedMod(*release, home / L"Client");
-        RestoreStockBuild(home / L"Client", stock.exe.parent_path());
+        if (release) InstallManagedMod(*release, client);
+        RestoreStockBuild(client, stock.exe.parent_path());
     } else {
         CheckStockLoader(loader);
         StageFiles(stock.exe, home, loader, stock.id, stock.channel, release);
+        dirs.Hold(home);
+        dirs.Hold(client);
     }
-    const auto client = home / L"Client";
     RepairStockComponents(client, loader);
-    auto route = ExecutableFolder() / L"stock-client/loader" / routeModule;
-    if (!fs::is_regular_file(route, error)) route = loader / routeModule;
-    RefreshRouteModule(route, client / routeModule);
     auto player = AddExe(client / L"launcher.exe");
     player.channel = stock.channel;
     player.kit = stock.kit;

@@ -37,6 +37,7 @@ kernel.SetEvent.restype = wintypes.BOOL
 UPDATE = "/dispatch/client_hot_update"
 REGION = "/dispatch/region_info"
 VERSION_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,96}")
+VIEW_VERSION = re.compile(r"[0-9]{4}(?:-[0-9]{2}){5}")
 
 
 class ResourceStatus:
@@ -169,6 +170,16 @@ class InstalledAssets:
         except (OSError, ValueError, TypeError, IndexError, struct.error):
             return {}
 
+    def bundle_paths(self, name):
+        stem = name.removesuffix(".bundle")
+        paths = [self.packaged / name, self.root / ".of-plaza-stock" / name]
+        if re.fullmatch(r"[a-fA-F0-9]{32}", stem):
+            paths.insert(0, self.active / "CacheFiles" / stem[:2] / stem / "__data")
+            if self.source_packages:
+                active, packaged = self.source_packages
+                paths.extend((active / "CacheFiles" / stem[:2] / stem / "__data", packaged / name))
+        return paths
+
     def open(self, name):
         if name == self.prefix + ".version":
             return io.BytesIO(self.plaza_version.encode("ascii"))
@@ -184,18 +195,13 @@ class InstalledAssets:
             return self.open_first(paths)
         if re.fullmatch(r"[A-Za-z0-9_.-]{1,96}\.bundle", name):
             stem = name.removesuffix(".bundle")
-            paths = [self.packaged / name, self.root / ".of-plaza-stock" / name]
-            if re.fullmatch(r"[a-fA-F0-9]{32}", stem):
-                paths.insert(0, self.active / "CacheFiles" / stem[:2] / stem / "__data")
-                if self.source_packages:
-                    active, packaged = self.source_packages
-                    paths.extend((active / "CacheFiles" / stem[:2] / stem / "__data", packaged / name))
-                expected = self.bundle_lengths.get(stem.lower())
-                if expected:
-                    try:
-                        return self.open_first(paths, expected)
-                    except FileNotFoundError:
-                        pass
+            paths = self.bundle_paths(name)
+            expected = self.bundle_lengths.get(stem.lower())
+            if expected:
+                try:
+                    return self.open_first(paths, expected)
+                except FileNotFoundError:
+                    pass
             try:
                 stream = self.open_first(paths)
             except FileNotFoundError:
@@ -230,14 +236,25 @@ class IncompleteOverlay(OSError):
     pass
 
 
+def open_view_file(folder, name):
+    # A view may supply only immediate files under its own version directory.
+    # Reject junctions and symlinks that redirect either part of the path.
+    root = folder.parent.resolve(strict=True)
+    path = (folder / name).resolve(strict=True)
+    if path.parent != root / folder.name or path.name != name:
+        raise FileNotFoundError("Invalid resource view path")
+    return path.open("rb")
+
+
 class ResourceOverlay:
-    def __init__(self, installed, folder, view, files):
+    def __init__(self, installed, folder, view, files, views=()):
         self.installed = installed
         self.build = installed.build
         self.plaza_version = view["version"]
         self.baseline = view["patch"]
         self.folder = folder
         self.files = files
+        self.views = views
         self.dynamic = {}
         self.manifest_hash = view.get("manifest_sha256")
 
@@ -257,7 +274,7 @@ class ResourceOverlay:
             if type(stage) is not int or str(stage) not in meta["stages"]:
                 return
             version = meta["stages"][str(stage)]
-            if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}", version):
+            if not VIEW_VERSION.fullmatch(version):
                 return
             expected, record, slot = meta["variants"][version]
             entry = bytes.fromhex(record)
@@ -295,6 +312,45 @@ class ResourceOverlay:
         except (OSError, http.client.HTTPException, AttributeError, ValueError, KeyError, TypeError, RecursionError):
             return  # Older gateway, unsupported server, or incomplete local stage extension.
 
+    def backup_streams(self, name):
+        # A damaged CacheFiles entry can have exactly the advertised length.
+        # Try each permitted location independently so it cannot hide a good copy.
+        for path in self.installed.bundle_paths(name):
+            try:
+                yield self.installed.open_first((path,))
+            except OSError:
+                continue
+        for view in self.views:
+            if not isinstance(view, dict):
+                continue
+            version, files = view.get("version"), view.get("files")
+            if (not isinstance(version, str) or not VIEW_VERSION.fullmatch(version)
+                    or version == self.folder.name or not isinstance(files, list) or name not in files):
+                continue
+            try:
+                yield open_view_file(self.folder.parent / version, name)
+            except OSError:
+                continue
+
+    def recover_bundle(self, name, expected):
+        # Keep only verified replacements in memory. Serving through installed.open
+        # again could select the damaged file we just rejected.
+        remaining = (64 << 20) - sum(map(len, self.dynamic.values()))
+        for stream in self.backup_streams(name):
+            try:
+                with stream:
+                    size = stream.seek(0, 2)
+                    if not 0 < size <= remaining or (expected and size != expected):
+                        continue
+                    stream.seek(0)
+                    data = stream.read(size)
+                if len(data) == size and hashlib.md5(data).hexdigest() + ".bundle" == name:
+                    self.dynamic[name] = data
+                    return True
+            except OSError:
+                continue
+        return False
+
     def prepare(self):
         report = self.installed.report
         if self.installed.plaza_version == self.plaza_version:
@@ -318,26 +374,26 @@ class ResourceOverlay:
         for name in self.files:
             if not name.endswith(".bundle"):
                 continue
+            if not re.fullmatch(r"[a-f0-9]{32}\.bundle", name):
+                raise OSError("Invalid overlay bundle name")
             expected = lengths.get(name.removesuffix(".bundle"))
             # Hash only the handful of shipped overlay assets. A same-length
             # damaged copy otherwise passes HEAD but fails Unity's CRC forever.
-            for reader in (self.open, self.installed.open):
-                try:
-                    with reader(name) as stream:
-                        size = stream.seek(0, 2)
-                        stream.seek(0)
-                        if (size and (not expected or size == expected) and
-                                hashlib.file_digest(stream, "md5").hexdigest() + ".bundle" == name):
-                            report.note("checked", publish=False)
-                            if reader == self.installed.open:
-                                self.files = self.files - {name}
-                                report.note("repaired", publish=False)
-                            break
-                    report.note("corrupt", publish=False)
-                except OSError:
-                    report.note("missing", publish=False)
-            else:
+            try:
+                with self.open(name) as stream:
+                    size = stream.seek(0, 2)
+                    stream.seek(0)
+                    if (size and (not expected or size == expected) and
+                            hashlib.file_digest(stream, "md5").hexdigest() + ".bundle" == name):
+                        report.note("checked", publish=False)
+                        continue
+                report.note("corrupt", publish=False)
+            except OSError:
+                report.note("missing", publish=False)
+            if not self.recover_bundle(name, expected):
                 raise OSError("Missing or damaged overlay bundle")
+            report.note("checked", publish=False)
+            report.note("repaired", publish=False)
 
     def open(self, name):
         if name == self.installed.prefix + ".version":
@@ -345,7 +401,7 @@ class ResourceOverlay:
         if name in self.dynamic:
             return io.BytesIO(self.dynamic[name])
         if self.folder and name in self.files:
-            return (self.folder / name).open("rb")
+            return open_view_file(self.folder, name)
         return self.installed.open(name)
 
 
@@ -365,7 +421,7 @@ def select_overlay(installed, folder, maintenance=None):
             if view["build"] != installed.build:
                 continue
             version = view["version"]
-            if not re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}", version) or not VERSION_LABEL.fullmatch(view["patch"]):
+            if not VIEW_VERSION.fullmatch(version) or not VERSION_LABEL.fullmatch(view["patch"]):
                 continue
             directory = folder / version
             files = frozenset(view["files"])
@@ -374,7 +430,7 @@ def select_overlay(installed, folder, maintenance=None):
             meta = {}
             if view.get("stage_sha256"):
                 try:
-                    with (directory / "stages.bin").open("rb") as stream:
+                    with open_view_file(directory, "stages.bin") as stream:
                         stages = stream.read((1 << 20) + 1)
                     if hashlib.sha256(stages).hexdigest() == view["stage_sha256"]:
                         end = 4 + int.from_bytes(stages[:4], "little")
@@ -397,7 +453,7 @@ def select_overlay(installed, folder, maintenance=None):
                 stream.seek(0)
                 if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                     continue
-            overlay = ResourceOverlay(installed, directory, view, files)
+            overlay = ResourceOverlay(installed, directory, view, files, index["views"])
             if meta and maintenance:
                 overlay.stage(maintenance, meta, stages[end:])
             return overlay
@@ -519,11 +575,16 @@ def launcher_dispatch(game_dispatch, overlays=None, bootstrap=None, status_file=
                 try:
                     ready = check_configuration(self, respond, prefix)
                     if ready is not None:
+                        # A usable original manifest can still lack restored models.
+                        # Reserve "repaired" for bundles actually recovered by digest.
+                        status = "ready"
                         if missing:
                             disable_missing_roster(missing)
-                            report.note("repaired", publish=False)
+                            status = "fallback"
+                        elif assets is self.installed:
+                            status = "installed"
                         report.live = True
-                        report.note("ready")
+                        report.note(status)
                         return ready
                 except IncompleteOverlay:
                     missing = overlay.plaza_version

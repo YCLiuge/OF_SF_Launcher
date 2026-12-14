@@ -11,7 +11,9 @@ class LaunchLog {
 public:
     explicit LaunchLog(const fs::path& directory);
     void Begin();
-    void Client(Bridge& bridge, LaunchPath path, bool managed);
+    enum class Mode { Unset, Ordinary, Managed, Cached, Choice, Legacy };
+    void Client(Bridge& bridge, LaunchPath path);
+    void Mod(Mode mode, ManagedFailure reason = ManagedFailure::None);
     void Stage(LaunchStage stage);
     void Finish(std::wstring_view message, bool waiting = false, bool cancelled = false);
     void Refresh() noexcept;
@@ -35,7 +37,8 @@ private:
         Result result = Result::Empty;
         Issue issue = Issue::General;
         unsigned client = 0, exit = 0;
-        bool managed = false;
+        Mode mode = Mode::Unset;
+        ManagedFailure modFailure = ManagedFailure::None;
         std::vector<Step> steps;
         Resources resources;
         std::wstring version;

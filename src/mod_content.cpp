@@ -154,17 +154,24 @@ std::map<std::wstring, size_t> Objects(const JsonObject& document) {
     return result;
 }
 
-bool CachedObject(const fs::path& path, const Object& object) {
+bool CachedObject(const fs::path& path, const Object& object, HANDLE copy = nullptr) {
     winrt::file_handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                      nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+                                      nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
     LARGE_INTEGER size{};
-    if (!file || !GetFileSizeEx(file.get(), &size) || size.QuadPart != static_cast<LONGLONG>(object.bytes)) return false;
+    if (!file || !GetFileInformationByHandle(file.get(), &info) || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT ||
+        !GetFileSizeEx(file.get(), &size) || size.QuadPart != static_cast<LONGLONG>(object.bytes)) return false;
     Hash hash;
     std::array<char, 64 * 1024> chunk;
     DWORD count = 0;
     do {
         if (!ReadFile(file.get(), chunk.data(), static_cast<DWORD>(chunk.size()), &count, nullptr)) return false;
-        if (count) hash.Add(std::string_view(chunk.data(), count));
+        if (count) {
+            hash.Add(std::string_view(chunk.data(), count));
+            DWORD written = 0;
+            if (copy && (!WriteFile(copy, chunk.data(), count, &written, nullptr) || written != count))
+                throw Error(L"无法完整写入受管 Mod 文件，请检查磁盘空间和目录权限。");
+        }
     } while (count);
     return Encode(hash.Finish()) == object.digest;
 }
@@ -172,6 +179,7 @@ bool CachedObject(const fs::path& path, const Object& object) {
 void CacheObject(const fs::path& store, const Object& object, const ModContentReader& receive) {
     const auto path = store / object.digest;
     if (CachedObject(path, object)) return;
+    RequireReplaceable(path);
     const auto temporary = store / (NewId() + L".tmp");
     winrt::file_handle file(CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                                       FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -246,6 +254,43 @@ bool ManagedResourcePath(std::wstring_view path) {
 }
 }
 
+void CacheDirectories::Hold(const fs::path& path, bool create) {
+    if (folders.contains(path)) return;
+    if (create && !CreateDirectoryW(path.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+        throw Error(L"无法创建联机缓存目录。" + ErrorText(GetLastError()));
+    winrt::file_handle handle(CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!handle || !GetFileInformationByHandle(handle.get(), &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
+        throw Error(L"联机缓存目录缺失、被占用或包含重定向路径。");
+    folders.emplace(path, std::move(handle));
+}
+
+void CacheDirectories::CheckFile(const fs::path& base, const fs::path& relative) {
+    Hold(base);
+    auto parent = base;
+    for (const auto& part : relative.parent_path()) {
+        if (!SafeWindowsLabel(part.native())) throw Error(L"联机缓存目录名称无效。");
+        parent /= part;
+        Hold(parent, true);
+    }
+    const auto attributes = GetFileAttributesW((base / relative).c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) return;
+    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+        throw Error(L"联机缓存包含无效文件或重定向路径。");
+}
+
+void RequireReplaceable(const fs::path& path) {
+    winrt::file_handle file(CreateFileW(path.c_str(), GENERIC_READ | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!file && GetLastError() == ERROR_FILE_NOT_FOUND) return;
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!file || !GetFileInformationByHandle(file.get(), &info) || info.nNumberOfLinks != 1 ||
+        info.dwFileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))
+        throw Error(L"联机缓存文件被占用、只读或包含链接，请退出游戏并检查缓存目录。");
+}
+
 std::wstring CacheModContent(const Realm& realm, const Instance& instance, const fs::path& state,
                              const JsonObject& subscription, const ModContentReader& receive) {
     const auto realmId = Text(subscription, L"realm"), channel = Text(subscription, L"channel");
@@ -254,8 +299,10 @@ std::wstring CacheModContent(const Realm& realm, const Instance& instance, const
     const auto root = state / L"mod-content";
     const auto selected = root / L"subscriptions" / key;
     const auto store = root / L"objects";
-    fs::create_directories(selected);
-    fs::create_directories(store);
+    CacheDirectories dirs;
+    fs::create_directories(state);
+    for (const auto& folder : {root, selected.parent_path(), selected, selected / L"releases", store})
+        dirs.Hold(folder, true);
     winrt::file_handle lock(CreateFileW((selected / L"sync.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                                       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (!lock) throw Error(L"区服 Mod 发布正在同步或缓存无法写入。" + ErrorText(GetLastError()));
@@ -310,6 +357,9 @@ ManagedModRelease LoadManagedMod(const Realm& realm, const Instance& instance, c
     const auto key = SubscriptionKey(realm, instance, realmId, channel);
     const auto root = state / L"mod-content";
     const auto selected = root / L"subscriptions" / key;
+    CacheDirectories dirs;
+    for (const auto& folder : {root, selected.parent_path(), selected, selected / L"releases"})
+        dirs.Hold(folder);
     const auto current = ReadObject(selected / L"current.json", 4096);
     const auto identifier = Text(current, L"digest");
     if (identifier.size() != 64 || !IsHex(identifier)) throw Error(L"受管 Mod 发布缓存记录损坏。");
@@ -380,26 +430,58 @@ ManagedModRelease LoadManagedMod(const Realm& realm, const Instance& instance, c
     return release;
 }
 
-void CheckManagedMod(const ManagedModRelease& release, const fs::path& client) {
+void InstallManagedMod(const ManagedModRelease& release, const fs::path& client) {
+    // Only the exact paths owned by this signed release are eligible. Never
+    // mirror/delete a whole directory: user plug-ins can live alongside it.
+    CacheDirectories dirs;
+    const auto missing = [&](const fs::path& relative, const Object& expected) {
+        dirs.CheckFile(client, relative);
+        const auto target = client / relative;
+        if (CachedObject(target, expected)) return false;
+        RequireReplaceable(target);
+        return true;
+    };
+    std::set<fs::path> repairs;
     for (const auto& file : release.files) {
-        if (!CachedObject(client / file.path, {file.digest, file.bytes}))
-            throw Error(L"受管 Mod 运行目录中的文件未通过摘要校验。");
+        if (missing(file.path, {file.digest, file.bytes})) repairs.insert(file.path);
     }
-    for (const auto& [path, bytes] : {std::pair{L"manifest.json", std::string_view(release.manifest)},
-                                     std::pair{L"manifest.sig", std::string_view(release.signature)}}) {
-        if (!CachedObject(client / path, {Encode(Sha(bytes)), bytes.size()}))
-            throw Error(L"受管 Mod 运行目录的发布签名或清单缺失。");
-    }
-}
+    const bool manifest = missing(L"manifest.json", {Encode(Sha(release.manifest)), release.manifest.size()});
+    const bool signature = missing(L"manifest.sig", {Encode(Sha(release.signature)), release.signature.size()});
+    if (repairs.empty() && !manifest && !signature) return;
 
-void StageManagedMod(const ManagedModRelease& release, const fs::path& client) {
+    // Verify the entire store before committing any repair. Hash exactly the
+    // bytes copied to a new file, never open the destination for truncation.
+    dirs.Hold(release.objects.parent_path());
+    dirs.Hold(release.objects);
+    struct Pending {
+        std::map<fs::path, fs::path> files;
+        ~Pending() {
+            for (const auto& item : files) if (!item.second.empty()) DeleteFileW(item.second.c_str());
+        }
+    } pending;
     for (const auto& file : release.files) {
-        const auto target = client / file.path;
-        fs::create_directories(target.parent_path());
-        fs::copy_file(release.objects / file.digest, target);
+        winrt::file_handle output;
+        if (repairs.contains(file.path)) {
+            const auto target = client / file.path;
+            const auto temporary = target.parent_path() / (NewId() + L".tmp");
+            output.attach(CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (!output) throw Error(L"无法创建受管 Mod 暂存文件。" + ErrorText(GetLastError()));
+            pending.files.emplace(target, temporary);
+        }
+        if (!CachedObject(release.objects / file.digest, {file.digest, file.bytes}, output ? output.get() : nullptr))
+            throw Error(L"受管 Mod 下载缓存不完整或未通过摘要校验，请重新同步。");
+        if (output && !FlushFileBuffers(output.get())) throw Error(L"无法保存受管 Mod 暂存文件。");
     }
-    WriteAtomically(client / L"manifest.json", release.manifest);
-    WriteAtomically(client / L"manifest.sig", release.signature);
-    CheckManagedMod(release, client);
+    for (auto& [target, temporary] : pending.files) {
+        if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            throw Error(L"无法更新受管 Mod 文件，请退出游戏并检查缓存目录。" + ErrorText(GetLastError()));
+        temporary.clear();
+    }
+    if (manifest) WriteAtomically(client / L"manifest.json", release.manifest);
+    if (signature) WriteAtomically(client / L"manifest.sig", release.signature);
+    for (const auto& file : release.files) {
+        if (repairs.contains(file.path) && !CachedObject(client / file.path, {file.digest, file.bytes}))
+            throw Error(L"受管 Mod 已安装的文件未通过摘要校验。");
+    }
 }
 }

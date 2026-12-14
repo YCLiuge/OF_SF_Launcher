@@ -90,7 +90,10 @@ def verify(root, portable, original, script, baseline):
                 if not baseline:
                     report = json.loads((run / "resource-check.json").read_bytes())
                     assert set(report) == {"status", "checked", "missing", "corrupt", "repaired"}
-                    assert report["status"] == "repaired" and report["repaired"] > 0
+                    if version == label:
+                        assert report["status"] == "repaired" and report["repaired"] > 0
+                    else:
+                        assert report["status"] == "fallback", report
                     assert report["corrupt" if name != "absent-index" else "missing"] > 0
                     if name == "absent-index":
                         # The repaired preflight already counted a missing resource.
@@ -114,6 +117,11 @@ def verify(root, portable, original, script, baseline):
     broken = root / "damaged"
     shutil.copytree(views, broken)
     (broken / label / bundle).write_bytes(bytes([original_bundle[0] ^ 1]) + original_bundle[1:])
+    backups = [p for p in broken.glob("*/" + bundle) if p.parent.name != label]
+    if backups and not baseline:
+        launch("other-view", broken, label)
+    for copy in backups:
+        copy.unlink()  # only in this test's temporary damaged view
     launch("same-length", broken, label if baseline else patch, corrupt=baseline)
     if not baseline:
         cached = client / package / "CacheFiles" / bundle[:2] / bundle[:-7] / "__data"

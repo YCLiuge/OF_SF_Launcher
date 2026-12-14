@@ -104,8 +104,9 @@ def verify(root, wire=False):
 
     def dispatch(expected, original=source, *, missing=False, reject_view=False):
         env = {"OF_LAUNCHER_ASSET_DIR": str(client), "OF_LAUNCHER_SOURCE_ASSET_DIR": str(original or "")}
+        report = root / "resource-session.json"
         with patch.dict(os.environ, env):
-            bridge = gateway["launcher_dispatch"](Kit, views)("http://127.0.0.1:1", "127.0.0.1", 2)
+            bridge = gateway["launcher_dispatch"](Kit, views, status_file=report)("http://127.0.0.1:1", "127.0.0.1", 2)
         bridge.reject_view = reject_view
         if wire:
             from hidden_characters import supports_roster
@@ -123,6 +124,13 @@ def verify(root, wire=False):
                     assert sent == ("" if missing else version), sent
                     assert forwarded_version(patch_id, Kit.BUILD, reconnect) == patch_id
             assert roster.supports_roster(version) == (not missing)
+            result = json.loads(report.read_bytes())["status"]
+            if missing:
+                assert result == "fallback", result
+            elif bridge.assets is bridge.installed:
+                assert result == "installed", result
+            else:
+                assert result in {"ready", "repaired"}, result
             assert roster.supports_roster("5073-01-01-00-00-00")
         with bridge.assets.open(Kit.PREFIX + ".version") as stream:
             assert stream.read() == expected.encode()
@@ -144,7 +152,11 @@ def verify(root, wire=False):
              "source_sha256": hashlib.sha256(base).hexdigest(),
              "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
              "manifest_size": {patch_id: len(base), version: len(manifest)}}
-    (views / "index.json").write_text(json.dumps({"format": 1, "views": [index]}), encoding="utf-8")
+
+    def write_index(*others):
+        (views / "index.json").write_text(json.dumps({"format": 1, "views": [index, *others]}), encoding="utf-8")
+
+    write_index()
     activate(client, patch_id, base)
     activate(source, patch_id, base)
     with dispatch(version).open(bundle.name) as stream:
@@ -189,6 +201,66 @@ def verify(root, wire=False):
     with dispatch(version).open(bundle.name) as stream:
         assert stream.read() == config
 
+    # A same-length corrupt cache must not mask an intact source copy.
+    wrong = bytes([config[0] ^ 1]) + config[1:]
+    cached.write_bytes(wrong)
+    source_copy = source / cached.relative_to(client)
+    source_copy.parent.mkdir(parents=True)
+    source_copy.write_bytes(config)
+    repaired = dispatch(version)
+    assert repaired.installed.report.counts["repaired"] == 1
+    source_copy.unlink()
+    with repaired.open(bundle.name) as stream:
+        assert stream.read() == config
+    assert cached.read_bytes() == wrong
+    dispatch(patch_id, missing=True)
+
+    # Distinct editions ship some byte-identical assets. Only the listed,
+    # digest-named bundle may be borrowed, never the other view's manifest.
+    peer = dict(index, version="4725-07-24-16-03-49", build="another-build", files=[bundle.name])
+    duplicate = views / peer["version"] / bundle.name
+    duplicate.parent.mkdir()
+    duplicate.write_bytes(config)
+    write_index(peer)
+    for damaged in (None, wrong):
+        if damaged:
+            bundle.write_bytes(damaged)
+        repaired = dispatch(version, original=None)
+        assert repaired.installed.report.counts["repaired"] == 1
+        with repaired.open(bundle.name) as stream:
+            assert stream.read() == config
+        with repaired.open(f"{Kit.PREFIX}_{version}.bytes") as stream:
+            assert stream.read() == manifest
+    duplicate.write_bytes(wrong)
+    dispatch(patch_id, missing=True)
+    duplicate.write_bytes(config)
+    # A matching digest cannot override the selected manifest's declared size.
+    bad_length = manifest.replace(struct.pack("<Q", len(config)), struct.pack("<Q", len(config) + 1), 1)
+    with patch.dict(index, manifest_sha256=hashlib.sha256(bad_length).hexdigest()):
+        activate(client, version, bad_length)
+        write_index(peer)
+        dispatch(patch_id, missing=True)
+    activate(client, version, manifest)
+    write_index(dict(peer, files=[]))
+    dispatch(patch_id, missing=True)
+
+    # Neither an untrusted directory label nor a redirected view may
+    # supply an otherwise valid copy from outside the resource tree.
+    outside = root / "outside" / bundle.name
+    outside.parent.mkdir()
+    outside.write_bytes(config)
+    write_index(dict(peer, version="../outside"))
+    dispatch(patch_id, missing=True)
+    write_index(peer)
+    resolve = Path.resolve
+
+    def redirect(path, *args, **kwargs):
+        return outside if path == duplicate else resolve(path, *args, **kwargs)
+
+    with patch.object(Path, "resolve", redirect):
+        dispatch(patch_id, missing=True)
+
+    bundle.unlink()
     # Modified manifests retain their own version, even with the same label and size.
     custom = b"X" + manifest[1:]
     activate(client, version, custom)

@@ -177,9 +177,40 @@ void Home::SaveGame(Instance client) {
     Update();
 }
 
+static int AskManagedMode(HWND owner, ManagedFailure failure) {
+    const TASKDIALOG_BUTTON choices[]{
+        {IDRETRY, L"重试启用受管 Mod"},
+        {IDCONTINUE, L"仅本次使用普通模式\n本次不加载区服提供的受管 Mod，下次启动仍会尝试启用。"}
+    };
+    TASKDIALOGCONFIG dialog{sizeof(dialog)};
+    dialog.hwndParent = owner;
+    dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_USE_COMMAND_LINKS | TDF_POSITION_RELATIVE_TO_WINDOW;
+    dialog.dwCommonButtons = TDCBF_CANCEL_BUTTON;
+    dialog.pszWindowTitle = L"选择启动方式";
+    dialog.pszMainInstruction = L"未能启用受管 Mod";
+    dialog.pszContent = ManagedFailureText(failure);
+    dialog.cButtons = ARRAYSIZE(choices);
+    dialog.pButtons = choices;
+    dialog.nDefaultButton = IDRETRY;
+    int selected = IDCANCEL;
+    return SUCCEEDED(TaskDialogIndirect(&dialog, &selected, nullptr, nullptr)) ? selected : IDCANCEL;
+}
+
 void Home::Login(LoginState login) {
-    const auto action = login.mode == LoginMode::Profile || !login.captcha.empty() ? AskForLogin(window_, login) : IDOK;
+    INT_PTR action = IDOK;
+    if (login.client.managedMod && login.managedFailure != ManagedFailure::None) {
+        // The previous attempt stopped before authentication. Reuse any completed
+        // challenge or profile input and change only this in-flight login.
+        const auto choice = AskManagedMode(window_, login.managedFailure);
+        if (choice == IDRETRY) login.managedFailure = ManagedFailure::None;
+        else if (choice == IDCONTINUE) login.client.managedMod = false;
+        else action = IDCANCEL;
+        login.feedback.clear();
+    } else if (login.mode == LoginMode::Profile || !login.captcha.empty()) {
+        action = AskForLogin(window_, login);
+    }
     if (action != IDOK && action != ID_CAPTCHA_REFRESH) {
+        SecureZeroMemory(login.fields.password.data(), login.fields.password.size() * sizeof(wchar_t));
         launchLog_.Finish({}, false, true);
         if (progressVisible_) PaintProgress(PBST_PAUSED, L"已取消启动。");
         else Status(L"已取消登录。");
@@ -188,11 +219,11 @@ void Home::Login(LoginState login) {
     auto game = login.purpose == LoginPurpose::Launch ? &games_[login.client.exe.native()] : nullptr;
     const auto home = directory_;
     const auto path = ClientLaunchPath(login.client);
-    if (game) launchLog_.Client(*game, path, login.client.managedMod);
+    if (game) launchLog_.Client(*game, path);
     const auto first = path == LaunchPath::Stock ? LaunchStage::PrepareClient : LaunchStage::Connect;
     const auto progress = game ? BeginProgress(first, path) : ProgressSink{};
     Submit(action == IDOK ? L"正在连接区服…" : L"正在获取验证码…",
-           [login = std::move(login), game, home, action, progress, path]() mutable {
+           [login = std::move(login), game, home, action, progress, path, log = &launchLog_]() mutable {
         Result output;
         const auto retry = [&](std::wstring status) {
             login.feedback = status;
@@ -212,8 +243,24 @@ void Home::Login(LoginState login) {
         }
         std::optional<Instance> prepared;
         std::wstring modNotice;
-        if (game && path == LaunchPath::Stock)
-            prepared = PrepareOnlineStock(login.realm, login.client, home, progress, modNotice);
+        if (game && path == LaunchPath::Stock) {
+            using Mode = LaunchLog::Mode;
+            const auto plain = !login.client.managedMod;
+            log->Mod(plain ? Mode::Ordinary : Mode::Unset, login.managedFailure);
+            bool cached = false;
+            try {
+                prepared = PrepareOnlineStock(login.realm, login.client, home, progress, modNotice, &cached);
+            } catch (const ManagedPreparationError& error) {
+                login.managedFailure = error.failure;
+                log->Mod(Mode::Choice, error.failure);
+                retry(L"未能启用受管 Mod，请选择启动方式。");
+                return output;
+            }
+            const auto managed = !prepared->managedModEnvironment.empty();
+            log->Mod(managed ? (cached ? Mode::Cached : Mode::Managed) : Mode::Ordinary, login.managedFailure);
+            if (!managed && login.managedFailure != ManagedFailure::None)
+                modNotice = L"已按本次选择使用普通模式。";
+        }
         auto auth = Authenticate(login.realm, login.fields, false, progress);
         if (auth.code == L"captcha_required" || auth.code == L"captcha_invalid") {
             challenge();

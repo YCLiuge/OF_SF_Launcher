@@ -1,10 +1,10 @@
 # OF Launcher（Windows C++ 版）
 
-面向 Windows 10/11 x64 的《开放空间》联机启动器。当前发行版为 **0.7.16**，支持 TapTap 和哔哩哔哩国服 PC 1.1.12。使用区服账号联机，也可用完整便携包在本机开服。
+面向 Windows 10/11 x64 的《开放空间》联机启动器。当前发行版为 **0.7.17**，支持 TapTap 和哔哩哔哩国服 PC 1.1.12。使用区服账号联机，也可用完整便携包在本机开服。
 
-**[下载 0.7.16 完整便携包][zip]** · [发行页][release] · [SHA-256 校验文件][sha] · **[让 AI 帮你安装](docs/AI-INSTALL-WINDOWS.md)**
+**[下载 0.7.17 完整便携包][zip]** · [发行页][release] · [SHA-256 校验文件][sha] · **[让 AI 帮你安装](docs/AI-INSTALL-WINDOWS.md)**
 
-**同频道看不见队友**　请完整解压新版 ZIP 到新目录。启动器会复用完整的还原资源。随包资源缺失或被截断时，会尝试加载原版清单，并在登录和重连时向主服报告实际可用的角色。自定义清单仍可使用。
+**0.7.17 更新**　受管 Mod 文件损坏时自动修复。无法启用时，可重试、取消或仅本次用普通模式。首页「启动日志」会记录本次选择和资源检查结果。
 
 ## 玩家安装与加入区服
 
@@ -13,7 +13,7 @@
 1. 准备能正常打开的游戏本体和房主发来的完整区服邀请。下载完整便携 ZIP 和同名校验文件。在下载目录运行以下 PowerShell 命令，将结果与校验文件核对。
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath '.\OFLauncher-0.7.16-Windows-x64.zip'
+   Get-FileHash -Algorithm SHA256 -LiteralPath '.\OFLauncher-0.7.17-Windows-x64.zip'
    ```
 
 2. 将 ZIP 完整解压到一个路径较短的新文件夹，运行解压目录里的 **`OFLauncher.exe`**。在启动器里确认或手动选择游戏本体的 **`launcher.exe`**。发现多份安装时，从列表选择自己使用的渠道。
@@ -23,6 +23,17 @@
 HTTPS 省略端口时默认 `18443`。房主明确开放局域网 HTTP 时，可用 `http://192.168.1.20:18881`，默认端口为 `18881`。首页「连接帮助」可离线查看地址、证书和客户端选项，游戏设置中也可按 F1。
 
 已有兼容玩家包可用「关联玩家包…」选择 `player-settings.json` 或包内 `Client\launcher.exe`。原生联机分支可选择 `of-launch.json`。单独下载的 `OFLauncher.exe` 可配合已有玩家包使用，首次用原版本体请下载完整 ZIP。
+
+## Mod 和角色排查
+
+| 现象 | 处理方法 |
+| --- | --- |
+| `Mods` 中只有两个 DLL | `OFChannelLogin.dll` 负责登录，`OFRetailRoute.dll` 负责区服路由。请保留两者。`stock-client/loader/Mods` 是安装模板，受管 Mod 在独立运行目录加载。 |
+| 受管功能没出现 | 在「游戏设置」勾选「启用受管 Mod」并保存。重新登录，查看「启动日志」中的模式。进入公共频道后按左 Alt+9，输入 `ofsf status` 查看连接。 |
+| 少了部分还原角色 | 先比对区服和 UID。日志显示「已切回原版清单」时，把完整 ZIP 解压到新目录，重新选择原游戏本体。「使用本机清单」表示当前渠道、补丁或自定义清单没有匹配随包资源。 |
+| 进度像新号 | 先核对原区服和账号，保留原存档及备份。请记录原 UID 和本次 UID，交给服主核对。 |
+
+手动安装的 Mod 与受管 Mod 使用不同目录。在受管目录中修改签名清单列出的文件，下次启动会按区服版本恢复。个人插件请通过普通模式管理。
 
 ## 查看启动日志
 
@@ -40,7 +51,7 @@ HTTPS 省略端口时默认 `18443`。房主明确开放局域网 HTTP 时，可
 
 ## 玩家常用功能
 
-- **更新启动器**。右下角版本号可检查更新，「有更新」可下载并重启，只替换启动器 EXE。升级到 0.7.16 请用完整便携 ZIP，以更新随包组件。[0.7.16 发行说明][release]
+- **更新启动器**。右下角版本号可检查更新，「有更新」可下载并重启，只替换启动器 EXE。升级到 0.7.17 请用完整便携 ZIP，以更新随包组件。[0.7.17 发行说明][release]
 - **安装或替换 Mod**。退出游戏后，在「游戏设置」用「导入文件…」或「替换文件…」选择 `mod.dll`、`OverField.PrivateServer.dll` 并保存。便携包自带插件时可勾选安装。原版实例的 Mod 安装在独立联机客户端里。[OverField Mod 作者仓库](https://github.com/jianx14/OverField-Mod)
 - **使用区服受管 Mod**。选择原版客户端，在「游戏设置」勾选「启用受管 Mod」并点「保存」。用启动器重新「登录并启动」，即可自动同步和验签。「同步区服 Mod 文件…」只预下载文件。从第三代起，角色进入公共频道后自动连接，点右侧「表情」或按左 Alt+8 打开面板。左 Alt+9 打开控制台，输入 `ofsf status` 查看状态。
 - **导入个人存档**。在登录页填写区服与账号，点「导入存档」，选择备份 ZIP、`snapshot.json` 或导出目录。预览并确认角色后再导入。成功导入后可按区服规则撤销，导入上限由目标区服入口决定。
@@ -88,20 +99,20 @@ python -B tests\resource_overlay.py
 python -B tests\verify.py --runs 30
 ```
 
-发行构建输出到 `artifacts\Release`，测试构建输出到 `artifacts\Release-test`。[验证套件](tests/verify.py)支持用 `--openssl` 检查 TLS 和指纹，用 `--gateway-kit`、`--host-kit`、`--pg-bin`、`--protocol-kit` 联测玩家网关、Rust 主服、PostgreSQL 和原生协议。[受管 Mod 同步测试](tests/mod_content_sync.py)需要 Python `cryptography`、测试构建和 OpenSSL。
+发行构建输出到 `artifacts\Release`，测试构建输出到 `artifacts\Release-test`。[验证套件](tests/verify.py)支持用 `--openssl` 检查 TLS 和指纹，用 `--gateway-kit`、`--host-kit`、`--pg-bin`、`--protocol-kit` 联测玩家网关、Rust 主服、PostgreSQL 和原生协议。[签名同步](tests/mod_content_sync.py)、[缓存修复](tests/managed_cache_repair.py)和[失败选择](tests/managed_fallback.py)需要 Python `cryptography`、测试构建和 OpenSSL。
 
-用 `--gateway-kit` 指定 0.7.14 包内的 `OverField-Server` 时，验证套件还会用随包网关在内存中重放登录和重连。验证本地房主升级时，可为 [本机开服测试](tests/private_host.py) 指定 `--exe` 测试版启动器、`--kit` 旧包的 `host` 和 `--upgrade-kit` 新包的 `host`。测试在回环地址创建临时区服，在旧版注册模拟账号，停服后用新版重启同一份测试库，检查游戏和管理台登录。
+用 `--gateway-kit` 指定 0.7.17 包内的 `OverField-Server` 时，验证套件还会用随包网关在内存中重放登录和重连。验证本地房主升级时，可为 [本机开服测试](tests/private_host.py) 指定 `--exe` 测试版启动器、`--kit` 旧包的 `host` 和 `--upgrade-kit` 新包的 `host`。测试在回环地址创建临时区服，在旧版注册模拟账号，停服后用新版重启同一份测试库，检查游戏和管理台登录。
 
 [本机状态测试](tests/host_status.py) 支持正式版和测试版。传入 `--exe` 和 `--kit` 后，测试只在临时目录读取模拟区服状态，不会启动数据库或区服。默认以临时目录作为启动器工作目录，可用 `--exe-cwd` 切换到 EXE 所在目录。加上 `--diagnostics` 可核对 PowerShell 脚本、启动参数和工作目录，记录耗时及退出码，此项需要 Python 的 `psutil`。
 
-仅更新启动器时，用 [补丁打包工具](tools/repack_portable.py) 从已核验的原始 ZIP 生成新包。下面的命令以当前目录下的 0.7.14 公开发行包为输入，保留所有随包组件。工具会核对原包摘要和正式版 EXE 标记，逐项复读生成的 ZIP，并在旁边写入 SHA-256 文件。
+仅更新启动器时，用 [补丁打包工具](tools/repack_portable.py) 从已核验的原始 ZIP 生成新包。下面的命令以当前目录下的 0.7.16 公开发行包为输入，保留所有随包组件。工具会核对原包摘要和正式版 EXE 标记，逐项复读生成的 ZIP，并在旁边写入 SHA-256 文件。
 
 ```powershell
 python -B tools\repack_portable.py `
-  --base .\OFLauncher-0.7.14-Windows-x64.zip `
-  --base-sha256 e0c05a5c34ff60e55996d1e54a04cdbc3607041c3389c43f51e5abf355e004fb `
+  --base .\OFLauncher-0.7.16-Windows-x64.zip `
+  --base-sha256 df8f111cd8599ea99aad78634c2e9d845889e54227516e0b18b55d7b2714c283 `
   --launcher artifacts\Release\OFLauncher.exe `
-  --output-dir artifacts\release-0.7.16\portable
+  --output-dir artifacts\release-0.7.17\portable
 ```
 
 若还要更新本地房主用的主服，追加 `--game-server` 指向已验证的 `of-game-server.exe`，并用 `--server-sha256` 传入该文件的 SHA-256。工具会一并更新 `host/SHA256SUMS` 和 `host/RUNTIME-SOURCES.txt`。
@@ -122,8 +133,8 @@ python tools\make_update.py artifacts\Release\OFLauncher.exe --output artifacts\
 
 C++ 自更新从 `launcher-cpp-stable` 读取 `of-launcher-win-x64-v2.json`，支持四段版本号。0.7.12 及更早版本升级到四段版本时请用完整包。分支可用 `OF_LAUNCHER_UPDATE_FEED` 指定自己的 HTTPS 清单或本地清单绝对路径。已签名的 EXE 要求更新通过 Windows 信任验证且沿用相同签名密钥，换密钥时请用完整包。
 
-[zip]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.16/OFLauncher-0.7.16-Windows-x64.zip
-[release]: https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.16
-[sha]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.16/OFLauncher-0.7.16-Windows-x64.zip.sha256
+[zip]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17/OFLauncher-0.7.17-Windows-x64.zip
+[release]: https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.17
+[sha]: https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17/OFLauncher-0.7.17-Windows-x64.zip.sha256
 [architecture]: https://github.com/YCLiuge/OF_SF/blob/rust_rebuild/docs/architecture.md
 [r36]: https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/v1.1.12-r36

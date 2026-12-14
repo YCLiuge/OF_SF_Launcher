@@ -9,17 +9,39 @@ import shutil
 import subprocess
 import tempfile
 
-from home_ui import enum_proc, put, text, user, wait, window_for
+from home_ui import enum_proc, put, text, user, wait
 
 WM_COMMAND = 0x111
 CB_GETCOUNT, CB_GETCURSEL, CB_SETCURSEL = 0x146, 0x147, 0x14E
 CLIENTS, CONFIGURE, HELP, MORE, TOPIC = 205, 206, 231, 311, 320
 user.GetClassNameW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
+user.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
 user.EnumChildWindows.argtypes = [w.HWND, enum_proc, w.LPARAM]
 user.GetParent.argtypes = [w.HWND]
 user.GetParent.restype = w.HWND
 user.GetDlgCtrlID.argtypes = [w.HWND]
 user.IsWindowEnabled.argtypes = [w.HWND]
+user.IsWindowVisible.argtypes = [w.HWND]
+
+
+def window_for(pid, title):
+    # WM_GETTEXT can block on the launcher's IME helper windows. For another
+    # process, GetWindowText reads the caption without messaging its UI thread.
+    found = None
+    caption = c.create_unicode_buffer(len(title) + 2)
+
+    @enum_proc
+    def match(hwnd, _):
+        nonlocal found
+        owner = w.DWORD()
+        user.GetWindowThreadProcessId(hwnd, c.byref(owner))
+        if owner.value == pid and user.GetWindowTextW(hwnd, caption, len(caption)) and caption.value == title:
+            found = hwnd
+            return False
+        return True
+
+    user.EnumWindows(match, 0)
+    return found
 
 
 def click(dialog, control):
@@ -105,7 +127,7 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
         click(owner, HELP)
         form = dialog("连接帮助")
         topics = user.GetDlgItem(form, TOPIC)
-        assert user.SendMessageW(topics, CB_GETCOUNT, 0, 0) == 5
+        assert user.SendMessageW(topics, CB_GETCOUNT, 0, 0) == 6
         assert user.SendMessageW(topics, CB_GETCURSEL, 0, 0) == expected
         heading = user.GetDlgItem(form, 321)
         assert text(heading)
@@ -120,11 +142,22 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
         wait(lambda: "检查资源数据" in text(user.GetDlgItem(form, 323)), "缺少资源检查排障说明")
         assert "复制日志" in text(user.GetDlgItem(form, 322))
         assert "交接" in text(user.GetDlgItem(form, 325))
+        select(form, TOPIC, 5)
+        wait(lambda: "OFChannelLogin.dll" in text(user.GetDlgItem(form, 322)), "缺少内置组件说明")
+        assert "OFRetailRoute.dll" in text(user.GetDlgItem(form, 322))
+        assert "UID" in text(user.GetDlgItem(form, 326))
         user.PostMessageW(form, 0x10, 0, 0)
         closed("连接帮助")
 
     picker_title = "选择原版 launcher.exe 或联机分支入口"
     link_title = "关联玩家包的 player-settings.json 或 Client 下的 launcher.exe"
+
+    def file_dialog(title):
+        picker = dialog(title)
+        # The shell creates enabled controls before it finishes opening the
+        # initial folder. WM_SETTEXT during that phase can hang the dialog.
+        wait(lambda: user.IsWindowVisible(picker) and user.IsWindowEnabled(picker), f"文件选择框尚未显示「{title}」")
+        return picker
 
     def pick(path, title=picker_title):
         if isinstance(path, (list, tuple)):
@@ -133,7 +166,7 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
             path = str(path.resolve(strict=True))
             if title.startswith("选择 Mod"):
                 path = f'"{path}"'
-        picker = dialog(title)
+        picker = file_dialog(title)
         def ready_filename():
             field = filename_field(picker)
             return field if field and user.IsWindowEnabled(field) and user.IsWindowEnabled(user.GetDlgItem(picker, 1)) else None
@@ -144,7 +177,7 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
         closed(title)
 
     def cancel_picker(title=picker_title):
-        click(dialog(title), 2)
+        click(file_dialog(title), 2)
         closed(title)
 
     try:
@@ -266,10 +299,11 @@ def verify(exe, root, screenshots, installed_stock=None, mod_archive=None, mod_f
             ports = json.loads((package_home / "player-ports.json").read_bytes())
             process = subprocess.Popen([exe, "--state-dir", state], env=env, startupinfo=startup)
             home = dialog("开放空间 · OF Launcher")
-            endpoint, primary = (user.GetDlgItem(home, key) for key in (203, 1))
             settings = state / "instances.json"
-            wait(lambda: settings.is_file() and user.IsWindowEnabled(user.GetDlgItem(home, CONFIGURE)),
+            wait(lambda: settings.is_file() and user.IsWindowEnabled(user.GetDlgItem(home, CONFIGURE))
+                 and text(user.GetDlgItem(home, 1)) == "登录并启动",
                  "启动时没有自动找到已登记的玩家包")
+            endpoint, primary = (user.GetDlgItem(home, key) for key in (203, 1))
             assert not window_for(process.pid, picker_title) and text(primary) == "登录并启动"
             linked = json.loads(settings.read_bytes())
             assert len(linked["instances"]) == 1
