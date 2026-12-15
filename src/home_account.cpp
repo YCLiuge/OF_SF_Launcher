@@ -1,4 +1,5 @@
 #include "home.h"
+#include "realm_session.h"
 #include "stock_client.h"
 #include "registration.h"
 #include "resource.h"
@@ -241,6 +242,7 @@ void Home::Login(LoginState login) {
             challenge();
             return output;
         }
+        RealmAccount account(login.realm);
         std::optional<Instance> prepared;
         std::wstring modNotice;
         if (game && path == LaunchPath::Stock) {
@@ -249,7 +251,7 @@ void Home::Login(LoginState login) {
             log->Mod(plain ? Mode::Ordinary : Mode::Unset, login.managedFailure);
             bool cached = false;
             try {
-                prepared = PrepareOnlineStock(login.realm, login.client, home, progress, modNotice, &cached);
+                prepared = PrepareOnlineStock(account, login.client, home, progress, modNotice, &cached);
             } catch (const ManagedPreparationError& error) {
                 login.managedFailure = error.failure;
                 log->Mod(Mode::Choice, error.failure);
@@ -261,7 +263,8 @@ void Home::Login(LoginState login) {
             if (!managed && login.managedFailure != ManagedFailure::None)
                 modNotice = L"已按本次选择使用普通模式。";
         }
-        auto auth = Authenticate(login.realm, login.fields, false, progress);
+        auto auth = Authenticate(account, login.fields, false, progress);
+        if (game && account.Switched()) log->Switched();
         if (auth.code == L"captcha_required" || auth.code == L"captcha_invalid") {
             challenge();
             return output;
@@ -288,11 +291,12 @@ void Home::Login(LoginState login) {
         SecureZeroMemory(login.fields.password.data(), login.fields.password.size() * sizeof(wchar_t));
         switch (login.purpose) {
         case LoginPurpose::Import:
-            output.save.emplace(SaveSession{std::move(login.realm), std::move(auth), std::move(login.client.kit)});
+            output.save.emplace(SaveSession{account.Endpoint(), std::move(auth), std::move(login.client.kit)});
             break;
         case LoginPurpose::Launch:
             output.message = L"PID " + std::to_wstring(LaunchOnline(prepared ? *prepared : login.client,
-                                                                    login.realm, auth, home, *game, progress));
+                                                                    account.Endpoint(), auth, home, *game, progress));
+            if (account.Switched()) output.message += L"。已自动切换到同服备用线路";
             if (!modNotice.empty()) output.message += L"。" + modNotice;
             break;
         }

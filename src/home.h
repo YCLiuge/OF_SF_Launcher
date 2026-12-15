@@ -1,6 +1,7 @@
 #pragma once
 
 #include "forms.h"
+#include "game_delivery.h"
 #include "host.h"
 #include "launch_progress.h"
 #include "launch_log.h"
@@ -32,6 +33,7 @@ private:
         bool restart = false;
         std::optional<std::vector<Instance>> discovered;
         std::optional<Instance> client;
+        std::shared_ptr<delivery::Plan> repair;
     };
 
     static INT_PTR CALLBACK DialogProc(HWND, UINT, WPARAM, LPARAM);
@@ -69,6 +71,13 @@ private:
     void RunHostAction(HostAction action);
     void CopyInvitation() const;
     void CheckUpdate(bool manual);
+    void StartRepair();
+    void OfferRepair(std::shared_ptr<delivery::Plan> plan);
+    void ShowRepairProgress() const;
+    std::stop_source repairStop_;
+    std::atomic<uint64_t> repairDone_{0}, repairTotal_{0};
+    enum class RepairState { Idle, Scan, Apply };
+    RepairState repairState_{RepairState::Idle};
     void FinishUpdateCheck();
     void VersionAction();
     void RefreshVersion() const;

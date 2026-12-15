@@ -14,6 +14,7 @@ public:
     enum class Mode { Unset, Ordinary, Managed, Cached, Choice, Legacy };
     void Client(Bridge& bridge, LaunchPath path);
     void Mod(Mode mode, ManagedFailure reason = ManagedFailure::None);
+    void Switched();
     void Stage(LaunchStage stage);
     void Finish(std::wstring_view message, bool waiting = false, bool cancelled = false);
     void Refresh() noexcept;
@@ -24,7 +25,7 @@ private:
     enum class Result { Empty, Starting, Prompt, Cancelled, Failed, Started, Interrupted };
     enum class Issue {
         General, Address, Credentials, Certificate, Port, Running, Timeout, Resources, Mod, Ticket,
-        Maintenance, Unavailable, RateLimited, AccountBlocked
+        Maintenance, Unavailable, RateLimited, AccountBlocked, Connection
     };
     struct Step { unsigned elapsed; LaunchStage stage; };
     struct Resources {
@@ -37,6 +38,7 @@ private:
         Result result = Result::Empty;
         Issue issue = Issue::General;
         unsigned client = 0, exit = 0;
+        bool switched = false;
         Mode mode = Mode::Unset;
         ManagedFailure modFailure = ManagedFailure::None;
         std::vector<Step> steps;

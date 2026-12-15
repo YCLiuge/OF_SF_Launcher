@@ -6,6 +6,7 @@
 
 namespace of {
 class ModBroker;
+class RealmAccount;
 struct Realm {
     std::wstring host;
     unsigned port;
@@ -68,7 +69,6 @@ inline constexpr size_t MaxRealmInput = 2048;  // A chat link can contain the fu
 inline constexpr DWORD MaxSavePreview = 8 * 1024 * 1024;
 Realm ParseRealm(std::wstring address, const fs::path& certificate = {});
 void ValidateRealmCaFile(const fs::path& certificate);
-std::wstring ProbeRealm(const Realm& realm);
 std::wstring SyncRealmModContent(const Realm& realm, const Instance& instance, const fs::path& state);
 enum class ManagedFailure { None, Subscription, Release, Client };
 const wchar_t* ManagedFailureText(ManagedFailure failure);
@@ -76,7 +76,7 @@ struct ManagedPreparationError : Error {
     explicit ManagedPreparationError(ManagedFailure cause) : Error(ManagedFailureText(cause)), failure(cause) {}
     ManagedFailure failure;
 };
-Instance PrepareOnlineStock(const Realm& realm, const Instance& client, const fs::path& state,
+Instance PrepareOnlineStock(RealmAccount& account, const Instance& client, const fs::path& state,
                             const ProgressSink& progress, std::wstring& notice, bool* reusedCache = nullptr);
 AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool registration,
                        const ProgressSink& progress = {});

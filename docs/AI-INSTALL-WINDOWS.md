@@ -7,30 +7,30 @@
 1. **游戏本体**。从原来使用的 TapTap 或哔哩哔哩客户端安装，确认本体能打开。找不到目录时，在游戏平台里打开游戏安装位置。游戏本体入口叫 **launcher.exe**。
 2. **区服邀请**。向服主要完整的 HTTPS 邀请。地址可能带端口，也可能有 #ofsf= 和后面的证书指纹。请复制整条。服主单独提供了 CA 证书时，先把证书存到本机。区服账号密码由你在启动器里输入。
 
-安装包从项目的 GitHub 发行页获取。找到发行物里的 **OFLauncher-0.7.17-Windows-x64.zip**，以及同名的 **.zip.sha256**。完整 ZIP 带原版联机所需的兼容组件。项目的源码归档和单独的 EXE 用途不同。[发行页](https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.17) · [完整 ZIP](https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17/OFLauncher-0.7.17-Windows-x64.zip) · [校验文件](https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17/OFLauncher-0.7.17-Windows-x64.zip.sha256)
+安装包从项目的 GitHub 发行页获取。找到发行物里的 **OFLauncher-0.7.18-Windows-x64.zip**，以及同名的 **.zip.sha256**。完整 ZIP 带原版联机所需的兼容组件。项目的源码归档和单独的 EXE 用途不同。[发行页](https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.18) · [完整 ZIP](https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.18/OFLauncher-0.7.18-Windows-x64.zip) · [校验文件](https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.18/OFLauncher-0.7.18-Windows-x64.zip.sha256)
 
 ## 把下面整段发给 AI
 
 使用有终端或电脑操作能力的 AI。如果它只能聊天，把它给出的步骤照做。你也可以把已经下载的 ZIP 和校验文件的路径发给它。
 
 ~~~text
-请帮我在这台 Windows 10/11 x64 电脑安装开放空间的 OF Launcher 0.7.17，并用我的游戏本体加入已有区服。我是电脑新手，请把需要我亲手操作的每一步说成“打开什么、点哪里、看到什么算成功”。
+请帮我在这台 Windows 10/11 x64 电脑安装开放空间的 OF Launcher 0.7.18，并用我的游戏本体加入已有区服。我是电脑新手，请把需要我亲手操作的每一步说成“打开什么、点哪里、看到什么算成功”。
 
 公开发行页：
-https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.17
+https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/launcher-cpp-v0.7.18
 
 完整便携包：
-https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17/OFLauncher-0.7.17-Windows-x64.zip
+https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.18/OFLauncher-0.7.18-Windows-x64.zip
 
 官方 SHA-256 文本：
-https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17/OFLauncher-0.7.17-Windows-x64.zip.sha256
+https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.18/OFLauncher-0.7.18-Windows-x64.zip.sha256
 
 预期 SHA-256：
-27de5af233c6d6b8c525558802780bcc15bb23861f3f55f9508907d1c43cae66
+26a1e337b875b5e360468488f91d36695c8a9a04bac79dc755cfe1d352611926
 
-1. 先找我之前下载的 ZIP 和对应校验文本。缺少时，从以上地址下载到“下载”文件夹。文件名须为 OFLauncher-0.7.17-Windows-x64.zip。下载受限时，给我官方链接，让我用浏览器下载后告诉你路径。
+1. 先找我之前下载的 ZIP 和对应校验文本。缺少时，从以上地址下载到“下载”文件夹。文件名须为 OFLauncher-0.7.18-Windows-x64.zip。下载受限时，给我官方链接，让我用浏览器下载后告诉你路径。
 2. 用 Get-FileHash -Algorithm SHA256 -LiteralPath <ZIP的实际路径> 计算摘要。核对下载的校验文本以及上面的预期值。比对时可忽略大小写。如果不一致，停止解压和运行，报告实际摘要并重新下载一次。仍不一致就停下来问我。
-3. 完整解压到一个新的短路径。优先使用我有写权限且空间足够的位置，比如 D:\OFLauncher\0.7.17 或我的用户目录下 OFLauncher\0.7.17。如果候选目录已有文件，使用另一个新目录。保留我以前的版本、游戏本体、存档、配置和 Mod。告诉我最后用的是哪个目录。确保 OFLauncher.exe、OverField-Server、host、stock-client 位于同一解压根目录。
+3. 完整解压到一个新的短路径。优先使用我有写权限且空间足够的位置，比如 D:\OFLauncher\0.7.18 或我的用户目录下 OFLauncher\0.7.18。如果候选目录已有文件，使用另一个新目录。保留我以前的版本、游戏本体、存档、配置和 Mod。告诉我最后用的是哪个目录。确保 OFLauncher.exe、OverField-Server、host、stock-client 位于同一解压根目录。
 4. 通过 TapTap/哔哩哔哩的安装位置或我提供的目录定位游戏本体 launcher.exe。打开解压目录中的 OFLauncher.exe，进首页选择或确认游戏本体 launcher.exe。如果找到多份，请告诉我各自完整路径，让我选对平台。需要我安装本体时，告诉我打开哪个游戏平台。
 5. 在首页「区服地址或邀请」粘贴服主给我的完整 HTTPS 邀请，包括实际端口和证书指纹。若服主另外提供 CA 文件，到「游戏设置 → 高级设置 → 区服 CA 证书」选择已核对来源的文件。证书或指纹不匹配时，让我向服主确认最新地址。保留 Windows 与应用本身的安全设置。
 6. 账号和密码由我直接在 Launcher 界面输入。我会自行选择是否记住密码，也会自行处理验证码。你的脚本、聊天、截图或日志里无需出现凭据。保留我现有的 Mod 设置。若无法启用受管 Mod，可先重试一次。切换普通模式前让我选择。
@@ -43,7 +43,7 @@ https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17
 1. 在文件资源管理器里找到下载的 ZIP。在该目录空白处右键选择「在终端中打开」，运行下面的命令。把输出的 64 位十六进制值与校验文件核对。
 
    ~~~powershell
-   Get-FileHash -Algorithm SHA256 -LiteralPath '.\OFLauncher-0.7.17-Windows-x64.zip'
+   Get-FileHash -Algorithm SHA256 -LiteralPath '.\OFLauncher-0.7.18-Windows-x64.zip'
    ~~~
 
 2. 右键 ZIP，选「全部解压缩」，指定一个新文件夹。进解压目录，双击 **OFLauncher.exe**。本体 **launcher.exe** 在 TapTap 或哔哩哔哩游戏目录，稍后在联机启动器里选择它。
@@ -59,9 +59,10 @@ https://github.com/YCLiuge/OF_SF_Launcher/releases/download/launcher-cpp-v0.7.17
 | 看见两个类似的 EXE | 游戏平台目录里的 launcher.exe 是本体。解压目录里的 OFLauncher.exe 是联机启动器。运行后者并在其中选前者。 |
 | 文件校验不符或解压报 CRC | 从发行页重新下载对应的完整 ZIP 和校验文件，重新核对摘要。 |
 | Windows 或安全软件提示风险 | 记下产品名称和具体文字，先复核下载源与 SHA-256，通过 Windows「保护历史记录」查看原因。如果有文件被隔离，向区服运营者反馈相同版本和提示。 |
+| 第 2 步连接区服失败，12029 | 检查网络、邀请和端口。0.7.18 对带匹配指纹的四条主线路会在提交账号前自动切线。若仍失败，请向房主核对当前可用线路。 |
 | 证书不匹配或区服发现失败 | 向服主核对最新完整邀请、端口及指纹。若另有 CA，从可信渠道确认并在高级设置选择。服主提供多条线路时，按其给出的完整邀请测试。 |
 | 游戏提示「配置信息获取失败」 | 查看启动日志的最后一个阶段。退出游戏，确认原版能单独打开，再用完整便携包重新选中本体并启动一次。 |
-| 卡在「检查资源数据」 | 查看兼容网关上报的资源检查结果。若提示缺失或损坏，退出游戏后在原平台修复游戏，或重新解压完整玩家包。请勿删除存档。 |
+| 卡在「检查资源数据」 | 查看兼容网关上报的资源检查结果。若提示缺失或损坏，请退出游戏。TapTap 国服 1.1.12 选择「更新与修复 → 完整修复」，核对下载量再确认。其他渠道使用原平台修复。请勿删除存档。 |
 | 日志显示「已交接给游戏」但仍无法进入 | 启动器已把后续流程交给游戏。若提示角色仍在线，请先退出原游戏，再从启动器登录。仍有问题时，附上脱敏日志、发生步骤和游戏里的最后一条提示。 |
 | 启动器目录里只有 OFChannelLogin.dll 和 OFRetailRoute.dll | 保留这两个登录和路由组件。受管 Mod 会装在单独的联机缓存中。检查启动日志的实际模式。 |
 | 进服后角色变少 | 先和玩家核对区服及 UID。若提示还原资源不完整，重新解压完整 ZIP。若使用本机清单，请记录游戏渠道及补丁版本。保留原账号与存档。 |

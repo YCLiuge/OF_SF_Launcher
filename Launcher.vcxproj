@@ -65,6 +65,9 @@
     <ClCompile Include="src\launch_log.cpp" />
     <ClCompile Include="src\host.cpp" />
     <ClCompile Include="src\online.cpp" />
+    <ClCompile Include="src\game_index.cpp" />
+    <ClCompile Include="src\game_delivery.cpp" />
+    <ClCompile Include="src\home_repair.cpp" />
     <ClCompile Include="src\mod_content.cpp" />
     <ClCompile Include="src\mod_broker.cpp" />
     <ClCompile Include="src\overfield_mod.cpp" />
@@ -87,6 +90,9 @@
     <ClInclude Include="src\host.h" />
     <ClInclude Include="src\realm_session.h" />
     <ClInclude Include="src\online.h" />
+    <ClInclude Include="src\game_delivery.h" />
+    <ClInclude Include="src\player_entries.h" />
+    <ClInclude Include="src\content_digest.h" />
     <ClInclude Include="src\mod_content.h" />
     <ClInclude Include="src\mod_broker.h" />
     <ClInclude Include="src\overfield_mod.h" />

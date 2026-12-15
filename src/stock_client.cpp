@@ -1,9 +1,11 @@
+#include "game_delivery.h"
 #include "stock_client.h"
 #include "host.h"
 #include "online.h"
 #include "mod_content.h"
 
 #include <array>
+#include <algorithm>
 #include <bcrypt.h>
 #include <fstream>
 #include <memory>
@@ -462,6 +464,33 @@ void RepairStockRuntime(const Instance& client) {
     source.id = home.filename().wstring();
     if (!CacheBelongsTo(home, source)) throw Error(L"联机缓存来源与当前游戏不匹配。");
     RepairStockComponents(directory, loader);
+}
+
+std::vector<fs::path> delivery::Roots(const Instance& selected, const fs::path& state) {
+    if (!selected.channel.empty() && selected.channel != L"taptap")
+        throw Error(L"目前仅提供 TapTap 版修复，已保留其他渠道的文件。");
+    auto stock = selected;
+    if (!stock.sourceExe.empty()) stock.exe = stock.sourceExe;
+    if (!stock.exe.is_absolute() || _wcsicmp(stock.exe.filename().c_str(), L"launcher.exe"))
+        throw Error(L"请先选择开放空间 TapTap 版游戏。");
+    std::vector<fs::path> result{stock.exe.parent_path()};
+    if (selected.exe != stock.exe && ClientBuildStamp(selected.exe.parent_path()) == L"2026-10-21-14-05-50")
+        result.push_back(selected.exe.parent_path());
+    const auto cache = CacheRoot(stock.exe, state);
+    if (!state.empty() && fs::is_directory(cache)) {
+        CacheDirectories dirs;
+        dirs.Hold(cache);
+        for (const auto& entry : fs::directory_iterator(cache)) {
+            if (!entry.is_directory() || !HasStockFile(entry.path() / L"client-config.json")) continue;
+            stock.id = entry.path().filename().native();
+            const auto path = entry.path() / L"Client";
+            if (CacheBelongsTo(entry.path(), stock) && std::ranges::find(result, path) == result.end()) {
+                dirs.Hold(entry.path());
+                result.push_back(path);
+            }
+        }
+    }
+    return result;
 }
 
 fs::path PreparedStockDirectory(const Instance& stock, const fs::path& state) {

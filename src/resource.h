@@ -17,6 +17,7 @@
 #define IDD_LAUNCH_LOG 113
 #define ID_HELP_LINK 231
 #define ID_LAUNCH_LOG 232
+#define ID_GAME_REPAIR 237
 #define ID_LOG_TEXT 233
 #define ID_LOG_COPY 234
 #define ID_LOG_SAVE 235

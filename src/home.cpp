@@ -88,6 +88,7 @@ INT_PTR Home::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         if (message == WM_TIMER && wparam == ID_LAUNCH_LOG) {
             launchLog_.Refresh();
+            ShowRepairProgress();
             return TRUE;
         }
         if (message == WM_HELP && !work_.joinable() && !hostPage_) {
@@ -103,6 +104,7 @@ INT_PTR Home::OnMessage(UINT message, WPARAM wparam, LPARAM lparam) {
         if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
             if (work_.joinable()) {
                 closing_ = true;
+                repairStop_.request_stop();
                 Status(L"当前操作完成后关闭。");
             } else DestroyWindow(window_);
             return TRUE;
@@ -173,10 +175,13 @@ void Home::Update() const {
     const bool busy = work_.joinable();
     const auto show = [&](int id, bool visible) { ShowWindow(GetDlgItem(window_, id), visible ? SW_SHOWNA : SW_HIDE); };
     const auto enable = [&](int id, bool enabled) { EnableWindow(GetDlgItem(window_, id), enabled); };
-    for (int id : {ID_HELP_LINK, ID_LAUNCH_LOG, ID_ENDPOINT_LABEL, ID_ENDPOINT, ID_CLIENT_LABEL, ID_CLIENTS, ID_CONFIGURE, ID_USER_LABEL, ID_USERNAME,
+    for (int id : {ID_HELP_LINK, ID_LAUNCH_LOG, ID_GAME_REPAIR, ID_ENDPOINT_LABEL, ID_ENDPOINT, ID_CLIENT_LABEL, ID_CLIENTS, ID_CONFIGURE, ID_USER_LABEL, ID_USERNAME,
                    ID_PASS_LABEL, ID_PASSWORD, ID_REGISTER, ID_REMEMBER, ID_SAVE_IMPORT}) show(id, !host);
     for (int id : {ID_HELP_LINK, ID_TAB_CONNECT, ID_TAB_HOST, ID_CLIENTS, ID_ENDPOINT, ID_USERNAME, ID_PASSWORD,
                    ID_REGISTER, ID_REMEMBER, ID_SAVE_IMPORT, ID_VERSION}) enable(id, !busy);
+    const bool repair = repairState_ != RepairState::Idle;
+    enable(ID_GAME_REPAIR, !busy || repair);
+    Put(window_, ID_GAME_REPAIR, repair ? L"取消操作" : L"更新与修复");
     enable(ID_CONFIGURE, !busy && writable_);
     UpdateHost(busy);
     Put(window_, ID_CONFIGURE, Selected() ? L"设置…" : L"选择…");
@@ -206,6 +211,10 @@ void Home::Submit(const wchar_t* message, std::function<Result()> job) {
 void Home::Command(int id) {
     // A modeless log leaves the worker completion and gateway timers running.
     if (id == ID_LAUNCH_LOG) { launchLog_.Show(window_); return; }
+    if (id == ID_GAME_REPAIR && repairState_ != RepairState::Idle) {
+        repairStop_.request_stop();
+        return;
+    }
     if (work_.joinable()) return;
     if (id == ID_HELP_LINK) { ShowConnectionHelp(window_, HelpTopic::Invite); return; }
     HideProgress();
@@ -213,6 +222,7 @@ void Home::Command(int id) {
     case ID_TAB_CONNECT: ChangePage(false); break;
     case ID_TAB_HOST: ChangePage(true); break;
     case ID_CONFIGURE: EditGame(); break;
+    case ID_GAME_REPAIR: StartRepair(); break;
     case ID_HOST_SETTINGS: ConfigureHost(); break;
     case ID_ADMIN:
         OpenHostManager(window_, directory_ / L"local-server", host_);
@@ -261,6 +271,7 @@ void Home::Command(int id) {
 
 void Home::Finish() {
     work_.join();
+    repairState_ = RepairState::Idle;
     auto result = std::move(result_);
     launchLog_.Finish(result.message, result.login.has_value());
     if (closing_ || result.restart) { DestroyWindow(window_); return; }
@@ -272,6 +283,7 @@ void Home::Finish() {
         const auto info = DescribeStage(stage_.load(), launchPath_);
         PaintProgress(result.login ? PBST_PAUSED : info.complete ? PBST_NORMAL : PBST_ERROR, result.message);
     } else Status(result.message);
+    if (result.repair) OfferRepair(std::move(result.repair));
     if (result.login) Login(std::move(*result.login));
     if (result.save) ShowSaveDialog(window_, result.save->realm, result.save->auth, result.save->kit);
 }

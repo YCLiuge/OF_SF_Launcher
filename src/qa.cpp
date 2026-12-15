@@ -1,4 +1,9 @@
+#include "game_delivery.h"
+#include "content_digest.h"
+#include <fstream>
 #include "qa.h"
+#include "realm_session.h"
+#include "player_entries.h"
 #include "stock_client.h"
 #include "forms.h"
 #include "host.h"
@@ -94,7 +99,49 @@ int Run(const std::vector<std::wstring>& options) {
     if (options.size() < 3) return 2;
     JsonObject result;
     try {
-        if (options[0] == L"--test-launch" && options.size() == 3) {
+        if (options[0] == L"--test-game-delivery" && options.size()==6) {
+            const fs::path dir=fs::absolute(options[1]);
+            const fs::path manifest=options[2], pack=options[3];
+            const auto action=options[4];
+            auto read=[&](const std::wstring& key,uint64_t offset,size_t length,uint64_t total) {
+                if (key.empty()) {
+                    std::ifstream stream(manifest,std::ios::binary);
+                    return std::string(std::istreambuf_iterator<char>(stream), {});
+                }
+                bool index=total<=8*1024*1024;
+                std::ifstream stream(pack/(index?L"pc.index":L"pc.pack"),std::ios::binary);
+                stream.seekg(offset);
+                std::string bytes(length,0);
+                if (!stream.read(bytes.data(),length)) throw Error(L"short fixture");
+                if (!index && action==L"corrupt") bytes[0]^=1;
+                return bytes;
+            };
+            auto progress=[](uint64_t,uint64_t){};
+            std::stop_source stop;
+            if (action==L"cancel") stop.request_stop();
+            auto plan=delivery::Scan(read,{dir},action!=L"quick",stop.get_token(),progress);
+            result.SetNamedValue(L"changes", JsonValue::CreateNumberValue(static_cast<double>(plan.changes.size())));
+            result.SetNamedValue(L"bytes", JsonValue::CreateNumberValue(static_cast<double>(plan.download)));
+            if (action==L"repair" || action==L"corrupt") {
+                if (!fs::is_regular_file(dir/L"qa-fixture-only") || dir.filename()!=L"repair-fixture")
+                    throw Error(L"fixture required");
+                std::erase_if(plan.changes,[](const auto& c){
+                    auto n=c.file.path.filename();
+                    return n!=L"launcher.exe" && n!=L"baselib.dll" && n!=L"PackageManifest_DefaultPackage.version";
+                });
+                delivery::Repair(plan,stop.get_token(),progress);
+            }
+        } else if (options[0] == L"--test-game-read" && options.size()==3) {
+            const auto read=delivery::Open(ParseRealm(options[1]));
+            const auto index=delivery::Load(read);
+            for (const auto* file : {&index.files.front(),&index.files.back()}) {
+                auto bytes=read(index.key,file->offset,static_cast<size_t>(file->length),index.size);
+                if (winrt::to_string(content::Encode(content::Sha(bytes)))!=file->digest)
+                    throw Error(L"更新文件内容不匹配。");
+            }
+            result.SetNamedValue(L"files",JsonValue::CreateNumberValue(static_cast<double>(index.files.size())));
+            SetText(result,L"patch",index.patch);
+        } else if (options[0] == L"--test-launch" && options.size() == 3) {
             auto start = steady_clock::now();
             auto instance = ImportClient(fs::absolute(options[1]));
             if (instance.mode != L"exe") throw Error(L"本地启动测试只接受通用实例。");
@@ -124,7 +171,13 @@ int Run(const std::vector<std::wstring>& options) {
             SetText(result, L"origin", realm.origin);
             SetText(result, L"pin", realm.pin);
         } else if (options[0] == L"--test-probe" && options.size() == 4) {
-            SetText(result, L"region", ProbeRealm(ParseRealm(options[1], options[2] == L"-" ? fs::path() : fs::path(options[2]))));
+            RealmAccount account(ParseRealm(options[1], options[2] == L"-" ? fs::path() : fs::path(options[2])));
+            SetText(result, L"region", Text(account.Connect(), L"region_name"));
+            SetText(result, L"via", account.Endpoint().origin);
+            result.SetNamedValue(L"framed", JsonValue::CreateBooleanValue(account.IsFramed()));
+        } else if (options[0] == L"--test-route-count" && options.size() == 4) {
+            const auto selected = ParseRealm(options[1], options[2] == L"-" ? fs::path() : fs::path(options[2]));
+            result.SetNamedValue(L"count", JsonValue::CreateNumberValue(static_cast<double>(PlayerEntries(selected).size())));
         } else if (options[0] == L"--test-sync-mod-content" && options.size() == 6) {
             Instance instance;
             instance.id = options[3];
@@ -141,7 +194,9 @@ int Run(const std::vector<std::wstring>& options) {
             if (!IsStockClient(client) || client.kit.empty()) throw Error(L"原版客户端或联机组件未找到。");
             const auto realm = ParseRealm(Text(config, L"realm"), fs::path(Text(config, L"certificate")));
             std::wstring notice;
-            const auto prepared = PrepareOnlineStock(realm, client, input.parent_path(), {}, notice);
+            RealmAccount account(realm);
+            if (config.HasKey(L"backup")) account.AddLoopbackEntry(ParseRealm(Text(config, L"backup")));
+            const auto prepared = PrepareOnlineStock(account, client, input.parent_path(), {}, notice);
             SetText(result, L"managedStatus", notice);
             SetText(result, L"entry", prepared.exe.native());
             SetText(result, L"digest", prepared.managedModEnvironment.contains(L"OFSF_MANAGED_MANIFEST_SHA256") ?
@@ -295,19 +350,22 @@ int Run(const std::vector<std::wstring>& options) {
             fixture.password = L"a synthetic test credential";
             fixture.nickname = Text(config, L"nickname");
             fixture.birthday = Text(config, L"birthday");
+            RealmAccount account(realm);
+            if (config.HasKey(L"backup")) account.AddLoopbackEntry(ParseRealm(Text(config, L"backup")));
             const auto progress = TraceProgress(result, ClientLaunchPath(target));
             const auto state = fs::absolute(options[1]).parent_path();
             if (stock) {
                 if (!IsStockClient(target) || target.kit.empty()) throw Error(L"原版客户端或联机组件未找到。");
                 std::wstring notice;
-                target = PrepareOnlineStock(realm, target, state, progress, notice);
+                target = PrepareOnlineStock(account, target, state, progress, notice);
                 if (!notice.empty()) SetText(result, L"managedStatus", notice);
                 result.SetNamedValue(L"managedMod", JsonValue::CreateBooleanValue(!target.managedModEnvironment.empty()));
             }
-            auto login = Authenticate(realm, fixture, false, progress);
+            auto login = Authenticate(account, fixture, false, progress);
+            SetText(result, L"via", account.Endpoint().origin);
             if (!login.code.empty()) throw Error(login.code);
             Bridge bridge;
-            const auto pid = LaunchOnline(target, realm, login, state, bridge, progress);
+            const auto pid = LaunchOnline(target, account.Endpoint(), login, state, bridge, progress);
             SetText(result, L"entry", target.exe.native());
             if (config.GetNamedBoolean(L"waitGame", false) &&
                 WaitForSingleObject(bridge.game.get(), 30000) != WAIT_OBJECT_0)

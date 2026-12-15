@@ -106,6 +106,13 @@ void LaunchLog::ObserveLease() {
         resourceFile_ = bridge_->lease.parent_path() / L"resource-check.json";
 }
 
+void LaunchLog::Switched() {
+    std::lock_guard lock(mutex_);
+    if (!active_) return;
+    record_.switched = true;
+    dirty_ = true;
+}
+
 void LaunchLog::Stage(LaunchStage stage) {
     std::lock_guard lock(mutex_);
     if (!active_ || stage > LaunchStage::GameStarted) return;
@@ -124,6 +131,7 @@ LaunchLog::Issue LaunchLog::Classify(std::wstring_view message) {
     if (has(L"请求太频繁")) return Issue::RateLimited;
     if (has(L"此账号无法进入")) return Issue::AccountBlocked;
     if (has(L"证书") || has(L"指纹")) return Issue::Certificate;
+    if (has(L"12029") || has(L"线路均无法连接") || has(L"无法连接区服")) return Issue::Connection;
     if (has(L"端口")) return Issue::Port;
     if (has(L"地址") || has(L"邀请")) return Issue::Address;
     if (has(L"密码") || has(L"验证码")) return Issue::Credentials;
@@ -169,6 +177,7 @@ std::string LaunchLog::Encode(const Record& r) {
     put(L"result", static_cast<unsigned>(r.result));
     put(L"issue", static_cast<unsigned>(r.issue));
     put(L"client", r.client);
+    put(L"switched", r.switched ? 1 : 0);
     put(L"managed", r.mode == Mode::Managed || r.mode == Mode::Cached ? 1 : 0);
     put(L"modMode", static_cast<unsigned>(r.mode));
     put(L"modFailure", static_cast<unsigned>(r.modFailure));
@@ -190,8 +199,9 @@ LaunchLog::Record LaunchLog::Decode(const JsonObject& data) {
     r.at = Number(data.GetNamedNumber(L"at"), UINT_MAX);
     r.result = static_cast<Result>(Number(data.GetNamedNumber(L"result"), static_cast<unsigned>(Result::Interrupted)));
     if (r.result == Result::Starting || r.result == Result::Prompt) r.result = Result::Interrupted;
-    r.issue = static_cast<Issue>(Number(data.GetNamedNumber(L"issue"), static_cast<unsigned>(Issue::AccountBlocked)));
+    r.issue = static_cast<Issue>(Number(data.GetNamedNumber(L"issue"), static_cast<unsigned>(Issue::Connection)));
     r.client = Number(data.GetNamedNumber(L"client"), 3);
+    r.switched = Number(data.GetNamedNumber(L"switched", 0), 1) != 0;
     // Old journals only recorded a preference. They cannot prove what actually ran.
     const auto legacy = Number(data.GetNamedNumber(L"managed"), 1) ? Mode::Legacy : Mode::Unset;
     r.mode = static_cast<Mode>(Number(data.GetNamedNumber(L"modMode", static_cast<unsigned>(legacy)),
@@ -229,7 +239,8 @@ std::wstring LaunchLog::Describe(const Record& r) {
         L"区服正在维护，请稍后再试。",
         L"区服账号服务暂不可用，请联系房主。",
         L"请求过于频繁，请稍后重试。",
-        L"当前账号无法进入区服，请联系房主。"
+        L"当前账号无法进入区服，请联系房主。",
+        L"区服连接未建立。请检查网络和完整邀请，或换用房主提供的同服线路。"
     };
     if (r.result == Result::Empty) return {};
     std::tm tm{};
@@ -242,6 +253,7 @@ std::wstring LaunchLog::Describe(const Record& r) {
         << clients[r.client] << modes[static_cast<unsigned>(r.mode)] << L"    "
         << (r.mode == Mode::Choice && r.result == Result::Prompt ? L"等待选择启动方式" :
             outcomes[static_cast<unsigned>(r.result)]) << L"\r\n";
+    if (r.switched) out << L"已自动切换至同服备用线路。\r\n";
     if (r.modFailure != ManagedFailure::None) {
         out << ManagedFailureText(r.modFailure) << L"\r\n";
         if (r.mode == Mode::Ordinary) out << L"已确认仅本次使用普通模式，受管设置保持不变。\r\n";

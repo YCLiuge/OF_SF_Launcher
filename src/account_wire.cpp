@@ -35,8 +35,9 @@ struct Channel {
     const DWORD timeout;
     const Clock::time_point deadline;
 
-    explicit Channel(DWORD timeoutMs)
-        : timeout(timeoutMs), deadline(Clock::now() + std::chrono::milliseconds(std::max<DWORD>(20000, timeoutMs))) {
+    Channel(DWORD timeoutMs, DWORD totalMs)
+        : timeout(timeoutMs), deadline(Clock::now() + std::chrono::milliseconds(
+              totalMs ? totalMs : std::max<DWORD>(20000, timeoutMs))) {
         SecInvalidateHandle(&credentials);
         SecInvalidateHandle(&context);
         input.reserve(32768);
@@ -57,9 +58,11 @@ struct Channel {
             throw Error(L"无法解析区服地址。");
         }
         std::unique_ptr<ADDRINFOW, decltype(&FreeAddrInfoW)> retained(list, FreeAddrInfoW);
-        const auto startDeadline = Clock::now() + 4s;
+        const auto startDeadline = std::min(deadline, Clock::now() + 4s);
         for (auto address = list; address && Clock::now() < startDeadline; address = address->ai_next) {
-            socket = WSASocketW(address->ai_family, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+            // Winsock requires OVERLAPPED even for timeouts on blocking send/recv.
+            socket = WSASocketW(address->ai_family, SOCK_STREAM, IPPROTO_TCP, nullptr, 0,
+                                WSA_FLAG_NO_HANDLE_INHERIT | WSA_FLAG_OVERLAPPED);
             if (socket == INVALID_SOCKET) continue;
             u_long nonblocking = 1;
             auto ready = !ioctlsocket(socket, FIONBIO, &nonblocking) &&
@@ -77,33 +80,41 @@ struct Channel {
             nonblocking = 0;
             if (ready && !ioctlsocket(socket, FIONBIO, &nonblocking)) {
                 const BOOL nodelay = TRUE;
-                setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-                setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
                 setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
                 return;
             }
             closesocket(socket);
             socket = INVALID_SOCKET;
         }
-        throw Error(L"无法连接区服。请检查地址、端口或局域网防火墙。");
+        throw TransportUnavailable(L"无法连接区服。请检查网络和区服入口。");
+    }
+
+    // A slow peer cannot restart the probe budget by sending another TLS fragment.
+    void LimitWait(int option) const {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining.count() <= 0) throw TransportUnavailable(L"区服连接超时。");
+        const DWORD wait = std::min(timeout, static_cast<DWORD>(remaining.count()));
+        if (setsockopt(socket, SOL_SOCKET, option, reinterpret_cast<const char*>(&wait), sizeof(wait)))
+            throw Error(L"无法设置区服连接时限。");
     }
 
     void Write(std::string_view bytes) {
         while (!bytes.empty()) {
-            if (Clock::now() >= deadline) throw Error(L"区服连接超时。");
+            LimitWait(SO_SNDTIMEO);
             const auto sent = send(socket, bytes.data(), static_cast<int>(bytes.size()), 0);
-            if (sent <= 0) throw Error(L"无法发送区服请求。");
+            if (sent <= 0) throw TransportUnavailable(L"无法发送区服请求。");
             bytes.remove_prefix(sent);
         }
     }
 
     bool Read() {
-        if (Clock::now() >= deadline) throw Error(L"读取区服响应超时。");
+        LimitWait(SO_RCVTIMEO);
         std::array<char, 16384> chunk;
         const auto length = recv(socket, chunk.data(), static_cast<int>(chunk.size()), 0);
         if (length == 0) return false;
-        if (length < 0 && WSAGetLastError() == WSAETIMEDOUT) throw Error(L"读取区服响应超时。");
-        if (length < 0 || input.size() + length > 256 * 1024) throw Error(L"读取区服 TLS 响应失败。");
+        if (length < 0 && WSAGetLastError() == WSAETIMEDOUT) throw TransportUnavailable(L"读取区服响应超时。");
+        if (length < 0) throw TransportUnavailable(L"区服连接已中断。");
+        if (input.size() + length > 256 * 1024) throw Error(L"读取区服 TLS 响应失败。");
         input.insert(input.end(), chunk.begin(), chunk.begin() + length);
         return true;
     }
@@ -133,7 +144,7 @@ struct Channel {
                 Write({static_cast<const char*>(outgoing.pvBuffer), outgoing.cbBuffer});
             }
             if (status == SEC_E_INCOMPLETE_MESSAGE) {
-                if (!Read()) throw Error(L"区服在 TLS 握手时关闭了连接。");
+                if (!Read()) throw TransportUnavailable(L"区服在 TLS 握手时关闭了连接。");
                 continue;
             }
             if (status != SEC_E_OK && status != SEC_I_CONTINUE_NEEDED) {
@@ -141,7 +152,7 @@ struct Channel {
             }
             Retain(incoming[1].BufferType == SECBUFFER_EXTRA ? incoming[1].cbBuffer : 0);
             if (status == SEC_E_OK) return;
-            if (input.empty() && !Read()) throw Error(L"区服在 TLS 握手时关闭了连接。");
+            if (input.empty() && !Read()) throw TransportUnavailable(L"区服在 TLS 握手时关闭了连接。");
         }
     }
 
@@ -195,7 +206,7 @@ struct Channel {
             SecBufferDesc description{SECBUFFER_VERSION, ARRAYSIZE(parts), parts};
             const auto status = DecryptMessage(&context, &description, 0, nullptr);
             if (status == SEC_E_INCOMPLETE_MESSAGE) {
-                if (!Read()) throw Error(L"区服响应中断。");
+                if (!Read()) throw TransportUnavailable(L"区服响应中断。");
                 continue;
             }
             if (status == SEC_I_CONTEXT_EXPIRED) break;
@@ -233,9 +244,9 @@ struct Channel {
 }
 
 std::string ExchangeAccount(const std::wstring& host, unsigned port, std::string_view message,
-                            const std::function<void(PCCERT_CONTEXT)>& verify, DWORD timeout) {
+                            const std::function<void(PCCERT_CONTEXT)>& verify, DWORD timeout, DWORD totalMs) {
     static Winsock winsock;
-    Channel channel(timeout);
+    Channel channel(timeout, totalMs);
     channel.Connect(host, port);
     channel.StartTls(host, bool(verify));
     channel.Verify(verify);

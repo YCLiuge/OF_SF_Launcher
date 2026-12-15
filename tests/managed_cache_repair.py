@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
 from interop_seed import fixture, prepare as prepare_stock, write
-from verify import certificate, run
+from verify import certificate, loopback_ports, run
 
 
 def verify(exe, openssl, root):
@@ -168,6 +168,39 @@ def verify(exe, openssl, root):
                 assert active.read_bytes() == expected
             assert custom.read_bytes() == b"third party" and original.read_bytes() == b"retail mod"
             assert local_mod.read_bytes() == b"ordinary mod"
+
+            # Exercise a framed alternate entry for both the download and the live Mod session.
+            class FramedPublisher(Publisher):
+                def parse_request(self):
+                    if self.raw_requestline == b"OF-SF/1 ACCOUNT\n":
+                        self.raw_requestline = self.rfile.readline(65537)
+                    return super().parse_request()
+
+            server.RequestHandlerClass = FramedPublisher
+            directory = json.loads(region)
+            directory["modContent"].update(module="logic_main", sessionSameOrigin=True)
+            region = json.dumps(directory).encode()
+            config.update(realm=f"https://127.0.0.1:{loopback_ports()[0]}#ofsf={pin}",
+                          backup=f"https://127.0.0.1:{server.server_port}#ofsf={pin}")
+            request.write_text(json.dumps(config))
+            redirected = prepare()
+            result = json.loads((root / "result.json").read_bytes())
+            assert result["sessionUrl"] == f"wss://127.0.0.1:{server.server_port}/mod/v1/session", result
+            assert result["sessionPin"] == pin
+            # Changing only the usable backup must not fork this invitation's subscription.
+            with ThreadingHTTPServer(("127.0.0.1", 0), FramedPublisher) as second:
+                second.socket = context.wrap_socket(second.socket, server_side=True)
+                other = threading.Thread(target=second.serve_forever, daemon=True)
+                other.start()
+                try:
+                    config["backup"] = f"https://127.0.0.1:{second.server_port}#ofsf={pin}"
+                    request.write_text(json.dumps(config))
+                    assert prepare() == redirected
+                    result = json.loads((root / "result.json").read_bytes())
+                    assert result["sessionUrl"] == f"wss://127.0.0.1:{second.server_port}/mod/v1/session"
+                finally:
+                    second.shutdown()
+                    other.join()
         finally:
             server.shutdown()
             thread.join()

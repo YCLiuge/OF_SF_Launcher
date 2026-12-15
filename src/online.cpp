@@ -4,6 +4,8 @@
 #include "mod_content.h"
 #include "mod_broker.h"
 #include "online.h"
+#include "game_delivery.h"
+#include "player_entries.h"
 #include "stock_client.h"
 #include "resource.h"
 
@@ -58,15 +60,16 @@ std::wstring Lower(std::wstring value) {
     return value;
 }
 
-struct HttpUnavailable : Error { using Error::Error; };
 struct CertificateError : Error { using Error::Error; };
 
 [[noreturn]] void HttpError(std::wstring_view action) {
     const DWORD code = GetLastError();
     if (code == ERROR_WINHTTP_SECURE_FAILURE) throw Error(L"区服 TLS 证书校验失败。请核对邀请或服主证书。");
-    if (code == ERROR_WINHTTP_TIMEOUT) throw HttpUnavailable(std::wstring(action) + L"超时。");
-    if (code == ERROR_WINHTTP_CANNOT_CONNECT || code == ERROR_WINHTTP_CONNECTION_ERROR)
-        throw HttpUnavailable(std::wstring(action) + L"失败。 " + ErrorText(code));
+    if (code == ERROR_WINHTTP_TIMEOUT) throw TransportUnavailable(std::wstring(action) + L"超时。");
+    if (code == ERROR_WINHTTP_CANNOT_CONNECT)
+        throw TransportUnavailable(std::wstring(action) + L"失败（12029）。请检查网络或更换区服线路。");
+    if (code == ERROR_WINHTTP_CONNECTION_ERROR)
+        throw TransportUnavailable(std::wstring(action) + L"失败。 " + ErrorText(code));
     throw Error(std::wstring(action) + L"失败。 " + ErrorText(code));
 }
 
@@ -268,7 +271,8 @@ public:
     }
 
     RawReply Receive(const wchar_t* path, const JsonObject& body, bool head, size_t limit,
-                     std::chrono::seconds timeout, const std::function<void(std::string_view)>& consume) const {
+                     std::chrono::seconds timeout, const std::function<void(std::string_view)>& consume,
+                     const std::wstring& range = {}, uint64_t objectSize = 0) const {
         const bool post = bool(body);
         InternetHandle request(WinHttpOpenRequest(connection.get(), head ? L"HEAD" : post ? L"POST" : L"GET", path, nullptr,
             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, secure ? WINHTTP_FLAG_SECURE : 0), WinHttpCloseHandle);
@@ -295,6 +299,11 @@ public:
         WipeText wipe{payload};
         CheckSaveSize(path, payload.size());
         const wchar_t* headers = post ? L"Content-Type: application/json\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS;
+        if (!range.empty()) {
+            auto value = L"Range: bytes=" + range;
+            if (!WinHttpAddRequestHeaders(request.get(), value.c_str(), DWORD(-1), WINHTTP_ADDREQ_FLAG_ADD))
+                HttpError(L"指定下载范围");
+        }
         if (!WinHttpSendRequest(request.get(), headers, post ? static_cast<DWORD>(-1) : 0,
                                WINHTTP_NO_REQUEST_DATA, 0, static_cast<DWORD>(payload.size()), 0)) {
             HttpError(L"连接区服");
@@ -324,6 +333,13 @@ public:
         if (WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CUSTOM, L"X-OF-Signature", signature.data(),
                                 &size, WINHTTP_NO_HEADER_INDEX)) reply.signature.assign(signature.data(), size / sizeof(wchar_t));
         if (head) return reply;
+        if (!range.empty() && reply.status == 206) {
+            std::array<wchar_t, 128> value{};
+            size = sizeof(value);
+            if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CUSTOM, L"Content-Range", value.data(), &size, WINHTTP_NO_HEADER_INDEX)
+                || value.data() != L"bytes " + range + L"/" + std::to_wstring(objectSize))
+                throw Error(L"区服返回的游戏数据范围不匹配。");
+        }
         std::array<char, 64 * 1024> chunk;
         size_t total = 0;
         const auto deadline = std::chrono::steady_clock::now() + timeout;
@@ -346,8 +362,50 @@ private:
     InternetHandle connection;
 };
 
+delivery::Read delivery::Open(const Realm& source) {
+    if (source.plainLan) throw Error(L"游戏更新需要支持 HTTPS 的区服地址。");
+    struct Mirror {
+        Realm realm;
+        Http http;
+        explicit Mirror(const Realm& target) : realm(target), http(realm,false,30000) {}
+    };
+    std::vector<std::shared_ptr<Mirror>> clients;
+    for (const auto& realm : PlayerEntries(source)) clients.push_back(std::make_shared<Mirror>(realm));
+    return [clients=std::move(clients), selected=size_t{}](const std::wstring& key, uint64_t offset, size_t length, uint64_t total) mutable {
+        const bool index = key.empty();
+        if (!index && (key.size() != 64 || !IsHex(key) || !length || length > 8 * 1024 * 1024 ||
+                       length > total || offset > total - length)) throw Error(L"下载范围无效。");
+        const auto path = index ? L"/mod/v1/realms/ofsf/channels/windows-taptap/current" : L"/mod/v1/objects/" + key;
+        const auto range = index ? L"" : std::to_wstring(offset) + L"-" + std::to_wstring(offset + length - 1);
+        std::string body;
+        if (!index) body.reserve(length);
+        size_t failed=0;
+        int busy=0;
+        for (;;) {
+            body.clear();
+            Http::RawReply reply;
+            try {
+                reply = clients[selected]->http.Receive(path.c_str(), nullptr, false, index ? 512 * 1024 : length,
+                    std::chrono::seconds(90), [&](std::string_view chunk) { body.append(chunk); }, range, total);
+            } catch (const TransportUnavailable&) {
+                if (++failed>=clients.size()) throw;
+                selected=(selected+1)%clients.size();
+                continue;
+            }
+            if (reply.status == 429 && busy++ < 2) {
+                std::this_thread::sleep_for(std::chrono::seconds(4));
+                continue;
+            }
+            if (reply.status == 429) throw Error(L"下载人数较多，请稍后继续，已核验的文件会保留。");
+            if (index && reply.status != 200) throw Error(L"该区服未提供 TapTap 版修复，请检查区服地址。");
+            if (!index && (reply.status != 206 || body.size() != length)) throw Error(L"下载中断或版本已更新，请重新检查。");
+            return body;
+        }
+    };
+}
+
 namespace {
-Reply FramedAccount(const Realm& realm, const wchar_t* path, const JsonObject& body) {
+Reply FramedAccount(const Realm& realm, const wchar_t* path, const JsonObject& body, DWORD probeBudget = 0) {
     auto payload = body ? winrt::to_string(body.Stringify()) : std::string();
     WipeText erasePayload{payload};
     CheckSaveSize(path, payload.size());
@@ -367,7 +425,8 @@ Reply FramedAccount(const Realm& realm, const wchar_t* path, const JsonObject& b
         };
     }
     const DWORD responseMs = IsModRoleRoute(path) ? 5000 : IsSaveRoute(path) ? 45000 : body ? AccountResponseMs : 5500;
-    const auto response = ExchangeAccount(realm.host, realm.port, request, verify, responseMs);
+    const auto response = ExchangeAccount(realm.host, realm.port, request, verify, responseMs, probeBudget);
+    if (response.empty()) throw TransportUnavailable(L"区服连接已关闭。");
     const auto headerEnd = response.find("\r\n\r\n");
     if (headerEnd == std::string::npos || headerEnd > 8192 || headerEnd < 12 ||
         (!response.starts_with("HTTP/1.0 ") && !response.starts_with("HTTP/1.1 "))) {
@@ -387,29 +446,71 @@ static bool IsRegion(const Reply& probe) {
     return probe.status == 200 && Text(probe.body, L"realm") == L"overfield-local-v1";
 }
 
-RealmAccount::RealmAccount(const Realm& address) : realm(address) {
-    if (!realm.plainLan) {
+RealmAccount::RealmAccount(const Realm& address) : entries(PlayerEntries(address)) {}
+
+Reply RealmAccount::Probe(const Realm& entry) {
+    constexpr auto path = L"/local/v1/region";
+    if (entries.size() > 1) {
+        // These pinned gateways all support OF-SF/1. Do not retry a failed
+        // connection on the same port via WinHTTP or mask a service rejection.
+        auto probe = FramedAccount(entry, path, nullptr, 3000);
+        if (!IsRegion(probe)) {
+            if (probe.status == 429) throw Error(AccountErrorMessage(L"rate_limited"));
+            if (Text(probe.body, L"code") == L"realm_maintenance")
+                throw Error(AccountErrorMessage(L"realm_maintenance"));
+            throw Error(L"区服未返回有效的区服信息，请稍后重试。");
+        }
+        return probe;
+    }
+    if (!entry.plainLan) {
         try {
-            auto probe = FramedAccount(realm, L"/local/v1/region", nullptr);
-            if (IsRegion(probe)) {
-                region = std::move(probe.body);
-                verifiedPeer = std::move(probe.peer);
-                return;
-            }
+            auto probe = FramedAccount(entry, path, nullptr);
+            if (IsRegion(probe)) return probe;
         } catch (const CertificateError&) {
             throw;
-        } catch (const Error&) {}
+        } catch (const Error&) {
+            // Legacy HTTPS-only hosts may not recognize the framed greeting.
+        }
     }
-    direct = std::make_unique<Http>(realm);
-    auto probe = direct->Send(L"/local/v1/region");
+    auto http = std::make_unique<Http>(entry);
+    auto probe = http->Send(path);
     if (!IsRegion(probe)) throw Error(L"此地址未提供兼容的 OF_SF 账号服务。");
-    region = std::move(probe.body);
-    verifiedPeer = std::move(probe.peer);
+    direct = std::move(http);
+    return probe;
 }
 
-Reply RealmAccount::Send(const wchar_t* path, const JsonObject& body) const {
-    return direct ? direct->Send(path, body) : FramedAccount(realm, path, body);
+const JsonObject& RealmAccount::Connect() {
+    if (region) return region;
+    for (;;) {
+        try {
+            auto probe = Probe(Endpoint());
+            region = std::move(probe.body);
+            verifiedPeer = std::move(probe.peer);
+            return region;
+        } catch (const TransportUnavailable&) {
+            if (entries.size() == 1) throw;
+            if (selected + 1 == entries.size())
+                throw TransportUnavailable(L"区服线路均无法连接。请检查网络，稍后再试。");
+            ++selected;
+        }
+    }
 }
+
+Reply RealmAccount::Send(const wchar_t* path, const JsonObject& body) {
+    Connect();
+    // Authentication and other writes are never replayed on another entry.
+    return direct ? direct->Send(path, body) : FramedAccount(Endpoint(), path, body);
+}
+
+#ifdef OF_LAUNCHER_TEST_HOOKS
+void RealmAccount::AddLoopbackEntry(const Realm& backup) {
+    const auto& first = Invitation();
+    if (region || first.host != L"127.0.0.1" || backup.host != first.host ||
+        first.pin.empty() || first.pin != backup.pin || !first.ca.empty() || !backup.ca.empty())
+        throw Error(L"需要同证书的本机测试线路。");
+    entries.push_back(backup);
+}
+#endif
 
 RealmAccount::~RealmAccount() = default;
 
@@ -440,18 +541,19 @@ static ModRoleReply RequestModRole(const Realm& realm, bool framed, std::wstring
 
 #ifdef OF_LAUNCHER_TEST_HOOKS
 void TestModRoleControl(const Realm& realm, const Instance& child, const JsonObject& config) {
-    const RealmAccount account(realm);
+    RealmAccount account(realm);
+    account.Connect();
     auto slot = Text(config, L"slot"), module = Text(config, L"module");
     ModBroker broker([&](std::wstring_view resume, bool revoke) {
-        return RequestModRole(realm, account.IsFramed(), slot, module, resume, revoke);
+        return RequestModRole(account.Endpoint(), account.IsFramed(), slot, module, resume, revoke);
     });
     broker.SetTestResume(Text(config, L"resume"));
     auto environment = PlayerEnvironment(L"OFSF_MANAGED_");
     environment[L"OFSF_MANAGED_MODULE"] = module;
     environment[L"OFSF_MANAGED_WSS"] = Text(config, L"wss");
-    if (!account.verifiedPeer.empty()) {
+    if (!account.Peer().empty()) {
         environment[L"OFSF_MANAGED_WSS_CERT_SHA256"] =
-            Sha256(account.verifiedPeer.data(), static_cast<DWORD>(account.verifiedPeer.size()));
+            Sha256(account.Peer().data(), static_cast<DWORD>(account.Peer().size()));
     }
     broker.ConfigureGame(environment);
     const auto launched = StartProcess(child.exe, child.cwd, child.arguments, &environment, CREATE_NO_WINDOW);
@@ -474,9 +576,10 @@ static JsonObject ModSubscription(const Realm& realm, const JsonObject& director
     return advertised.GetObject();
 }
 
-static std::wstring SyncModSubscription(const Realm& realm, const Instance& instance, const fs::path& state,
+static std::wstring SyncModSubscription(const RealmAccount& account, const Instance& instance, const fs::path& state,
                                         const JsonObject& subscription) {
-    auto content = realm;
+    const auto& realm = account.Invitation();
+    auto content = account.Endpoint();
     if (!subscription.GetNamedBoolean(L"sameOrigin", false)) {
         const auto endpoint = Text(subscription, L"origin");
         auto configured = ParseRealm(endpoint);
@@ -494,8 +597,9 @@ static std::wstring SyncModSubscription(const Realm& realm, const Instance& inst
 }
 
 std::wstring SyncRealmModContent(const Realm& realm, const Instance& instance, const fs::path& state) {
-    const auto directory = RealmAccount(realm).region;
-    return SyncModSubscription(realm, instance, state, ModSubscription(realm, directory));
+    RealmAccount account(realm);
+    const auto& directory = account.Connect();
+    return SyncModSubscription(account, instance, state, ModSubscription(realm, directory));
 }
 
 const wchar_t* ManagedFailureText(ManagedFailure failure) {
@@ -507,24 +611,27 @@ const wchar_t* ManagedFailureText(ManagedFailure failure) {
     }
 }
 
-Instance PrepareOnlineStock(const Realm& realm, const Instance& client, const fs::path& state,
+Instance PrepareOnlineStock(RealmAccount& account, const Instance& client, const fs::path& state,
                             const ProgressSink& progress, std::wstring& notice, bool* reusedCache) {
     notice.clear();
     if (reusedCache) *reusedCache = false;
     if (!client.managedMod) return PrepareStockClient(client, state, progress);
+    ReportStage(progress, LaunchStage::PrepareClient);
+    const auto& realm = account.Invitation();
+    // Both modes need a reachable realm. Report connection failures as such
+    // instead of asking the player to disable a perfectly usable Mod.
+    const auto& directory = account.Connect();
     auto failure = ManagedFailure::Subscription;
     try {
-        ReportStage(progress, LaunchStage::PrepareClient);
-        const RealmAccount account(realm);
-        const auto subscription = ModSubscription(realm, account.region);
+        const auto subscription = ModSubscription(realm, directory);
         failure = ManagedFailure::Release;
         bool cached = false;
-        try { SyncModSubscription(realm, client, state, subscription); }
+        try { SyncModSubscription(account, client, state, subscription); }
         catch (...) { cached = true; }
         auto sessionPin = realm.pin;
-        if (sessionPin.empty() && !account.verifiedPeer.empty())
-            sessionPin = Sha256(account.verifiedPeer.data(), static_cast<DWORD>(account.verifiedPeer.size()));
-        const auto release = LoadManagedMod(realm, client, state, subscription, account.region, sessionPin);
+        if (sessionPin.empty() && !account.Peer().empty())
+            sessionPin = Sha256(account.Peer().data(), static_cast<DWORD>(account.Peer().size()));
+        const auto release = LoadManagedMod(realm, client, state, subscription, directory, sessionPin, account.Endpoint());
         failure = ManagedFailure::Client;
         auto prepared = PrepareStockClient(client, state, progress, &release);
         if (!prepared.managedModEnvironment.contains(L"OFSF_MANAGED_MANIFEST_SHA256"))
@@ -877,7 +984,7 @@ void StartBridge(const Instance& instance, const Realm& realm, const AuthReply& 
                         bridge.lease = std::move(lease);
                         return;
                     }
-                } catch (const HttpUnavailable&) {
+                } catch (const TransportUnavailable&) {
                     // The socket can be listening before the HTTP handler is ready.
                 }
             }

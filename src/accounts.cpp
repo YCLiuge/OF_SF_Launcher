@@ -28,10 +28,6 @@ std::wstring AccountErrorMessage(const std::wstring& code) {
     return L"区服未完成账号操作（" + code.substr(0, 80) + L"）。";
 }
 
-std::wstring ProbeRealm(const Realm& realm) {
-    return Text(RealmAccount(realm).region, L"region_name");
-}
-
 UsernameLookup LookupUsername(const Realm& realm, std::wstring_view username,
                               std::wstring_view challenge, std::wstring_view answer) {
     RealmAccount client(realm);
@@ -62,8 +58,14 @@ UsernameLookup LookupUsername(const Realm& realm, std::wstring_view username,
 
 AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool registration,
                        const ProgressSink& progress) {
-    ReportStage(progress, LaunchStage::Connect);
     RealmAccount client(realm);
+    return Authenticate(client, credentials, registration, progress);
+}
+
+AuthReply Authenticate(RealmAccount& client, const Credentials& credentials, bool registration,
+                       const ProgressSink& progress) {
+    ReportStage(progress, LaunchStage::Connect);
+    const auto& region = client.Connect();
     JsonObject data;
     SetText(data, L"username", credentials.username);
     SetText(data, L"password", credentials.password);
@@ -99,8 +101,8 @@ AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool 
     result.nickname = Text(response.body, L"nickname");
     result.firstProfile = response.body.GetNamedBoolean(L"first_profile_required", false);
     result.framed = client.IsFramed();
-    if (realm.plainLan) {
-        const auto value = client.region.TryLookup(L"game_port");
+    if (client.Endpoint().plainLan) {
+        const auto value = region.TryLookup(L"game_port");
         if (value && value.ValueType() == JsonValueType::Number) {
             const auto port = value.GetNumber();
             if (port >= 1 && port <= 65535 && port == static_cast<unsigned>(port))
@@ -115,7 +117,7 @@ AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool 
 
 JsonObject SaveRequest(const Realm& realm, const wchar_t* path, const JsonObject& body) {
     RealmAccount client(realm);
-    if (!body && std::wstring_view(path) == L"/local/v1/region") return client.region;
+    if (!body && std::wstring_view(path) == L"/local/v1/region") return client.Connect();
     auto reply = client.Send(path, body);
     if (reply.status == 413) SetText(reply.body, L"error", L"body_too_large");
     if ((reply.status < 200 || reply.status >= 300) &&

@@ -36,6 +36,11 @@ def invite_fixture(exe, temporary):
     link = f"{origin}#ofsf={pin}"
     markdown = f"[{link}]({link})"
     report = temporary / "invite.json"
+    for invite, ca, count in ((link, "-", 4), (origin, "-", 1), (link[:-1] + "0", "-", 1),
+                              (link, "custom.pem", 1), (link.replace("41578", "41579"), "-", 1),
+                              ("http://127.0.0.1:18881", "-", 1)):
+        result, _ = run(exe, report, "--test-route-count", invite, ca)
+        assert result["ok"] and result["count"] == count, result
     split = link[:21] + "\u200b\u2060" + link[21:]
     for value in (link, markdown, f'"{markdown}"', f" “{markdown}” ", f"<{link}>",
                   f"[加入区服](<{link}>)", f"`{link}`", f"\ufeff\u200b{split}\u00a0",
@@ -266,9 +271,90 @@ def certificate(openssl, temporary, label):
     return context, hashlib.sha256(raw).hexdigest(), cert
 
 
+def route_fixture(exe, temporary, alpha, beta, pin):
+    """A secondary may handle a public probe failure, never a rejected peer or a lost POST."""
+    folder = temporary / "route-test"
+    folder.mkdir()
+    entry = folder / "fixture.exe"
+    shutil.copyfile(exe, entry)
+    config, report, receipt = (folder / name for name in ("login.json", "result.json", "receipt.json"))
+
+    class Maintenance(Handler):
+        def do_GET(self):
+            self.respond(503, {"code": "realm_maintenance"})
+
+    class DroppedPost(Handler):
+        def do_POST(self):
+            self.server.account_requests.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.close_connection = True
+
+    @contextmanager
+    def endpoint(context, handler=Handler):
+        with Server([context]) as server:
+            server.RequestHandlerClass = handler
+            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread.start()
+            try:
+                yield server
+            finally:
+                server.shutdown()
+                thread.join()
+
+    def invite(port):
+        return f"https://127.0.0.1:{port}#ofsf={pin}"
+
+    def start(primary, backup):
+        settings = dict(entry=str(entry), kit="", dispatch=18881, game=11033,
+                        realm=invite(primary), backup=invite(backup),
+                        arguments=["--test-record", "route", str(receipt)], waitGame=True)
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        result, _ = run(exe, report, "--test-online", config)
+        return result
+
+    with endpoint(alpha) as spare, socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        down = closed.getsockname()[1]
+        single, _ = run(exe, report, "--test-probe", invite(down), "-")
+        assert not single["ok"] and "12029" in single["error"], single
+        with socket.socket() as other_down:
+            other_down.bind(("127.0.0.1", 0))
+            result = start(down, other_down.getsockname()[1])
+            assert not result["ok"] and "线路均无法连接" in result["error"], result
+            assert_progress(result, 4, [1], False)
+        with endpoint(beta) as untrusted:
+            result = start(untrusted.server_port, spare.server_port)
+            assert not result["ok"] and "指纹" in result["error"] and spare.accepted == 0, result
+        with endpoint(alpha, Maintenance) as busy:
+            result = start(busy.server_port, spare.server_port)
+            assert not result["ok"] and "维护" in result["error"] and spare.accepted == 0 and not busy.account_requests, result
+        with endpoint(alpha, DroppedPost) as lost:
+            result = start(lost.server_port, spare.server_port)
+            assert not result["ok"] and len(lost.account_requests) == 1 and spare.accepted == 0, result
+        result = start(down, spare.server_port)
+        assert result["ok"] and result["via"] == invite(spare.server_port).split("#")[0], result
+        assert json.loads(receipt.read_text(encoding="utf8"))["gameTicketPresent"]
+        assert len(spare.account_requests) == 2  # One login, one ticket.
+        with endpoint(alpha) as primary:
+            receipt.unlink()
+            result = start(primary.server_port, spare.server_port)
+            assert result["ok"] and result["via"] == invite(primary.server_port).split("#")[0], result
+            assert len(primary.account_requests) == 2 and len(spare.account_requests) == 2
+        # A TCP listener alone is insufficient. Simulate an ingress hanging at TLS.
+        with socket.socket() as stalled:
+            stalled.bind(("127.0.0.1", 0))
+            stalled.listen()
+            receipt.unlink()
+            started = time.monotonic()
+            result = start(stalled.getsockname()[1], spare.server_port)
+            assert time.monotonic() - started < 7, "TLS probe exceeded its budget"
+            assert result["ok"] and result["via"] == invite(spare.server_port).split("#")[0], result
+            assert len(spare.account_requests) == 4 and receipt.exists()
+
+
 def network_fixture(exe, temporary, openssl):
     alpha, pin, root = certificate(openssl, temporary, "alpha")
     beta, _, wrong_root = certificate(openssl, temporary, "beta")
+    route_fixture(exe, temporary, alpha, beta, pin)
     bundle = temporary / "ca-bundle.pem"
     bundle.write_bytes(b"\xef\xbb\xbf\n " + wrong_root.read_bytes() + b"\n" + root.read_bytes())
     der = temporary / "root.cer"
@@ -479,14 +565,21 @@ def online_fixture(exe, kit, temporary, openssl):
                 if compatibility_host:
                     receipt.unlink()
                     # The CA-only login must hand over the verified peer to the packaged gateway.
+                    settings.pop("backup")
                     settings["realm"] = f"https://localhost:{server.server_port}"
                     settings["certificate"] = str(root)
                     config.write_text(json.dumps(settings), encoding="utf-8")
                     # The fixture links this Windows DLL itself. Use the normal system copy beside it.
                     shutil.copyfile(Path(os.environ["SystemRoot"]) / "System32/version.dll", fixture / "version.dll")
                     (fixture / "MelonLoader").mkdir()
+                else:
+                    # The local game gateway must request its launch ticket on the selected backup.
+                    settings["realm"] = f"https://127.0.0.1:{loopback_ports()[0]}#ofsf={pin}"
+                    settings["backup"] = f"https://127.0.0.1:{server.server_port}#ofsf={pin}"
+                    config.write_text(json.dumps(settings), encoding="utf-8")
                 result, _ = run(binary, temporary / "online.json", "--test-online", config)
                 assert result["ok"], result
+                assert result["via"] == settings.get("backup", settings["realm"]).split("#")[0], result
                 assert_progress(result, 5, range(1, 6), True)
                 deadline = time.monotonic() + 5
                 while not receipt.exists() and time.monotonic() < deadline:
