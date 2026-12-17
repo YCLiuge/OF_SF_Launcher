@@ -345,6 +345,12 @@ int Run(const std::vector<std::wstring>& options) {
             if (!target.kit.empty()) ApplyClientDefaults(target, target.kit);
             for (const auto& argument : config.GetNamedArray(L"arguments")) target.arguments.emplace_back(argument.GetString());
             auto realm = ParseRealm(Text(config, L"realm"), fs::path(Text(config, L"certificate")));
+            // A two-device test needs the launcher's Mod broker until the game exits.
+            // Keep the existing short timeout for all ordinary automation.
+            const double waitMs = config.GetNamedNumber(L"waitGameMs", 30000);
+            if (waitMs < 1 || waitMs > 7200000 || waitMs != static_cast<DWORD>(waitMs) ||
+                (waitMs > 30000 && (realm.host != L"127.0.0.1" || config.HasKey(L"backup"))))
+                throw Error(L"双端联调只接受本机回环地址和最长两小时的等待时间。");
             Credentials fixture;
             fixture.username = L"launcher_fixture";
             fixture.password = L"a synthetic test credential";
@@ -368,7 +374,7 @@ int Run(const std::vector<std::wstring>& options) {
             const auto pid = LaunchOnline(target, account.Endpoint(), login, state, bridge, progress);
             SetText(result, L"entry", target.exe.native());
             if (config.GetNamedBoolean(L"waitGame", false) &&
-                WaitForSingleObject(bridge.game.get(), 30000) != WAIT_OBJECT_0)
+                WaitForSingleObject(bridge.game.get(), static_cast<DWORD>(waitMs)) != WAIT_OBJECT_0)
                 throw Error(L"测试游戏未正常退出。");
             if (config.GetNamedBoolean(L"waitGatewayExit", false) &&
                 (!bridge.process || WaitForSingleObject(bridge.process.get(), 8000) != WAIT_OBJECT_0)) {
