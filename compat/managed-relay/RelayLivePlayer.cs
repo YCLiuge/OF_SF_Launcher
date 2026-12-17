@@ -11,16 +11,14 @@ namespace Ofsf.ManagedMod;
 internal sealed class RelayLivePlayer : IDisposable
 {
     private readonly WatchLive source;
-    private readonly WorldScreen secondary = new();
-    private WorldScreen front, back;
+    private WorldScreen front, back = new();
     private LiveClip? playing, pending;
     private double pollAt, began, staged;
-    private bool switching;
+    private bool switching, disposed;
 
     internal RelayLivePlayer(WorldScreen primary, WatchLive stream)
     {
         front = primary;
-        back = secondary;
         source = stream;
         source.Start();
     }
@@ -91,10 +89,25 @@ internal sealed class RelayLivePlayer : IDisposable
 
     private string Message { get; set; } = "正在连接直播…";
 
+    private static void Release(WorldScreen surface)
+    {
+        try { surface.Dispose(); }
+        catch (Exception) { /* A scene change can retire either surface independently. */ }
+    }
+
     public void Dispose()
     {
-        source.Dispose();
-        try { front.Stop(); back.Stop(); secondary.Dispose(); }
-        finally { pending?.Dispose(); playing?.Dispose(); }
+        if (disposed) return;
+        disposed = true;
+        try { source.Dispose(); }
+        finally
+        {
+            // Either slot may now hold the original screen. Retire both before
+            // handing the files back, without a separate fallible Stop pass.
+            Release(front);
+            Release(back);
+            pending?.Dispose();
+            playing?.Dispose();
+        }
     }
 }

@@ -238,11 +238,14 @@ internal sealed class RelayWatchVideo : IDisposable
         lifetime?.Cancel();
         lifetime?.Dispose();
         lifetime = null;
-        live?.Dispose();
-        live = null;
         Duration = sampleAt = 0;
-        try { screen.Dispose(); }
+        try
+        {
+            if (live != null) live.Dispose(); // Owns both surfaces until the stream ends.
+            else screen.Dispose();
+        }
         catch (Exception) { /* Unity can retire the native surface during scene changes. */ }
+        live = null;
         source?.Dispose();
         source = null;
         Status = "";

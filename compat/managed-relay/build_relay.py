@@ -148,6 +148,11 @@ def stage_screen(origin, target):
             source = replace(source, "if (_material != null) _material.mainTexture = _texture;",
                              "if (_material != null && !standby) _material.mainTexture = _texture;")
             source = replace(source, "_audio.playOnAwake = false;", "_audio.playOnAwake = false; _audio.priority = 64;")
+            # Only retirement is best-effort. A failed Stop during playback must still fail the handoff.
+            source = replace(source, "_player.Stop(); _player.targetTexture = null;",
+                             "ReleaseDecoder(_player, _audio);")
+            source = replace(source, "_nextPlayer.Stop(); _nextPlayer.targetTexture = null;",
+                             "ReleaseDecoder(_nextPlayer, _nextAudio);")
             source = replace(source, "if (_material != null) Object.Destroy(_material);",
                              "ReleasePoster();\n        if (_material != null) Object.Destroy(_material);")
             # The screen shares Android's placement. It is never a solid game object.
@@ -565,9 +570,36 @@ def build(args):
     work = Path(tempfile.mkdtemp(prefix="managed-relay-", dir=temporary))
     print("Local candidate", work, flush=True)
     src = work / "src"
-    stage(args.upstream.resolve(strict=True), src, args.author_source, args.system_origins)
+    if args.watch_only:
+        (src / "mod").mkdir(parents=True)
+    else:
+        stage(args.upstream.resolve(strict=True), src, args.author_source, args.system_origins)
     stage_screen(args.screen_source or args.author_source / "BilibiliScreenModule", src / "mod/WatchMedia")
     framework = list(base.assemblies(runtime))
+
+    def compile_test(target, sources, *flags):
+        options = ["-nologo", "-nostdlib+", "-nullable:enable", "-langversion:latest",
+                   f'-out:"{target}"', *flags]
+        options.extend(f'-r:"{path}"' for path in framework)
+        options.extend(f'"{path}"' for path in sources)
+        response = target.with_suffix(".rsp")
+        response.write_text("\n".join(options), encoding="utf-8")
+        subprocess.run(["dotnet", str(csc), "@" + str(response)], check=True)
+
+    config = {"runtimeOptions": {"tfm": "net6.0", "framework": {
+        "name": "Microsoft.NETCore.App", "version": runtime.name}}}
+    # Exercise the staged WorldScreen itself. The broker fixture below replaces it.
+    adapter = HERE if args.watch_only else src / "mod"
+    surface = work / "WatchSurfaceCheck.dll"
+    sources = [src / "mod/WatchMedia" / name for name in ("WorldScreen.cs", "PlaybackSync.cs", "VideoPresentation.cs")]
+    sources += [adapter / name for name in ("RelayWatchSurface.cs", "RelayLivePlayer.cs", "RelayWatchVideo.cs")]
+    sources += [HERE / "tests/WatchSurfaceFixture.cs", HERE / "tests/WatchSurfaceCheck.cs"]
+    compile_test(surface, sources, "-target:exe")
+    surface.with_suffix(".runtimeconfig.json").write_text(json.dumps(config), encoding="ascii")
+    subprocess.run(["dotnet", str(surface)], check=True, timeout=20)
+    if args.watch_only:
+        return
+
     out = work / "candidate"
     for part in ("UserLibs", "Mods", "ManagedModules"):
         (out / part).mkdir(parents=True)
@@ -584,15 +616,6 @@ def build(args):
     authors.compile_modules(args.author_source, src, out, base, compiler, replace, MOBILE)
     # Compile the host facade and the Logic transport separately just as in
     # the game. Only Unity APIs are replaced by a headless test fixture.
-    def compile_test(target, sources, *flags):
-        options = ["-nologo", "-nostdlib+", "-nullable:enable", "-langversion:latest",
-                   f'-out:"{target}"', *flags]
-        options.extend(f'-r:"{path}"' for path in framework)
-        options.extend(f'"{path}"' for path in sources)
-        response = target.with_suffix(".rsp")
-        response.write_text("\n".join(options), encoding="utf-8")
-        subprocess.run(["dotnet", str(csc), "@" + str(response)], check=True)
-
     fixture = work / "RelayFixture.dll"
     client = sorted((src / "服务器/Chat.Client").glob("*.cs"))
     protocol = sorted((src / "服务器/Chat.Protocol").glob("*.cs"))
@@ -631,8 +654,6 @@ using Logic.Network.Transport;""")
                         work / "MobileSession.cs", HERE / "tests/EmojiPair.cs",
                         src / "Logic/Network/BusinessNetworkRuntime.cs", HERE / "tests/RelayCheck.cs"]
     compile_test(test, sources, "-target:exe", "-define:LOGIC_NETWORK_TRANSPORT", f'-r:"{fixture}"')
-    config = {"runtimeOptions": {"tfm": "net6.0", "framework": {
-        "name": "Microsoft.NETCore.App", "version": runtime.name}}}
     test.with_suffix(".runtimeconfig.json").write_text(json.dumps(config), encoding="ascii")
     if args.output:
         publisher = load_publisher()
@@ -654,6 +675,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", type=Path, default=REBUILD / ".local/managed-mod/exact-source")
     parser.add_argument("--screen-source", type=Path, help="Override the pinned author BilibiliScreenModule directory")
+    parser.add_argument("--watch-only", action="store_true", help="Only run the offline Unity screen lifecycle check")
     parser.add_argument("--author-source", type=Path, default=AUTHOR, help="Root of the pinned 60484ca source files")
     parser.add_argument("--system-origins", type=Path, default=EXAMPLE_ORIGINS,
                         help="Reviewed DNS:port list compiled into the host. Defaults to the non-routable example.")
@@ -674,6 +696,8 @@ if __name__ == "__main__":
     parser.add_argument("--expires-at", type=int, help="Unix seconds. Defaults to the first stable release's expiry.",
                         default=1812463511)
     args = parser.parse_args()
+    if args.watch_only and (args.output or args.boards):
+        parser.error("--watch-only runs without boards or release output.")
     if not args.output and (args.sdk_package or args.carry_from or args.media_zip):
         parser.error("Use --output to include release inputs.")
     if args.output and (not args.generation or not args.sequence or args.sequence <= 1 or args.output.exists()):

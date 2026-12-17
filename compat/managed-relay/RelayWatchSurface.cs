@@ -1,5 +1,6 @@
 #nullable enable
 using UnityEngine;
+using UnityEngine.Video;
 using Object = UnityEngine.Object;
 
 namespace BilibiliScreenModule;
@@ -63,6 +64,18 @@ internal sealed partial class WorldScreen
         else _material.mainTexture = _texture;
         standby = visible;
         ApplyDisplaySize();
+    }
+
+    // One native decoder can disappear during a scene change. Still detach its
+    // target, release the other slot and deactivate the whole hierarchy.
+    private static void ReleaseDecoder(VideoPlayer player, AudioSource? audio)
+    {
+        try { if (audio != null) audio.mute = true; }
+        catch (System.Exception) { }
+        try { player.Stop(); }
+        catch (System.Exception) { }
+        try { player.targetTexture = null; }
+        catch (System.Exception) { }
     }
 
     private void ReleasePoster()

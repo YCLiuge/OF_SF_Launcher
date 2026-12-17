@@ -81,6 +81,10 @@ python -B "$relay/prepare_author_source.py" --archive "$source/author-source.zip
 
 只做本机编译和 .NET 检查，可运行 `python -B "$relay/build_relay.py"`。脚本会在 `OF_Launcher_Cpp/Temporary/managed-relay-*` 创建隔离副本，使用临时测试证书、随机命名管道和本机回环端口。不安装、不签发、不连接线上区服。
 
+单独复验共看收屏可在共同父目录执行 `python -B OF_Launcher_Cpp/compat/managed-relay/build_relay.py --watch-only`。普通构建也会运行这项检查。它校验作者源码摘要，编译与宿主相同的 `WorldScreen` 构建副本和 PC 播放器，用本机替身模拟 Unity、会话与媒体源，无需连接网络、启动游戏或准备发布包。
+
+直播使用两个播放槽，当前片段显示时，下一段在后台准备。退出时先释放两面场景屏，再清理片段文件。单个解码器的 `Stop()` 抛错时，仍会尝试解绑纹理、释放备用槽并停用屏幕。播放中的切片交接若失败，仍显示错误卡并允许重试。[离线测试](tests/WatchSurfaceCheck.cs)覆盖点播、直播准备中、等待首帧、交换前后、单次与持续停止失败、重复退出和重新放屏。测试检查场景对象停用、音源静音、回调解绑、纹理和片段回收。真实场景遮挡、原生解码器和音频输出仍需在游戏中验证。
+
 完整检查采用独立的新目录。使用 PowerShell 7 和 SDK 0.2.0，选择已含 `Mods/mod.dll` 的测试客户端目录。以下示例先编译 Community，再把生成的整包传给受管构建器。每次复验需使用空闲的输出路径。数字和代号仅供本机测试。
 
 ```powershell
@@ -89,7 +93,7 @@ $client = Read-Host '输入测试客户端的 Client 目录'
 $pack = (Resolve-Path -LiteralPath './OF_Mod_SDK/packs/Community').Path
 $sdk = ./OF_Mod_SDK/tools/Build-PC.ps1 -Client $client -Pack $pack
 $out = "OF_Launcher_Cpp/artifacts/pc-local-" + [Guid]::NewGuid().ToString("N")
-python -B "$relay/build_relay.py" --boards --sdk-package $sdk --output $out --sequence 7 --generation pc-local-check-7
+python -B "$relay/build_relay.py" --boards --sdk-package $sdk --output $out --sequence 8 --generation pc-local-check-8
 python -B "$relay/tests/package_check.py" $out
 python -B "$relay/tests/author_check.py"
 python -B "$relay/tests/emoji_catalog_check.py" --package $out
