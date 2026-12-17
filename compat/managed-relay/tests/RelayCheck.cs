@@ -120,6 +120,8 @@ if (args.Length == 1)
     var chess = Module("ChineseChess", "chinese_chess");
     var draw = Module("DrawGuess", "draw_guess");
     Check(ManagedHost.Optional(chess.Module) && !ManagedHost.Optional("logic_main"), "only optional modules are deferred");
+    Check(!ManagedHost.Optional(ManagedHost.SdkPack) && ManagedHost.Optional("ofsdk_trail") &&
+        !ManagedHost.IsSdkPackEnabled("ofsdk_trail"), "independent SDK packs require a menu activation");
     ManagedHost.ModuleFixture(chess with { Sha256 = new string('0', 64) });
     ManagedHost.TryCommand("ofsf chess");
     Check(!loader.HasModule(chess.Module!), "reject changed module before loading");

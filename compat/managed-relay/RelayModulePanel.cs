@@ -223,6 +223,9 @@ public static partial class ManagedHost
                 var action = actions[index];
                 if (!RunMenu(action, alternate)) Notify("操作未完成，请按 Alt+9 查看原因。");
                 else if (tab == 1 && !alternate) Hide();
+                else if (action.Pack != null && (alternate || action.Command.Length == 0))
+                    Notify(ChoicesAvailable ? (alternate ? "已停用 " : "已启用 ") + action.Module + "。" :
+                        (alternate ? "本次已停用，保存失败，下次可能仍会启用。" : "本次已启用，未能保存选择。"));
             }
             Refresh();
         }
@@ -236,14 +239,15 @@ public static partial class ManagedHost
             emojiTab.text = emoji?.Unread == true ? "新表情  Alt+8" : "表情  Alt+8";
             for (int i = 0; i < tabs.Length; i++) tabs[i].color = i == tab ? Accent : Color.white;
             hint.text = tab == 0 ? "拖动 Mod 或标题栏可移位。停用将卸载对应模块。" :
-                tab == 1 ? "沿用作者工具。按 Alt+9 可查看控制台输出。" : "扩展动作跟随当前角色和频道，输入 ofsdk 查看指令。";
+                tab == 1 ? "沿用作者工具。按 Alt+9 可查看控制台输出。" : "记住本区服的选择。包内容变更后需重新确认。";
             if (tab == 1) actions = Tools;
             else if (tab == 2)
             {
                 try { actions = SdkMenu(); }
                 catch (Exception) { actions = Array.Empty<MenuEntry>(); }
                 if (actions.Count == 0) hint.text = "当前发布代没有可用的 SDK 扩展。";
-                else if (!net.ChannelReady) hint.text = "进入游戏频道后显示扩展动作。";
+                else if (!ChoicesAvailable) hint.text = "无法保存选择。下次启动请核对扩展状态。";
+                else if (!net.ChannelReady) hint.text = "可先启用扩展。进入游戏频道后显示动作。";
             }
             if (mapOptions) hint.text = "仅载入本机 UserData/MapHotUpdate 中配置的地图。";
             if (notice.Length > 0 && Environment.TickCount64 < noticeUntil) hint.text = notice;

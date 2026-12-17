@@ -59,21 +59,38 @@ def verify(root):
         write_spec({"schema": 1, "files": [sdk]})
         clean = relay.sdk_input(temp, temp, publisher)
         assert (temp / relay.SDK_PATH).read_bytes() == data and "size" not in clean
+        rejected(lambda: relay.sdk_input(temp, temp, publisher))
+        for key in ("", "a", "0ab", "aB", "a-b", "a/b", "a" * 17):
+            rejected(lambda: relay.sdk_path("ofsdk_" + key))
+        named = []
+        for key in ("probe_a1", "probe_b2"):
+            path = "ManagedModules/OfSdk_" + key + ".dll"
+            (temp / "source" / path).write_bytes(data)
+            pack = dict(sdk, module_id="ofsdk_" + key, source=path, path=path)
+            for change in ({"module_id": "ofsdk_other"}, {"sha256": "0" * 64}):
+                write_spec({"schema": 1, "files": [pack | change]})
+                rejected(lambda: relay.sdk_input(temp, temp, publisher))
+            write_spec({"schema": 1, "files": [pack]})
+            named.append(relay.sdk_input(temp, temp, publisher))
+            rejected(lambda: relay.sdk_input(temp, temp, publisher))
+            assert (temp / path).read_bytes() == data
         old = dict(package)
-        old["files"] = [row for row in package["files"] if row.get("module_id") != relay.SDK_ID]
+        fixtures = {row["module_id"] for row in [clean, *named]}
+        old["files"] = [row for row in package["files"] if row.get("module_id") not in fixtures]
         selected = list(old["files"])
         args = SimpleNamespace(realm=old["realm"], channel=old["channel"], sequence=old["sequence"] + 1,
                                generation=old["generation"] + "-next")
         name = "ManagedModules/MyPack.dll"
         (temp / "source" / name).write_bytes(data)
-        old["files"] += [clean, dict(clean, module_id="my_pack", source=name, path=name)]
+        old["files"] += [clean, *named, dict(clean, module_id="my_pack", source=name, path=name)]
         write_spec(old)
-        rejected(lambda: relay.carry_extensions(temp, temp, args, publisher,
-                                                [*selected, dict(clean, sha256="0" * 64)]))
-        selected.append(clean)
+        for pack in [clean, *named]:
+            rejected(lambda: relay.carry_extensions(temp, temp, args, publisher,
+                                                    [*selected, dict(pack, sha256="0" * 64)]))
+            selected.append(pack)
         relay.carry_extensions(temp, temp, args, publisher, selected)
         assert selected[-1]["module_id"] == "my_pack" and (temp / name).read_bytes() == data
-        print("PASS author images, SDK metadata, conflicting SDK refusal, custom module carry-forward")
+        print("PASS author images, three SDK packs, duplicate and conflict refusal, custom module carry-forward")
 
 
 if __name__ == "__main__":

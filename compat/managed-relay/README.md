@@ -50,6 +50,14 @@ PC 使用作者原有 `ILogic` 与 `IServiceProvider` 生命周期。代码生�
 
 ### SDK 扩展
 
+**玩家操作**　左 Alt+6 →「扩展」，翻页找到 `启用 · ofsdk_trail`。独立包首次出现时默认关闭。点「启用」后，本机会记住这个区服的选择。进入游戏频道即可点击包名下的动作，点「指令」后按左 Alt+9 查看用法，也可直接输入 `ofsdk_trail`。关闭窗口不会停用。点「停用」会立即卸载该包，下次启动也保持关闭，其他包继续运行。
+
+**更新与移除**　启动器成功同步并重启游戏后，菜单按所选发布代更新。已启用包的 DLL 只要内容有变，包括内嵌资源变更，就会暂停加载并显示「已变更，确认启用」。核对来源后可重新确认，或点「不启用」清除记录。发现变更时旧授权即作废，即使随后降回旧版本也要确认。区服移除包时会清除该包记录，重新加入时默认关闭。仅换线或其他包更新不影响选择。
+
+**保存位置**　选择保存在当前 Windows 用户的 `%LOCALAPPDATA%\OverField\ModChoices`，同一系统用户下的游戏角色共享。宿主按已验证的区服、发布频道和签名公钥区分记录，逐包核对模块 ID 与 DLL 的 SHA-256。启动和手动启停时才读写，菜单刷新使用内存。设置不可用时不会按损坏或无法读取的记录自动启用。停用会先写入撤销记录，以便主设置文件解锁后生效。如果目录也无法写入，面板会提示保存失败，下次启动请复核状态。
+
+**兼容和权限**　新版受管宿主在加载独立程序集前检查授权和程序集名称。旧宿主缺少 `ManagedHost.IsSdkPackEnabled(string)` 时，新版 SDK 入口保持停用，但旧宿主可能已载入 DLL。区服应先更新宿主，再接入独立包。DLL 以游戏进程权限执行，只应分发已审核、可信的代码。
+
 [Community](https://github.com/YCLiuge/OF_MOD_SDK/tree/main/packs/Community) 通过 `ofsf_sdk_pack` 挂载在「扩展」。命令面板输入 `ofsdk` 查看已注册动作。发出邀请不会直接打开对方的窗口，接收人需明确接受。宿主服务 `ManagedHost.TryOpenFeature(string)` 支持本机受限键 `chess / draw / watch / emoji / home / perf / arcade`。Community 支持象棋、绘画、共看和街机邀请。按钮名优先读取 `IReadOnlyDictionary<string,string>`，没有标题的旧包仍显示命令。点击时重新解析 `IReadOnlyDictionary<string,Action>`，卸载后不会持有旧委托。
 
 在技能按钮尚未出现的场景里，仅 SDK 与主动加载的可选模块提前收到更新。作者原有主逻辑与自定义模块保留原初始化时机。不会从聊天消息中执行其他玩家的控制台命令。
@@ -81,19 +89,22 @@ python -B "$relay/prepare_author_source.py" --archive "$source/author-source.zip
 
 只做本机编译和 .NET 检查，可运行 `python -B "$relay/build_relay.py"`。脚本会在 `OF_Launcher_Cpp/Temporary/managed-relay-*` 创建隔离副本，使用临时测试证书、随机命名管道和本机回环端口。不安装、不签发、不连接线上区服。
 
+同一父目录下有 `OF_Mod_SDK` 源码时，运行 `python -B "$relay/build_relay.py" --sdk-only` 单独复验加载器与 SDK。该检查使用实际 PC 入口、命令处理和模块生命周期，模拟聊天与游戏界面，覆盖原包和两个独立包的并行启停、摘要与程序集名称校验、频道切换和旧按钮失效。临时目录模拟重启、不同区服与签名公钥、同名包升级与降回、移除重装、设置锁定和损坏，并用模块初始化器检查确认前没有执行新代码。
+
 单独复验共看收屏可在共同父目录执行 `python -B OF_Launcher_Cpp/compat/managed-relay/build_relay.py --watch-only`。普通构建也会运行这项检查。它校验作者源码摘要，编译与宿主相同的 `WorldScreen` 构建副本和 PC 播放器，用本机替身模拟 Unity、会话与媒体源，无需连接网络、启动游戏或准备发布包。
 
 直播使用两个播放槽，当前片段显示时，下一段在后台准备。退出时先释放两面场景屏，再清理片段文件。单个解码器的 `Stop()` 抛错时，仍会尝试解绑纹理、释放备用槽并停用屏幕。播放中的切片交接若失败，仍显示错误卡并允许重试。[离线测试](tests/WatchSurfaceCheck.cs)覆盖点播、直播准备中、等待首帧、交换前后、单次与持续停止失败、重复退出和重新放屏。测试检查场景对象停用、音源静音、回调解绑、纹理和片段回收。真实场景遮挡、原生解码器和音频输出仍需在游戏中验证。
 
-完整检查采用独立的新目录。使用 PowerShell 7 和 SDK 0.2.0，选择已含 `Mods/mod.dll` 的测试客户端目录。以下示例先编译 Community，再把生成的整包传给受管构建器。每次复验需使用空闲的输出路径。数字和代号仅供本机测试。
+完整检查采用独立的新目录。使用 PowerShell 7 和支持 `-PackId` 的 SDK，选择已含 `Mods/mod.dll` 的测试客户端目录。以下示例保留 Community，同时加入独立示例 TrailSignal。每次复验需使用空闲的输出路径。数字和代号仅供本机测试。
 
 ```powershell
 $relay = "OF_Launcher_Cpp/compat/managed-relay"
 $client = Read-Host '输入测试客户端的 Client 目录'
 $pack = (Resolve-Path -LiteralPath './OF_Mod_SDK/packs/Community').Path
 $sdk = ./OF_Mod_SDK/tools/Build-PC.ps1 -Client $client -Pack $pack
+$trail = ./OF_Mod_SDK/tools/Build-PC.ps1 -Client $client -Pack ./OF_Mod_SDK/samples/TrailSignal -PackId trail
 $out = "OF_Launcher_Cpp/artifacts/pc-local-" + [Guid]::NewGuid().ToString("N")
-python -B "$relay/build_relay.py" --boards --sdk-package $sdk --output $out --sequence 8 --generation pc-local-check-8
+python -B "$relay/build_relay.py" --boards --sdk-package $sdk --sdk-package $trail --output $out --sequence 8 --generation pc-local-check-8
 python -B "$relay/tests/package_check.py" $out
 python -B "$relay/tests/author_check.py"
 python -B "$relay/tests/emoji_catalog_check.py" --package $out
@@ -104,8 +115,8 @@ python -B "$relay/tests/launcher_check.py" --source "$out/source"
 - 默认[路由示例](system_origins.json)只包含 `test.invalid:18443`。部署构建通过 `--system-origins <经审核的本机 JSON 文件>` 显式指定域名和端口组成的字符串数组。该输入独立于作者包。测试从候选宿主读取编译后的清单，本机回环不会访问该域名。
 - `emoji_catalog_check.py` 检查两端表情摘要与缓存更新，并用游戏模型替身运行作者实际消息行、联系人、历史合并与清理方法。它还直接编译 PC 的贴图缓存，模拟只有 Alt+8 首页四张图片绑定界面时发生场景清理，检查 15 张图片依次滚入视野、再次打开、单独销毁纹理或精灵后的恢复与退出释放。
 - `author_check.py` 使用作者本机服务和 PC 街机控制器复验多房间、信标、入座、场景变化和退局后的房间切换。家园部分使用作者布局编解码器和安卓订阅测试夹具，场景 UI 为替身。
-- `--sdk-package` 读取 SDK 的 `spec.json` 与 `source/ManagedModules/OfSdkPack.dll`。构建器校验路径、大小、摘要、模块身份和优先级 210。标准 15 图候选含 28 个对象，加入 SDK 后为 29 个对象。
-- `--carry-from` 可传入同一 realm 和 channel 的早期完整输入目录，保留附加的模块、数据和媒体。旧宿主与标准模块按当前源码重编译。不同摘要的同名媒体或 SDK 包会阻止合并。请先在 SDK 工程合并自定义内容，再提供审核后的独立输入。普通模式的本地目录不会被扫描或覆盖。
+- 每个 `--sdk-package` 读取一个 SDK 目录的 `spec.json` 和单个 DLL，校验路径、大小、摘要、模块身份和优先级 210。省略 `-PackId` 构建原包 `OfSdkPack.dll`。独立包的 ID 匹配 `^[a-z][a-z0-9_]{1,15}$`，如 `trail` 对应模块与命令 `ofsdk_trail`、文件 `ManagedModules/OfSdk_trail.dll`、程序集 `OfSdk_trail`。资源嵌入 DLL。重复 ID 会中止构建。标准 15 图候选含 28 个对象，两个 SDK 包各加一个。
+- `--carry-from` 可传入同一 realm 和 channel 的早期完整输入目录，保留附加的模块、数据和媒体。旧宿主与标准模块按当前源码重编译。不同摘要的同名媒体或 SDK 包会阻止合并。要移除或替换独立包，请按目标清单提供所有需要保留的输入，避免从旧目录带回原包。普通模式的本地目录不会被扫描或覆盖。
 - `launcher_check.py --metadata-only` 只做便携运行库、真实模块装载和游戏方法名称检查。完整模式还会使用 C++ 测试启动器验证模拟角色的两次连接、表情、屏幕及撤销。可用 `--launcher`、`--stock` 指定其他测试版本。
 - x64 Visual Studio 开发者 PowerShell 下，增加 `--media-check` 让 Windows Media Foundation 对普通与分片 H.264、AAC 测试轨分别走直连 MP4 和合并 DASH，验证本机解码与缓存释放。模拟的媒体地址不需要访问平台。
 

@@ -180,8 +180,17 @@ DIGEST = {
 
 def host(text):
     text = replace(text, "public static class ManagedHost", "public static partial class ManagedHost")
+    text = replace(text, 'var verified = ManagedRelease.Read(Setting(ActiveRoot), Setting("OFSF_MANAGED_REALM"),\n'
+                   '                    Setting("OFSF_MANAGED_CHANNEL"), Setting("OFSF_MANAGED_MANIFEST_SHA256"),\n'
+                   '                    Setting("OFSF_MANAGED_PUBLIC_KEY"),',
+                   'string realm = Setting("OFSF_MANAGED_REALM"), channel = Setting("OFSF_MANAGED_CHANNEL"),\n'
+                   '                    key = Setting("OFSF_MANAGED_PUBLIC_KEY");\n'
+                   '                var verified = ManagedRelease.Read(Setting(ActiveRoot), realm, channel,\n'
+                   '                    Setting("OFSF_MANAGED_MANIFEST_SHA256"), key,')
     text = replace(text, "foreach (var module in verified.Modules)",
-                   "foreach (var module in verified.Modules.Where(item => !Optional(item.Module)))")
+                   'ReadSdkChoices(verified, realm, channel, key);\n'
+                   '                foreach (var module in verified.Modules.Where(AutoLoad))')
+    text = replace(text, "release = verified;", "release = verified;\n                RestoreSdkPacks();")
     text = replace(text, "loaded {verified.Modules.Length} module(s).", "verified {verified.Modules.Length} module(s).")
     text = replace(text, 'Message("已启动受管 Mod 发布代 " + verified.Id + "。");',
                    'Message("已启动受管 Mod 发布代 " + verified.Id + "。左 Alt+6 打开功能面板。");')
@@ -304,6 +313,10 @@ def runtime(text):
 
 
 def loader(text):
+    text = replace(text, "asm = alc.LoadFromStream(ms);",
+        """if (Ofsf.ManagedMod.ManagedHost.Requested &&
+                            !Ofsf.ManagedMod.ManagedHost.AllowAssembly(moduleId, dllBytes)) return false;
+                        asm = alc.LoadFromStream(ms);""")
     # Original Logic needs the skill UI. SDK and explicitly opened modules
     # have independent lifecycles and may be needed in maps without that UI.
     text = replace(text, "public void Tick()", """public void Tick() => Tick(false);
@@ -398,7 +411,7 @@ def stage(origin, src, author=AUTHOR, origins=EXAMPLE_ORIGINS):
         shutil.copyfile(MANAGED / (name + ".cs"), src / "mod" / (name + ".cs"))
     for name in ("ManagedHost.Relay", "RelaySocket", "RelayLink", "RelayEmoji", "RelayEmojiPanel", "RelayEmojiImages",
                  "RelayWatch","RelayLivePlayer", "RelayWatchVideo", "RelayWatchPanel", "RelayWatchPlaylist", "RelayWatchSurface", "RelayDash", "RelayDashSource",
-                 "RelayModules", "RelayModulePanel", "RelayLayout", "RelayPanel", "RelayEmojiNative", "RelayEmojiBubble"):
+                 "RelayModules", "SdkChoices", "RelayModulePanel", "RelayLayout", "RelayPanel", "RelayEmojiNative", "RelayEmojiBubble"):
         shutil.copyfile(HERE / (name + ".cs"), src / "mod" / (name + ".cs"))
     shutil.copyfile(MOBILE / "NativeEmojiBar.cs", src / "mod/NativeEmojiBar.cs")
     stage_emoji(author, src / "mod/NativeEmoji")
@@ -471,6 +484,14 @@ def reviewed_emoji(root, out, publisher):
     return images
 
 
+def sdk_path(module_id):
+    if module_id == SDK_ID:
+        return SDK_PATH
+    if isinstance(module_id, str) and re.fullmatch(r"ofsdk_[a-z][a-z0-9_]{1,15}", module_id):
+        return "ManagedModules/OfSdk_" + module_id.removeprefix("ofsdk_") + ".dll"
+    raise ValueError("Unknown SDK module ID")
+
+
 def sdk_input(package, out, publisher):
     root = publisher.absolute(package)
     doc = publisher.read_json(publisher.read_small(root / "spec.json", 256 * 1024))
@@ -479,13 +500,15 @@ def sdk_input(package, out, publisher):
             and isinstance(doc["files"], list) and len(doc["files"]) == 1, "Expected one SDK module")
     item = doc["files"][0]
     require(isinstance(item, dict) and item.keys() == {"type", "path", "source", "priority", "module_id", "size", "sha256"}
-            and item["type"] == "module" and item["path"] == item["source"] == SDK_PATH and item["module_id"] == SDK_ID
+            and item["type"] == "module" and item["path"] == item["source"] == sdk_path(item["module_id"])
             and publisher.integer(item["priority"], 210, 210) and publisher.integer(item["size"], 1, 64 * 1024 * 1024),
             "Unexpected SDK pack identity or size")
-    data = publisher.read_small(root / "source" / SDK_PATH, item["size"])
+    path = item["path"]
+    require(not (out / path).exists(), "Duplicate SDK pack: " + path)
+    data = publisher.read_small(root / "source" / path, item["size"])
     require(len(data) == item["size"] and data[:2] == b"MZ" and hashlib.sha256(data).hexdigest() == item["sha256"],
             "SDK pack bytes differ from the supplied specification")
-    publisher.write_exclusive(out / SDK_PATH, data)
+    publisher.write_exclusive(out / path, data)
     return {k: value for k, value in item.items() if k != "size"}
 
 
@@ -507,7 +530,7 @@ def carry_extensions(package, out, args, publisher, files):
         if existing:
             publisher.require((name, row.get("module_id"), row["type"]) ==
                               (existing["path"], existing.get("module_id"), existing["type"]), "Object conflict: " + name)
-            if name == SDK_PATH or row["type"] == "media":
+            if name == SDK_PATH or name.startswith("ManagedModules/OfSdk_") or row["type"] == "media":
                 publisher.require(row["sha256"] == existing["sha256"], "Custom object conflict: " + name)
             continue
         target = out / name
@@ -532,8 +555,8 @@ def prepare_release(out, args, media, publisher):
         if kind == "module":
             row.update(module_id=modules[path][0], priority=modules[path][1])
         files.append(row)
-    if args.sdk_package:
-        files.append(sdk_input(args.sdk_package, out, publisher))
+    for package in args.sdk_package:
+        files.append(sdk_input(package, out, publisher))
     if args.carry_from:
         carry_extensions(args.carry_from, out, args, publisher, files)
     reviewed = dict(schema=1, realm=args.realm, channel=args.channel, sequence=args.sequence,
@@ -574,7 +597,8 @@ def build(args):
         (src / "mod").mkdir(parents=True)
     else:
         stage(args.upstream.resolve(strict=True), src, args.author_source, args.system_origins)
-    stage_screen(args.screen_source or args.author_source / "BilibiliScreenModule", src / "mod/WatchMedia")
+    if not args.sdk_only:
+        stage_screen(args.screen_source or args.author_source / "BilibiliScreenModule", src / "mod/WatchMedia")
     framework = list(base.assemblies(runtime))
 
     def compile_test(target, sources, *flags):
@@ -588,6 +612,32 @@ def build(args):
 
     config = {"runtimeOptions": {"tfm": "net6.0", "framework": {
         "name": "Microsoft.NETCore.App", "version": runtime.name}}}
+    if args.sdk_only:
+        sdk = WORKSPACE / "OF_Mod_SDK"
+        test = HERE / "tests/SdkCheck.cs"
+        host = work / "SdkCheck.dll"
+        host_sources = [src / "mod" / name for name in (
+            "RelayModules.cs", "SdkChoices.cs", "ManagedRelease.cs", "PlayerProtocol.cs",
+            "ModLoader/LogicLoader.cs", "ModLoader/ILogic.cs")]
+        compile_test(host, [*host_sources, test], "-target:exe", "-nullable:annotations")
+        host.with_suffix(".runtimeconfig.json").write_text(json.dumps(config), encoding="ascii")
+        runtime_sources = [path for area in ("Api", "Runtime")
+                           for path in sorted((sdk / "src/OverField.ModSdk" / area).glob("*.cs"))]
+        packages = work / "ManagedModules"
+        packages.mkdir()
+        updated = work / "updated/ManagedModules"
+        updated.mkdir(parents=True)
+        for dll in [*(packages / (name + ".dll") for name in ("OfSdkPack", "OfSdk_clock", "OfSdk_clock_2")),
+                    updated / "OfSdk_clock.dll"]:
+            defines = "SDK_CANDIDATE;NET6_0;NET6_0_OR_GREATER;OFSDK_PC"
+            if dll.parent == updated:
+                defines += ";SDK_UPDATED"
+            compile_test(dll, [
+                *runtime_sources, sdk / "adapters/Shared/Session.cs", sdk / "adapters/PC/Entry.cs", test],
+                "-target:library", "-define:" + defines, f'-r:"{host}"')
+        shutil.copyfile(packages / "OfSdk_clock.dll", packages / "OfSdk_wrong.dll")
+        subprocess.run(["dotnet", str(host)], check=True, timeout=30)
+        return
     # Exercise the staged WorldScreen itself. The broker fixture below replaces it.
     adapter = HERE if args.watch_only else src / "mod"
     surface = work / "WatchSurfaceCheck.dll"
@@ -622,7 +672,7 @@ def build(args):
     sources = [src / "mod" / (name + ".cs") for name in
                ("ManagedHost", "ManagedRelease", "ManagedHost.Relay", "PlayerProtocol",
                 "PlayerSession", "LauncherRoleControl", "RelayLink", "RelaySocket", "RelayEmoji",
-                "RelayModules", "RelayLayout", "RelayWatch", "RelayLivePlayer", "RelayWatchVideo", "RelayDash", "RelayDashSource", "WatchMedia/DashMedia",
+                "RelayModules", "SdkChoices", "RelayLayout", "RelayWatch", "RelayLivePlayer", "RelayWatchVideo", "RelayDash", "RelayDashSource", "WatchMedia/DashMedia",
                 "WatchMedia/BilibiliSource", "WatchMedia/PlaybackSync",
                 "WatchMedia/VideoPresentation", "st/NetChater")]
     sources += [src / "mod" / item.name for folder in ("Live", "Playback")
@@ -676,6 +726,7 @@ if __name__ == "__main__":
     parser.add_argument("--upstream", type=Path, default=REBUILD / ".local/managed-mod/exact-source")
     parser.add_argument("--screen-source", type=Path, help="Override the pinned author BilibiliScreenModule directory")
     parser.add_argument("--watch-only", action="store_true", help="Only run the offline Unity screen lifecycle check")
+    parser.add_argument("--sdk-only", action="store_true", help="Test independent PC packs with the local OF_Mod_SDK")
     parser.add_argument("--author-source", type=Path, default=AUTHOR, help="Root of the pinned 60484ca source files")
     parser.add_argument("--system-origins", type=Path, default=EXAMPLE_ORIGINS,
                         help="Reviewed DNS:port list compiled into the host. Defaults to the non-routable example.")
@@ -687,7 +738,8 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, help="New directory for unsigned spec.json and reviewed source/")
     parser.add_argument("--media-zip", type=Path, help="Legacy two-PNG fixture only, instead of the 15 author stickers")
     parser.add_argument("--emoji-source", type=Path, default=EMOJI, help="Reviewed 4e package containing the 15 stickers")
-    parser.add_argument("--sdk-package", type=Path, help="Explicit SDK Build-PC package directory (spec.json + source/)")
+    parser.add_argument("--sdk-package", type=Path, action="append", default=[],
+                        help="SDK Build-PC package directory. Repeat for distinct independent packs.")
     parser.add_argument("--carry-from", type=Path, help="Preserve other modules and media from an earlier complete package")
     parser.add_argument("--realm", default="ofsf")
     parser.add_argument("--channel", default="stable")
@@ -696,8 +748,8 @@ if __name__ == "__main__":
     parser.add_argument("--expires-at", type=int, help="Unix seconds. Defaults to the first stable release's expiry.",
                         default=1812463511)
     args = parser.parse_args()
-    if args.watch_only and (args.output or args.boards):
-        parser.error("--watch-only runs without boards or release output.")
+    if (args.watch_only or args.sdk_only) and (args.output or args.boards or args.watch_only and args.sdk_only):
+        parser.error("Choose a single isolated test, without boards or release output.")
     if not args.output and (args.sdk_package or args.carry_from or args.media_zip):
         parser.error("Use --output to include release inputs.")
     if args.output and (not args.generation or not args.sequence or args.sequence <= 1 or args.output.exists()):
