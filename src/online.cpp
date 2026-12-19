@@ -1310,6 +1310,8 @@ DWORD LaunchOnline(Instance instance, const Realm& realm, const AuthReply& auth,
         environment[L"OF_SF_REALM_URL"] = realm.origin;
         if (stock) {
             environment[L"OF_SF_DISPATCH_URL"] = L"http://127.0.0.1:" + std::to_wstring(instance.dispatchPort);
+            if (!auth.dailyPlazaChannels.empty())
+                environment[L"OF_SF_DAILY_PLAZA"] = auth.dailyPlazaChannels;
             if (prepared && instance.hideGuides) environment[L"OF_SF_HIDE_GUIDES"] = L"1";
         }
         environment[L"NO_PROXY"] = L"127.0.0.1,localhost,::1";

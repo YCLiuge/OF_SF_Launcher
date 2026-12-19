@@ -56,6 +56,26 @@ UsernameLookup LookupUsername(const Realm& realm, std::wstring_view username,
     return {Verdict::Available, std::move(proof), static_cast<unsigned>(ttl)};
 }
 
+// The optional scenery policy is local to this authenticated launch. A realm
+// without a compatible public channel range retains the original scene.
+static std::wstring DailyPlazaChannels(const JsonObject& launch) {
+    const auto policy = launch.TryLookup(L"plaza_scenery");
+    if (!policy || policy.ValueType() != JsonValueType::Object) return {};
+    const auto value = policy.GetObject();
+    const auto halloween = value.TryLookup(L"halloween");
+    if (!halloween || halloween.ValueType() != JsonValueType::Boolean || halloween.GetBoolean()) return {};
+    const auto channel = [&](const wchar_t* field) -> unsigned {
+        const auto number = value.TryLookup(field);
+        if (!number || number.ValueType() != JsonValueType::Number) return 0;
+        const double n = number.GetNumber();
+        if (!(n >= 1 && n <= 4294967295.0)) return 0;
+        return n == static_cast<unsigned>(n) ? static_cast<unsigned>(n) : 0;
+    };
+    const auto first = channel(L"public_min"), last = channel(L"public_max");
+    if (!first || first > last) return {};
+    return std::to_wstring(first) + L"," + std::to_wstring(last);
+}
+
 AuthReply Authenticate(const Realm& realm, const Credentials& credentials, bool registration,
                        const ProgressSink& progress) {
     RealmAccount client(realm);
@@ -101,6 +121,7 @@ AuthReply Authenticate(RealmAccount& client, const Credentials& credentials, boo
     result.nickname = Text(response.body, L"nickname");
     result.firstProfile = response.body.GetNamedBoolean(L"first_profile_required", false);
     result.framed = client.IsFramed();
+    result.dailyPlazaChannels = DailyPlazaChannels(response.body);
     if (client.Endpoint().plainLan) {
         const auto value = region.TryLookup(L"game_port");
         if (value && value.ValueType() == JsonValueType::Number) {

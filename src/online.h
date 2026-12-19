@@ -37,6 +37,7 @@ struct AuthReply {
     bool firstProfile = false;
     bool framed = true;
     unsigned lanGamePort = 0;
+    std::wstring dailyPlazaChannels;
 };
 
 struct Challenge {

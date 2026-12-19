@@ -6,9 +6,9 @@ from pathlib import Path
 from zipfile import ZipFile
 
 if __package__:
-    from .package_portable import dependencies, file_version, sha256, write_zip
+    from .package_portable import dependencies, file_version, rebuild_stock_route, register_remote_gameplay, sha256, write_zip
 else:
-    from package_portable import dependencies, file_version, sha256, write_zip
+    from package_portable import dependencies, file_version, rebuild_stock_route, register_remote_gameplay, sha256, write_zip
 
 
 def replace_host(files, server, expected):
@@ -37,6 +37,8 @@ def main():
     parser.add_argument("--launcher", type=Path, required=True, help="production OFLauncher.exe")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--game-server", type=Path, help="optional replacement of-game-server.exe")
+    parser.add_argument("--rebuild-route", action="store_true",
+                        help="Recompile the login component with the verified portable ZIP's own Unity bindings")
     parser.add_argument("--server-sha256", help="expected digest of the replacement executable")
     args = parser.parse_args()
     if bool(args.game_server) != bool(args.server_sha256):
@@ -66,6 +68,9 @@ def main():
         if not files.get(name):
             raise ValueError(f"Missing portable entry {name}")
     files["OFLauncher.exe"] = args.launcher.read_bytes()
+    if args.rebuild_route:
+        register_remote_gameplay(files)
+        rebuild_stock_route(files)
     if args.game_server:
         replace_host(files, args.game_server, args.server_sha256)
     write_zip(files, destination)

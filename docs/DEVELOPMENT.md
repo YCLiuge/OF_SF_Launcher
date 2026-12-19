@@ -1,4 +1,4 @@
-# 0.7.18 开发和发布
+# 0.7.19 开发和发布
 
 [玩家说明](../README.md) · [Mod 适配与构建](../compat/managed-relay/README.md) · [区服架构](https://github.com/YCLiuge/OF_SF/blob/rust_rebuild/docs/architecture.md)
 
@@ -26,6 +26,14 @@ python -B tests\verify.py --runs 30
 原版和兼容玩家包通过本机网关连接。启动器在 `ACCOUNT` 连接登录，游戏使用独立 `GAME` 连接。原生联机分支可选择 `of-launch.json`。
 
 「开服设置」支持自备 Rust 服务端、监听地址、端口和已有 PostgreSQL。已有数据库沿用原连接设置。游戏库和管理库可分别使用 `OFSF_DATABASE_URL`、`OFSF_OPERATOR_DATABASE_URL`。外部连接串只在当前会话使用。
+
+## 公共广场与组队
+
+PC 和安卓共用 [布景筛选](../compat/PlazaScenery.cs)。当区服指定日常布景时，只处理场景 9999 公共频道下的固定摆件。匹配条件包括根节点、模型和摆件编号。切到家园时只恢复本组件隐藏的对象。旧服没有开关时保留客户端原样。
+
+- `python -B tools/plaza_preset.py` 只读核对同级 `OF_Game` 的场景清单。变更版本时先审阅模型差异。
+- `dotnet run --project tests/PlazaScenery -c Release` 复验切图、换频、玩家摆件与每帧处理上限。
+- [兼容桥](../compat/remote_gameplay/GenericSceneA.py) 注册 2305，交由 Rust 判定队员是否就位。更新该文件或登录组件时，增量打包须加 `--rebuild-route`，玩家使用完整 ZIP。
 
 ## 打包与更新
 

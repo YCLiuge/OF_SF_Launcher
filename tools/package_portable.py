@@ -124,6 +124,22 @@ def pg_runtime(archive, vc_dir):
     return payload
 
 
+def register_remote_gameplay(payload):
+    """The legacy bridge relays only packets registered in its handler catalog."""
+    prefix = "OverField-Server/"
+    source = Path(__file__).resolve().parents[1] / "compat/remote_gameplay/GenericSceneA.py"
+    target = prefix + "app/upstream/handlers/GenericSceneA.py"
+    code = source.read_bytes()
+    # Never supersede a new implementation silently on a later runtime update.
+    if target in payload and payload[target] != code:
+        raise ValueError(f"Review the upstream implementation of {target} before shipping")
+    payload[target] = code
+    record = prefix + "RUNTIME-SOURCES.txt"
+    note = f"Gateway handler GenericSceneA.py: {hashlib.sha256(code).hexdigest()}\n".encode("ascii")
+    if note not in payload.get(record, b""):
+        payload[record] = payload.get(record, b"") + note
+
+
 def player_runtime(source):
     # Use the player project's distributed bridge and bundled Python as a unit.
     prefix = "OverField-Server/"
@@ -147,6 +163,7 @@ def player_runtime(source):
         f"Player compatibility runtime: {source.name}\nSHA-256: {sha256(source)}\n"
         "Source: https://github.com/YCLiuge/OF_SF_Launcher\n"
     ).encode("utf-8")
+    register_remote_gameplay(payload)
     return payload
 
 
@@ -217,7 +234,15 @@ def resource_views(sources, scene_json=None):
     return payload
 
 
-def stock_route(loader, dotnet):
+def rebuild_stock_route(payload, refs=None):
+    """Compile against the selected loader and published interop, never a player's Mods/."""
+    seeds = sorted(n.rsplit("/", 1)[0] for n in payload
+                   if n.startswith("stock-client/interop-v1/") and n.endswith("/UnityEngine.CoreModule.dll"))
+    if not seeds and not refs:
+        raise ValueError("Stock plaza support requires --interop-seed or --interop-references")
+    def interop(name):
+        return (refs / name).read_bytes() if refs else payload[seeds[0] + "/" + name]
+
     sdks = subprocess.check_output(["dotnet", "--list-sdks"], text=True).splitlines()
     if not sdks:
         raise ValueError("A .NET SDK is required to build the stock client route module")
@@ -230,20 +255,27 @@ def stock_route(loader, dotnet):
         for filename in ("System.Private.CoreLib.dll", "System.Runtime.dll", "System.Collections.dll", "System.Reflection.dll",
                          "System.Private.Uri.dll", "netstandard.dll"):
             path = root / filename
-            path.write_bytes(dotnet.read(framework + filename))
+            path.write_bytes(payload["stock-client/dotnet/" + framework + filename])
             references.append(f"-reference:{path}")
-        for filename in ("MelonLoader.dll", "0Harmony.dll"):
+        for filename in ("UnityEngine.CoreModule.dll", "Il2Cppmscorlib.dll"):
             path = root / filename
-            path.write_bytes(loader.read("MelonLoader/net6/" + filename))
+            path.write_bytes(interop(filename))
+            references.append(f"-reference:{path}")
+        for filename in ("MelonLoader.dll", "0Harmony.dll", "Il2CppInterop.Runtime.dll"):
+            path = root / filename
+            path.write_bytes(payload["stock-client/loader/MelonLoader/net6/" + filename])
             references.append(f"-reference:{path}")
         if not compiler.is_file():
             raise ValueError(f".NET SDK compiler is missing: {compiler}")
         output = root / "OFRetailRoute.dll"
         compat = Path(__file__).resolve().parents[1] / "compat"
-        sources = [compat / name for name in ("StockRoute.cs", "StockGuides.cs", "StockGacha.cs")]
+        sources = [compat / name for name in ("StockRoute.cs", "StockGuides.cs", "StockGacha.cs",
+                                               "StockPlaza.cs", "PlazaScenery.cs", "PlazaPreset.cs")]
         subprocess.run(["dotnet", str(compiler), "-nologo", "-noconfig", "-nostdlib+", "-target:library",
                         "-optimize+", "-deterministic+", f"-out:{output}", *references, *map(str, sources)], check=True)
-        return output.read_bytes(), {path.name: path.read_bytes() for path in sources}
+        payload["stock-client/loader/Mods/OFRetailRoute.dll"] = output.read_bytes()
+        for path in sources:
+            payload["stock-client/source/" + path.name] = path.read_bytes()
 
 
 def stock_runtime(source, dotnet_zip):
@@ -274,7 +306,6 @@ def stock_runtime(source, dotnet_zip):
             for name, digest in origins.items():
                 if hashlib.sha256(tools_zip.read(name)).hexdigest() != digest:
                     raise ValueError(f"Stock runtime differs from the upstream Cpp2IL release: {name}")
-            route, route_sources = stock_route(melon_zip, dotnet)
             for archive, prefix in ((melon_zip, loader), (tools_zip, offline_tools), (dotnet, root + "dotnet/")):
                 for entry in archive.infolist():
                     if not entry.is_dir():
@@ -285,9 +316,6 @@ def stock_runtime(source, dotnet_zip):
             payload[root + "source/" + name] = release.read(tool + name)
         for name in ("OFInteropGen.cs", "OFInteropGen.csproj"):
             payload[root + "source/" + name] = release.read("client_tools/interop_gen/" + name)
-    payload[loader + "Mods/OFRetailRoute.dll"] = route
-    for name, content in route_sources.items():
-        payload[root + "source/" + name] = content
     payload[loader + "UserData/Loader.cfg"] = (
         b"[loader]\ndisable_start_screen = true\n[console]\nhide_console = true\n"
         b'[unityengine]\nforce_offline_generation = true\nforce_il2cpp_dumper_version = "2022.1.0-pre-release.21"\n'
@@ -415,6 +443,7 @@ def assemble(args):
                 if payload.keys() & seed.keys():
                     raise ValueError("Conflicting prepared interop versions")
                 payload.update(seed)
+            rebuild_stock_route(payload, args.interop_references)
         payload.update(resource_views(args.resource_view, payload.get("OverField-Server/resources/data/Scene.json")))
     if args.overfield_mod:
         payload.update(overfield_mod_payload(args.overfield_mod))
@@ -479,6 +508,8 @@ if __name__ == "__main__":
     parser.add_argument("--player-zip", type=Path, help="Include the existing OF_SF_Launcher player gateway and save reader")
     parser.add_argument("--dotnet-zip", type=Path, help="Include stock client support with Microsoft's .NET 6.0.36 x64 runtime ZIP")
     parser.add_argument("--stock-zip", type=Path, help="OF_SF_Launcher release for the offline stock components. Defaults to --player-zip")
+    parser.add_argument("--interop-references", type=Path, metavar="DIRECTORY",
+                        help="Compile stock route with local generated interop references without shipping a seed")
     parser.add_argument("--interop-seed", action="append", type=Path, default=[], metavar="PREPARED_CLIENT",
                         help="Bundle generated interop output from a launcher-prepared Client directory (repeatable)")
     parser.add_argument("--overfield-mod", type=Path, metavar="DIRECTORY",
@@ -489,7 +520,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--install-host", action="store_true", help="also install the selected runtimes beside the input EXE")
     args = parser.parse_args()
-    if (args.dotnet_zip and not args.player_zip) or ((args.stock_zip or args.interop_seed) and not args.dotnet_zip):
+    if (args.dotnet_zip and not args.player_zip) or ((args.stock_zip or args.interop_seed or args.interop_references) and not args.dotnet_zip):
         parser.error("Stock client support requires --player-zip and --dotnet-zip.")
     if args.resource_view and not args.player_zip:
         parser.error("Stock resource views require --player-zip.")
